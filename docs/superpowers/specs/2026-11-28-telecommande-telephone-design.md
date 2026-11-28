@@ -88,3 +88,7 @@ Réussite = on active le serveur dans *Réglages*, on scanne le QR code avec son
   - `test/main/remoteServer.test.ts` — tests HTTP complets sur port éphémère (`0`) : 401 sans cookie, flow `/pair`, SSE, nav, player, power (`confirm: true` requis), sanitize images, recherche & lecture par ID.
 - **Test E2E** (`test/e2e/smoke.mjs`) : activation dans Réglages, récupération du statut, appairage HTTP + appel API réel sur l'instance Electron packagée/buildée.
 - **Validation complète** : `pnpm run typecheck`, `pnpm run lint`, `pnpm test`, `pnpm run build`, `pnpm run test:e2e`.
+
+## 6. Évolutions notées pour plus tard
+
+- **Mise à jour du catalogue depuis le téléphone** : ajouter une option dans l'interface mobile pour déclencher le rafraîchissement de la liste des films (voire « Tout mettre à jour » : films, séries, direct) avec retour d'avancement/résultat, en tenant compte de la contrainte 1 connexion fournisseur.
