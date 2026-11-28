@@ -11,6 +11,11 @@
 import type { MpvRemoteKey } from '../mpvRemoteKey'
 import type { Result } from '../types/common'
 import type { LibraryListing, LibraryRefreshResult } from '../types/library'
+import type {
+  RemoteNavEvent,
+  RemoteSearchEvent,
+  RemoteServerStatus
+} from '../types/remoteServer'
 import type { Page } from '../types/common'
 import type {
   AppInfo,
@@ -308,6 +313,21 @@ export interface ConnectionLockApi {
   ): Unsubscribe
 }
 
+export interface RemoteServerApi {
+  /** Current status of the LAN phone remote server (URL, QR SVG, clients). */
+  status(): Promise<Result<RemoteServerStatus>>
+  /** Rotate the pairing secret, revoking every previously paired phone. */
+  regenerateToken(): Promise<Result<RemoteServerStatus>>
+  /** Live updates when the server starts/stops, clients connect, or token rotates. */
+  onStatus(cb: (status: RemoteServerStatus) => void): Unsubscribe
+  /** Navigation action sent from a paired phone's D-pad. */
+  onNav(cb: (e: RemoteNavEvent) => void): Unsubscribe
+  /** Search text sent from a paired phone to open global search on the TV. */
+  onSearch(cb: (e: RemoteSearchEvent) => void): Unsubscribe
+  /** Playback request triggered from a paired phone (keeps TV bar & neighbors in sync). */
+  onPlay(cb: (req: PlayRequest) => void): Unsubscribe
+}
+
 /** The complete API exposed at `window.api`. */
 export interface RendererApi {
   app: AppApi
@@ -325,4 +345,5 @@ export interface RendererApi {
   library: LibraryApi
   player: PlayerApi
   connectionLock: ConnectionLockApi
+  remoteServer: RemoteServerApi
 }

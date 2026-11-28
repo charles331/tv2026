@@ -7,7 +7,7 @@
  * The XTREAM_* environment variables take priority over the repo's .env in dev
  * builds (see src/main/secrets/credentials.ts), so the app talks to the fake.
  */
-/* global process, console, document, window, Buffer */
+/* global process, console, document, window, Buffer, fetch */
 import { _electron as electron } from 'playwright'
 import Database from 'better-sqlite3'
 import { mkdtempSync, rmSync, mkdirSync, copyFileSync, writeFileSync, appendFileSync, existsSync, renameSync } from 'node:fs'
@@ -616,6 +616,48 @@ try {
   await page.waitForTimeout(600)
   const news = await body()
   check('Nouveautés : versions précédentes repliées', /Afficher les versions précédentes \(\d+\)/.test(news))
+
+  // Télécommande sur téléphone : activation, QR code, auth obligatoire, recherche catalogue, révocation.
+  const remoteToggle = page.getByLabel('Activer le serveur télécommande sur le réseau local')
+  await remoteToggle.check()
+  await page.waitForFunction(() => /Serveur actif/.test(document.body.innerText), null, { timeout: 10_000 })
+  const remoteStatus = (await page.evaluate(() => window.api.remoteServer.status())).data
+  check(
+    'Télécommande téléphone : serveur actif avec QR code SVG',
+    remoteStatus.running && typeof remoteStatus.pairUrl === 'string' && remoteStatus.qrSvg?.startsWith('<svg '),
+    remoteStatus.baseUrl ?? remoteStatus.error ?? ''
+  )
+  if (remoteStatus.running && remoteStatus.pairUrl) {
+    const localBase = `http://127.0.0.1:${remoteStatus.port}`
+    const localPair = remoteStatus.pairUrl.replace(remoteStatus.baseUrl, localBase)
+    const unauth = await fetch(`${localBase}/api/state`)
+    check('Télécommande téléphone : 401 sans appairage QR', unauth.status === 401, `HTTP ${unauth.status}`)
+    const pair = await fetch(localPair, { redirect: 'manual' })
+    const cookie = (pair.headers.get('set-cookie') ?? '').split(';')[0]
+    check('Télécommande téléphone : /pair délivre le cookie et redirige', pair.status === 302 && cookie.startsWith('tv2026_remote='))
+    const srch = await (await fetch(`${localBase}/api/search?q=elephant`, { headers: { Cookie: cookie } })).json()
+    check('Télécommande téléphone : recherche catalogue réelle', srch.movies?.some((m) => /Éléphant bleu/.test(m.title)))
+    await fetch(`${localBase}/api/tv-search`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'elephant' })
+    })
+    await page.waitForTimeout(400)
+    const tvSearchInput = page.getByPlaceholder(/rechercher partout/i)
+    check(
+      'Télécommande téléphone : recherche envoyée ouvre la Recherche TV',
+      (await tvSearchInput.isVisible()) && (await tvSearchInput.inputValue()) === 'elephant'
+    )
+    await page.getByRole('button', { name: /^Réglages/ }).first().click()
+    await page.getByText('Application', { exact: true }).first().click()
+    await page.waitForTimeout(400)
+    await page.getByRole('button', { name: 'Régénérer le QR code' }).click()
+    await page.waitForTimeout(400)
+    const afterRegen = await fetch(`${localBase}/api/state`, { headers: { Cookie: cookie } })
+    check('Télécommande téléphone : régénérer le QR code révoque les appareils', afterRegen.status === 401, `HTTP ${afterRegen.status}`)
+    await page.getByLabel('Activer le serveur télécommande sur le réseau local').uncheck()
+    await page.waitForTimeout(400)
+  }
 
   // Mode TV : lancement avec --tv (raccourci du mini PC).
   await app.close()

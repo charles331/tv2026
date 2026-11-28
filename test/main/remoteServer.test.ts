@@ -1,0 +1,500 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { EventContract, PlayerStatus, PlayRequest } from '@shared/index'
+import { EventChannels } from '@shared/index'
+import { RemoteServer, type RemoteServerDeps } from '@main/remoteServer/RemoteServer'
+
+const IDLE_PLAYER: PlayerStatus = {
+  state: 'idle',
+  positionSecs: 0,
+  durationSecs: null,
+  volume: 80,
+  muted: false,
+  fullscreen: false,
+  source: null,
+  title: null,
+  recording: false
+}
+
+function makeHarness(overrides: Partial<RemoteServerDeps> = {}) {
+  const events: { channel: string; payload: unknown }[] = []
+  let playerState: PlayerStatus = { ...IDLE_PLAYER }
+  const favs = new Map<string, boolean>()
+  const playerMocks = {
+    getStatus: vi.fn(() => playerState),
+    pause: vi.fn(async () => {
+      playerState = { ...playerState, state: 'paused' }
+      return playerState
+    }),
+    resume: vi.fn(async () => {
+      playerState = { ...playerState, state: 'playing' }
+      return playerState
+    }),
+    stopFromUser: vi.fn(async () => {
+      playerState = { ...IDLE_PLAYER }
+      return playerState
+    }),
+    seek: vi.fn(async (pos: number) => {
+      playerState = { ...playerState, positionSecs: pos }
+      return playerState
+    }),
+    setVolume: vi.fn(async (volume: number, muted?: boolean) => {
+      playerState = { ...playerState, volume, muted: muted ?? playerState.muted }
+      return playerState
+    }),
+    setFullscreen: vi.fn(async (fullscreen: boolean) => {
+      playerState = { ...playerState, fullscreen }
+      return playerState
+    }),
+    cycleAudio: vi.fn(async () => playerState),
+    cycleSubtitle: vi.fn(async () => playerState),
+    relayKey: vi.fn(async () => undefined)
+  }
+
+  const runPowerAction = vi.fn(() => ({ ok: true as const }))
+  const enqueueDownload = vi.fn(async () => ({
+    ok: true as const,
+    item: {
+      id: 77,
+      kind: 'movie' as const,
+      streamId: 42,
+      name: 'FR - Dune',
+      fileName: 'FR - Dune.mkv',
+      destPath: '/dl/Films/FR - Dune.mkv',
+      containerExtension: 'mkv',
+      image: null,
+      seriesId: null,
+      seriesName: null,
+      season: null,
+      episodeNum: null,
+      status: 'queued' as const,
+      totalBytes: null,
+      receivedBytes: 0,
+      queuePosition: 0,
+      error: null,
+      createdAt: 1,
+      updatedAt: 1
+    }
+  }))
+
+  const deps: RemoteServerDeps = {
+    platform: 'win32',
+    emit: ((channel: keyof EventContract, payload: EventContract[keyof EventContract]) => {
+      events.push({ channel, payload })
+    }) as RemoteServerDeps['emit'],
+    getForbiddenUrlTokens: () => ['secretUser', 'secretPass'],
+    log: vi.fn(),
+
+    listLibrary: () => [
+      {
+        id: 10,
+        kind: 'movie',
+        source: 'download',
+        streamId: 42,
+        seriesId: null,
+        seriesName: null,
+        season: null,
+        episode: null,
+        title: 'FR - Film Local (2026)',
+        image: 'https://image.tmdb.org/t/p/w600/ok.jpg',
+        filePath: '/dl/Films/local.mkv',
+        sizeBytes: 4_500_000_000,
+        addedAt: 1000,
+        containerExtension: 'mkv'
+      }
+    ],
+    getLibraryItem: (id) =>
+      id === 10
+        ? {
+            id: 10,
+            kind: 'movie',
+            source: 'download',
+            streamId: 42,
+            seriesId: null,
+            seriesName: null,
+            season: null,
+            episode: null,
+            title: 'FR - Film Local (2026)',
+            image: 'https://image.tmdb.org/t/p/w600/ok.jpg',
+            filePath: '/dl/Films/local.mkv',
+            sizeBytes: 4_500_000_000,
+            addedAt: 1000,
+            containerExtension: 'mkv'
+          }
+        : null,
+    findLibraryByStream: () => null,
+    resolveLibraryFile: async (p) => (p === '/dl/Films/local.mkv' ? p : null),
+    getCompletedDownloadPath: (id) => (id === 42 ? '/dl/Films/local.mkv' : null),
+    listCompletedMovieIds: () => [42],
+
+    listVodCategories: () => [{ categoryId: '1', categoryName: '|FR| ✪ FILMS 2026', parentId: 0, streamCount: 2 }],
+    listVodStreams: () => ({
+      total: 2,
+      page: 1,
+      pageSize: 30,
+      items: [
+        {
+          streamId: 42,
+          name: 'FR - Film Local (2026)',
+          streamIcon: 'https://image.tmdb.org/t/p/w600/ok.jpg',
+          rating: 0,
+          containerExtension: 'mkv',
+          categoryId: '1',
+          year: 2026,
+          addedAt: 100
+        },
+        {
+          streamId: 43,
+          name: 'FR - Film Secret',
+          streamIcon: 'http://panel.test/secretUser/secretPass/leak.jpg',
+          rating: 7.6,
+          containerExtension: 'ts',
+          categoryId: '1',
+          year: 2025,
+          addedAt: 90
+        }
+      ]
+    }),
+    searchVodStreams: ({ query }) => ({
+      total: query.includes('local') ? 1 : 0,
+      page: 1,
+      pageSize: 20,
+      items: query.includes('local')
+        ? [
+            {
+              streamId: 42,
+              name: 'FR - Film Local (2026)',
+              streamIcon: 'https://image.tmdb.org/t/p/w600/ok.jpg',
+              rating: 8,
+              containerExtension: 'mkv',
+              categoryId: '1',
+              year: 2026,
+              addedAt: 100
+            }
+          ]
+        : []
+    }),
+    getVodStream: (id) =>
+      id === 42
+        ? {
+            streamId: 42,
+            name: 'FR - Film Local (2026)',
+            streamIcon: 'https://image.tmdb.org/t/p/w600/ok.jpg',
+            rating: 0,
+            containerExtension: 'mkv',
+            categoryId: '1',
+            year: 2026,
+            addedAt: 100
+          }
+        : null,
+    getCachedVodInfo: () => null,
+    catalogCounts: () => ({ categories: 1, streams: 2 }),
+
+    listSeriesCategories: () => [{ categoryId: '10', categoryName: '|FR| ✪ SERIES 2026', parentId: 0 }],
+    listSeries: () => ({
+      total: 1,
+      page: 1,
+      pageSize: 30,
+      items: [
+        {
+          seriesId: 7,
+          name: 'Silo (2023)-MULTI 4K',
+          cover: 'https://image.tmdb.org/t/p/w600/silo.jpg',
+          rating: 8.2,
+          categoryId: '10',
+          year: 2023,
+          lastModified: 100,
+          plot: 'Un silo souterrain.',
+          genre: 'Sci-Fi'
+        }
+      ]
+    }),
+    searchSeries: () => ({ total: 0, page: 1, pageSize: 20, items: [] }),
+    getSeries: (id) =>
+      id === 7
+        ? {
+            seriesId: 7,
+            name: 'Silo (2023)-MULTI 4K',
+            cover: null,
+            rating: 8.2,
+            categoryId: '10',
+            year: 2023,
+            lastModified: 100,
+            plot: null,
+            genre: null
+          }
+        : null,
+    getSeriesInfo: async (id) => ({
+      seriesId: id,
+      name: 'Silo (2023)-MULTI 4K',
+      plot: 'Un silo souterrain.',
+      cast: null,
+      director: null,
+      genre: 'Sci-Fi',
+      year: 2023,
+      rating: 8.2,
+      cover: 'https://image.tmdb.org/t/p/w600/silo.jpg',
+      backdropUrls: [],
+      trailer: null,
+      seasons: [
+        {
+          seasonNumber: 1,
+          name: 'Saison 1',
+          episodes: [
+            {
+              episodeId: 1001,
+              title: 'FR - Silo S01E01',
+              season: 1,
+              episodeNum: 1,
+              containerExtension: 'mkv',
+              durationSecs: 3000,
+              plot: null,
+              rating: null,
+              image: null
+            }
+          ]
+        }
+      ]
+    }),
+    seriesCounts: () => ({ categories: 1, series: 1 }),
+
+    listLiveCategories: () => [{ categoryId: '29', categoryName: '|FR| ✪ TNT HD', parentId: 0 }],
+    listLiveChannels: () => ({
+      total: 1,
+      page: 1,
+      pageSize: 30,
+      items: [
+        {
+          streamId: 269,
+          name: '|FR| TF1 HD',
+          icon: 'http://logo.test/tf1.png',
+          number: 1,
+          epgChannelId: null,
+          categoryId: '29',
+          hasArchive: false
+        }
+      ]
+    }),
+    searchLiveChannels: () => ({ total: 0, page: 1, pageSize: 20, items: [] }),
+    getLiveChannel: (id) =>
+      id === 269
+        ? {
+            streamId: 269,
+            name: '|FR| TF1 HD',
+            icon: 'http://logo.test/tf1.png',
+            number: 1,
+            epgChannelId: null,
+            categoryId: '29',
+            hasArchive: false
+          }
+        : null,
+    liveCounts: () => ({ categories: 1, channels: 1 }),
+
+    listFavorites: () => [],
+    addFavorite: (r) => {
+      favs.set(`${r.kind}:${r.itemId}`, true)
+    },
+    removeFavorite: (kind, id) => {
+      favs.delete(`${kind}:${id}`)
+    },
+
+    listProgress: () => [
+      {
+        kind: 'movie',
+        itemId: 42,
+        positionSecs: 600,
+        durationSecs: 6000,
+        watched: false,
+        updatedAt: 1000,
+        name: 'FR - Film Local (2026)',
+        image: null,
+        containerExtension: 'mkv',
+        seriesId: null
+      }
+    ],
+    getProgress: (kind, id) =>
+      kind === 'movie' && id === 42
+        ? {
+            kind: 'movie',
+            itemId: 42,
+            positionSecs: 600,
+            durationSecs: 6000,
+            watched: false,
+            updatedAt: 1000,
+            name: 'FR - Film Local (2026)',
+            image: null,
+            containerExtension: 'mkv',
+            seriesId: null
+          }
+        : null,
+
+    enqueueDownload,
+    player: playerMocks,
+    runPowerAction,
+    ...overrides
+  }
+
+  return {
+    deps,
+    events,
+    favs,
+    playerMocks,
+    runPowerAction,
+    enqueueDownload,
+    setPlayerState: (next: Partial<PlayerStatus>) => {
+      playerState = { ...playerState, ...next }
+    }
+  }
+}
+
+const servers: RemoteServer[] = []
+afterEach(async () => {
+  for (const s of servers.splice(0)) await s.stop()
+})
+
+describe('RemoteServer HTTP + SSE + QR auth', () => {
+  it('enforces QR pairing, serves 3x2 mobile UI, sanitizes catalog, and revokes on token rotation', async () => {
+    const h = makeHarness()
+    const srv = new RemoteServer(null, '127.0.0.1')
+    servers.push(srv)
+    srv.attach(h.deps)
+
+    const status = await srv.configure({ enabled: true, port: 0 })
+    expect(status.running).toBe(true)
+    expect(status.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    expect(status.pairUrl).toContain('/pair?t=')
+    expect(status.qrSvg).toContain('<svg ')
+    const base = status.baseUrl!
+
+    // Unauthenticated: / shows pairing prompt, /api/* returns 401
+    const unauthRoot = await fetch(`${base}/`)
+    expect(unauthRoot.status).toBe(200)
+    expect(await unauthRoot.text()).toContain('Appairage QR requis')
+    expect((await fetch(`${base}/api/state`)).status).toBe(401)
+    expect((await fetch(`${base}/pair?t=wrong-token`, { redirect: 'manual' })).status).toBe(403)
+
+    // Valid QR pairing issues HttpOnly cookie and redirects to /
+    const pairRes = await fetch(status.pairUrl!, { redirect: 'manual' })
+    expect(pairRes.status).toBe(302)
+    expect(pairRes.headers.get('location')).toBe('/')
+    const setCookie = pairRes.headers.get('set-cookie') ?? ''
+    expect(setCookie).toContain('HttpOnly')
+    expect(setCookie).toContain('SameSite=Strict')
+    const cookie = setCookie.split(';')[0]!
+
+    // Authenticated root serves mobile web-app with all 6 sections visible
+    const appHtml = await (await fetch(`${base}/`, { headers: { Cookie: cookie } })).text()
+    for (const label of ['Bibliothèque', 'Films', 'Séries', 'Direct', 'Reprendre', 'Favoris']) {
+      expect(appHtml).toContain(label)
+    }
+
+    // Browse strips FR prefix, hides 0 rating, and strips credential-bearing image URLs
+    const browse = (await (
+      await fetch(`${base}/api/browse?kind=movie`, { headers: { Cookie: cookie } })
+    ).json()) as {
+      categories: { name: string }[]
+      items: { id: number; title: string; rating: number | null; image: string | null; local: boolean }[]
+    }
+    expect(browse.categories[0]!.name).toBe('✪ FILMS 2026')
+    expect(browse.items[0]!.title).toBe('Film Local (2026)')
+    expect(browse.items[0]!.rating).toBeNull()
+    expect(browse.items[0]!.local).toBe(true)
+    expect(browse.items[1]!.image).toBeNull() // credential-bearing URL stripped!
+    expect(browse.items[1]!.rating).toBe(7.6)
+
+    // Library, search, series detail
+    const lib = (await (await fetch(`${base}/api/library`, { headers: { Cookie: cookie } })).json()) as {
+      movies: { libraryId: number; title: string }[]
+    }
+    expect(lib.movies[0]!.libraryId).toBe(10)
+    expect(lib.movies[0]!.title).toBe('Film Local (2026)')
+
+    const search = (await (
+      await fetch(`${base}/api/search?q=local`, { headers: { Cookie: cookie } })
+    ).json()) as { movies: { id: number }[] }
+    expect(search.movies).toHaveLength(1)
+
+    const series = (await (
+      await fetch(`${base}/api/series?id=7`, { headers: { Cookie: cookie } })
+    ).json()) as { seasons: { episodes: { id: number; title: string }[] }[] }
+    expect(series.seasons[0]!.episodes[0]!.id).toBe(1001)
+    expect(series.seasons[0]!.episodes[0]!.title).toBe('Silo S01E01')
+
+    // Rotating token immediately invalidates previous session cookie
+    const rotated = srv.regenerateToken()
+    expect(rotated.pairUrl).not.toBe(status.pairUrl)
+    expect((await fetch(`${base}/api/state`, { headers: { Cookie: cookie } })).status).toBe(401)
+  })
+
+  it('handles play (by ID, preferring local), nav, player, power confirmation, and SSE updates', async () => {
+    const h = makeHarness()
+    const srv = new RemoteServer(null, '127.0.0.1')
+    servers.push(srv)
+    srv.attach(h.deps)
+
+    const status = await srv.configure({ enabled: true, port: 0 })
+    const base = status.baseUrl!
+    const pairRes = await fetch(status.pairUrl!, { redirect: 'manual' })
+    const cookie = (pairRes.headers.get('set-cookie') ?? '').split(';')[0]!
+    const post = (path: string, body: unknown) =>
+      fetch(`${base}${path}`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      })
+
+    // Play movie 42 → resolves local file & resume position, emits REMOTE_WEB_PLAY
+    expect((await post('/api/play', { type: 'movie', id: 42 })).status).toBe(200)
+    const playEv = h.events.find((e) => e.channel === EventChannels.REMOTE_WEB_PLAY)
+    expect(playEv).toBeDefined()
+    const req = playEv!.payload as PlayRequest
+    expect(req.kind).toBe('local')
+    expect(req.filePath).toBe('/dl/Films/local.mkv')
+    // resumeStart() intentionally rewinds 5 s before the saved position (600 -> 595).
+    expect(req.startSecs).toBe(595)
+
+    // Nav in UI mode emits REMOTE_WEB_NAV
+    expect((await post('/api/nav', { action: 'right' })).status).toBe(200)
+    expect(h.events.some((e) => e.channel === EventChannels.REMOTE_WEB_NAV)).toBe(true)
+
+    // Nav in TV playback mode relays directly to mpv (and back stops playback)
+    h.setPlayerState({ state: 'playing', tvSession: true })
+    expect((await post('/api/nav', { action: 'ok' })).status).toBe(200)
+    expect(h.playerMocks.relayKey).toHaveBeenCalledWith('ENTER')
+    expect((await post('/api/nav', { action: 'back' })).status).toBe(200)
+    expect(h.playerMocks.stopFromUser).toHaveBeenCalledTimes(1)
+
+    // Player controls
+    expect((await post('/api/player', { action: 'volume', value: 55 })).status).toBe(200)
+    expect(h.playerMocks.setVolume).toHaveBeenCalledWith(55, false)
+    expect((await post('/api/player', { action: 'next' })).status).toBe(200)
+    expect(h.events.some((e) => e.channel === EventChannels.PLAYER_REMOTE)).toBe(true)
+
+    // Power requires explicit confirm: true
+    expect((await post('/api/power', { action: 'shutdown' })).status).toBe(400)
+    expect(h.runPowerAction).not.toHaveBeenCalled()
+    expect((await post('/api/power', { action: 'shutdown', confirm: true })).status).toBe(200)
+    expect(h.runPowerAction).toHaveBeenCalledWith('shutdown')
+
+    // Favorite & download
+    expect((await post('/api/favorite', { kind: 'movie', id: 42, favorite: true })).status).toBe(200)
+    expect(h.favs.has('movie:42')).toBe(true)
+    expect((await post('/api/download', { kind: 'movie', id: 42 })).status).toBe(200)
+    expect(h.enqueueDownload).toHaveBeenCalledWith({ kind: 'movie', streamId: 42, seriesId: undefined })
+
+    // SSE pushes initial player state + live updates on notifyPlayerChanged()
+    const ac = new AbortController()
+    const sse = await fetch(`${base}/events`, { headers: { Cookie: cookie }, signal: ac.signal })
+    expect(sse.status).toBe(200)
+    const reader = sse.body!.getReader()
+    const first = new TextDecoder().decode((await reader.read()).value)
+    expect(first).toContain('event: player')
+    expect(srv.getStatus().connectedClients).toBe(1)
+
+    h.setPlayerState({ state: 'playing', title: 'Silo S01E01', positionSecs: 42 })
+    srv.notifyPlayerChanged()
+    const second = new TextDecoder().decode((await reader.read()).value)
+    expect(second).toContain('Silo S01E01')
+
+    ac.abort()
+  })
+})
