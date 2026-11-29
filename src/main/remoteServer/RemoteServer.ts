@@ -110,7 +110,7 @@ export interface RemoteServerDeps {
     sortDir?: 'asc' | 'desc'
   }) => Page<VodStream>
   getVodStream: (streamId: number) => VodStream | null
-  getCachedVodInfo: (streamId: number) => VodInfo | null
+  getVodInfo: (streamId: number) => Promise<VodInfo | null>
   catalogCounts: () => { categories: number; streams: number }
 
   listSeriesCategories: () => SeriesCategory[]
@@ -941,19 +941,30 @@ export class RemoteServer {
       }
       const stream = deps.getVodStream(id)
       if (!stream) throw { status: 404, message: 'Film introuvable dans le catalogue.' } satisfies HttpError
-      const cached = deps.getCachedVodInfo(id)
+      let info: VodInfo | null = null
+      try {
+        info = await deps.getVodInfo(id)
+      } catch (e) {
+        deps.log('warn', `Fiche film #${id} (télécommande) : ${(e as Error).message}`)
+      }
       const prog = deps.getProgress('movie', id)
       const localPath = await this.resolveLocalForStream(deps, id, 'movie')
       const isFav = deps.listFavorites('movie').some((f) => f.itemId === id)
+      const imdbId = info?.imdbId && /^tt\d+$/.test(info.imdbId) ? info.imdbId : null
       sendJson(res, 200, {
         id: stream.streamId,
-        title: displayName(cached?.title ?? stream.name),
-        image: img(cached?.posterUrl ?? stream.streamIcon),
-        rating: cleanRating(cached?.tmdbRating ?? cached?.rating ?? stream.rating),
-        year: cached?.year ?? stream.year,
-        genre: cached?.genre ?? null,
-        plot: cached?.plot ?? null,
-        durationSecs: cached?.durationSecs ?? null,
+        title: displayName(info?.title ?? stream.name),
+        image: img(info?.posterUrl ?? stream.streamIcon),
+        rating: cleanRating(info?.rating ?? stream.rating),
+        tmdbRating: cleanRating(info?.tmdbRating),
+        tmdbVoteCount: info?.tmdbVoteCount ?? null,
+        imdbId,
+        year: info?.year ?? stream.year,
+        genre: info?.genre ?? null,
+        plot: info?.plot ?? null,
+        director: info?.director ?? null,
+        cast: info?.cast ?? null,
+        durationSecs: info?.durationSecs ?? null,
         local: localPath !== null,
         resumeSecs: resumeStart(prog) ?? 0,
         watched: Boolean(prog?.watched),
@@ -988,6 +999,9 @@ export class RemoteServer {
           name: s.name,
           episodes: s.episodes.map((ep) => {
             const p = progressMap.get(ep.episodeId)
+            const isLocal =
+              deps.getCompletedDownloadPath(ep.episodeId, 'series') !== null ||
+              deps.findLibraryByStream(ep.episodeId, 'episode') !== null
             return {
               id: ep.episodeId,
               season: ep.season,
@@ -995,7 +1009,8 @@ export class RemoteServer {
               title: displayName(ep.title),
               durationSecs: ep.durationSecs,
               resumeSecs: resumeStart(p ?? null) ?? 0,
-              watched: Boolean(p?.watched)
+              watched: Boolean(p?.watched),
+              local: isLocal
             }
           })
         }))
@@ -1106,6 +1121,37 @@ export class RemoteServer {
     if (method === 'POST' && path === '/api/download') {
       const body = await readJsonBody(req)
       const kind = body.kind
+      if (kind === 'season') {
+        const seriesId = Number(body.seriesId)
+        const seasonNumber = Number(body.seasonNumber)
+        if (!Number.isInteger(seriesId) || seriesId <= 0 || !Number.isInteger(seasonNumber)) {
+          throw { status: 400, message: 'Paramètres de saison invalides.' } satisfies HttpError
+        }
+        const info = await deps.getSeriesInfo(seriesId)
+        const season = info.seasons.find((s) => s.seasonNumber === seasonNumber)
+        if (!season) throw { status: 404, message: 'Saison introuvable.' } satisfies HttpError
+        let added = 0
+        let skipped = 0
+        for (const ep of season.episodes) {
+          const alreadyLocal =
+            deps.getCompletedDownloadPath(ep.episodeId, 'series') !== null ||
+            deps.findLibraryByStream(ep.episodeId, 'episode') !== null
+          if (alreadyLocal) {
+            skipped++
+            continue
+          }
+          const outcome = await deps.enqueueDownload({
+            kind: 'series',
+            streamId: ep.episodeId,
+            seriesId
+          })
+          if (!outcome.ok) throw { status: 400, message: outcome.message } satisfies HttpError
+          added++
+        }
+        sendJson(res, 200, { ok: true, added, skipped })
+        return
+      }
+
       const id = Number(body.id)
       const seriesId = body.seriesId != null ? Number(body.seriesId) : undefined
       if ((kind !== 'movie' && kind !== 'series') || !Number.isInteger(id) || id <= 0) {

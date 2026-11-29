@@ -24,7 +24,7 @@ import {
   seriesRepo,
   settingsRepo
 } from '../store'
-import { refreshCatalog } from '../xtream/catalogService'
+import { getVodInfo, refreshCatalog } from '../xtream/catalogService'
 import { refreshLive } from '../xtream/liveService'
 import { getSeriesInfo, refreshSeries } from '../xtream/seriesService'
 import { remoteServer } from './RemoteServer'
@@ -52,7 +52,7 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
     listVodStreams: catalogRepo.listStreams,
     searchVodStreams: catalogRepo.searchStreams,
     getVodStream: catalogRepo.getStream,
-    getCachedVodInfo: (id) => catalogRepo.getCachedVodInfo(id),
+    getVodInfo: (id) => getVodInfo(id).catch(() => catalogRepo.getCachedVodInfo(id)),
     catalogCounts: catalogRepo.catalogCounts,
 
     listSeriesCategories: seriesRepo.listCategories,

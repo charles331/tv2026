@@ -191,7 +191,31 @@ function makeHarness(overrides: Partial<RemoteServerDeps> = {}) {
             addedAt: 100
           }
         : null,
-    getCachedVodInfo: () => null,
+    getVodInfo: async (id) =>
+      id === 42
+        ? {
+            streamId: 42,
+            name: 'FR - Film Local (2026)',
+            title: 'Film Local',
+            year: 2026,
+            plot: 'Un synopsis complet.',
+            cast: 'Acteur A, Acteur B',
+            director: 'Réalisateur X',
+            genre: 'Sci-Fi',
+            durationSecs: 7500,
+            rating: 7.2,
+            posterUrl: 'https://image.tmdb.org/t/p/w600/ok.jpg',
+            backdropUrls: [],
+            trailer: null,
+            containerExtension: 'mkv',
+            sizeBytes: null,
+            bitrate: null,
+            tmdbId: 999,
+            tmdbRating: 8.1,
+            tmdbVoteCount: 2450,
+            imdbId: 'tt1234567'
+          }
+        : null,
     catalogCounts: () => ({ categories: 1, streams: 2 }),
 
     listSeriesCategories: () => [{ categoryId: '10', categoryName: '|FR| ✪ SERIES 2026', parentId: 0 }],
@@ -428,9 +452,26 @@ describe('RemoteServer HTTP + SSE + QR auth', () => {
 
     const series = (await (
       await fetch(`${base}/api/series?id=7`, { headers: { Cookie: cookie } })
-    ).json()) as { seasons: { episodes: { id: number; title: string }[] }[] }
+    ).json()) as { seasons: { episodes: { id: number; title: string; local: boolean }[] }[] }
     expect(series.seasons[0]!.episodes[0]!.id).toBe(1001)
     expect(series.seasons[0]!.episodes[0]!.title).toBe('Silo S01E01')
+    expect(series.seasons[0]!.episodes[0]!.local).toBe(false)
+
+    // Full movie detail fetches getVodInfo (plot, TMDB rating, IMDb id, director, cast)
+    const movie = (await (
+      await fetch(`${base}/api/movie?id=42`, { headers: { Cookie: cookie } })
+    ).json()) as {
+      plot: string | null
+      tmdbRating: number | null
+      tmdbVoteCount: number | null
+      imdbId: string | null
+      director: string | null
+    }
+    expect(movie.plot).toBe('Un synopsis complet.')
+    expect(movie.tmdbRating).toBe(8.1)
+    expect(movie.tmdbVoteCount).toBe(2450)
+    expect(movie.imdbId).toBe('tt1234567')
+    expect(movie.director).toBe('Réalisateur X')
 
     // Rotating token immediately invalidates previous session cookie
     const rotated = srv.regenerateToken()
@@ -488,11 +529,15 @@ describe('RemoteServer HTTP + SSE + QR auth', () => {
     expect((await post('/api/power', { action: 'shutdown', confirm: true })).status).toBe(200)
     expect(h.runPowerAction).toHaveBeenCalledWith('shutdown')
 
-    // Favorite & download
+    // Favorite & download (movie + whole season)
     expect((await post('/api/favorite', { kind: 'movie', id: 42, favorite: true })).status).toBe(200)
     expect(h.favs.has('movie:42')).toBe(true)
     expect((await post('/api/download', { kind: 'movie', id: 42 })).status).toBe(200)
     expect(h.enqueueDownload).toHaveBeenCalledWith({ kind: 'movie', streamId: 42, seriesId: undefined })
+    const seasonDlRes = await post('/api/download', { kind: 'season', seriesId: 7, seasonNumber: 1 })
+    expect(seasonDlRes.status).toBe(200)
+    expect(await seasonDlRes.json()).toEqual({ ok: true, added: 1, skipped: 0 })
+    expect(h.enqueueDownload).toHaveBeenCalledWith({ kind: 'series', streamId: 1001, seriesId: 7 })
 
     // SSE pushes initial player state + live updates on notifyPlayerChanged()
     const ac = new AbortController()

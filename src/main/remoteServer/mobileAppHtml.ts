@@ -84,7 +84,7 @@ export function renderMobileAppHtml(): string {
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
-    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    margin: 0; padding: 0; height: 100%; height: 100dvh; overflow: hidden;
     background: var(--bg); color: var(--text);
     font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
@@ -118,9 +118,27 @@ export function renderMobileAppHtml(): string {
   .spinning { display: inline-block; animation: spin 1s linear infinite; }
   .cat-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
   .sort-select {
-    width: 148px; flex-shrink: 0; height: 36px; border-radius: 10px; padding: 0 8px;
+    width: 126px; flex-shrink: 0; height: 36px; border-radius: 10px; padding: 0 8px;
     background: var(--surface); border: 1px solid var(--border); font-size: 12px; outline: none;
   }
+  .cat-select { min-width: 0; }
+  .imdb-link {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px;
+    background: rgba(245,197,24,0.16); color: #f5c518; border: 1px solid rgba(245,197,24,0.4);
+    text-decoration: none;
+  }
+  .meta-line { font-size: 12px; color: var(--muted); line-height: 1.45; margin: 6px 0 0; }
+  .meta-line strong { color: #cbd5e1; }
+  .ep-item { display: flex; align-items: stretch; gap: 6px; }
+  .ep-item .ep-row { flex: 1; min-width: 0; }
+  .ep-dl {
+    width: 42px; flex-shrink: 0; border-radius: 11px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    display: grid; place-items: center; font-size: 15px; color: #c7d2fe;
+  }
+  .ep-dl:active { transform: scale(0.94); }
+  .ep-dl.done { color: #86efac; border-color: rgba(34,197,94,0.35); background: rgba(34,197,94,0.12); }
   .ref-status {
     margin: 8px 0 10px; padding: 10px 12px; border-radius: 12px; font-size: 12.5px; line-height: 1.4;
     background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
@@ -322,7 +340,7 @@ export function renderMobileAppHtml(): string {
   }
   .backdrop.open { display: flex; }
   .sheet {
-    width: 100%; max-width: 520px; max-height: 85vh; overflow-y: auto;
+    width: 100%; max-width: 520px; max-height: 85dvh; overflow-y: auto; -webkit-overflow-scrolling: touch;
     background: #141822; border-top-left-radius: 24px; border-top-right-radius: 24px;
     border-top: 1px solid rgba(255,255,255,0.12);
     padding: 14px 16px max(22px, env(safe-area-inset-bottom));
@@ -824,21 +842,38 @@ function openLibrarySeries(idx) {
   $('libCloseBtn').onclick = closeSheets;
 }
 
+const fmtDur = (sec) => {
+  if (!sec || sec <= 0) return '';
+  const m = Math.round(sec / 60), h = Math.floor(m / 60), r = m % 60;
+  return h > 0 ? h + 'h' + String(r).padStart(2, '0') : m + ' min';
+};
+
 async function openMovieDetail(id) {
-  $('detailContent').innerHTML = '<div class="handle"></div><div class="empty">Chargement…</div>';
+  $('detailContent').innerHTML = '<div class="handle"></div><div class="empty">Chargement de la fiche…</div>';
   $('detailSheet').classList.add('open');
   try {
     const m = await req('/api/movie?id=' + id);
     let html = '<div class="handle"></div><div class="detail-head">';
     if (m.image) html += '<img class="detail-poster" src="' + esc(m.image) + '" onerror="_hideImg(this)" alt="" />';
-    html += '<div class="detail-meta"><h3>' + esc(m.title) + '</h3><div class="sub">' + [m.year, m.genre, m.rating ? '★ ' + m.rating : null].filter(Boolean).map(esc).join(' • ') + '</div>';
+    const scoreTxt = m.tmdbRating
+      ? '★ ' + m.tmdbRating + ' TMDB' + (m.tmdbVoteCount ? ' (' + m.tmdbVoteCount + ')' : '')
+      : m.rating
+        ? '★ ' + m.rating
+        : null;
+    html += '<div class="detail-meta"><h3>' + esc(m.title) + '</h3><div class="sub">' + [m.year, fmtDur(m.durationSecs), m.genre].filter(Boolean).map(esc).join(' • ') + '</div>';
+    html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">';
     html += m.local ? '<span class="badge badge-ok">Téléchargé • Hors-ligne</span>' : '<span class="badge">Catalogue IPTV</span>';
-    html += '</div></div>';
+    if (scoreTxt) html += '<span class="badge" style="color:#fcd34d;border-color:rgba(252,211,77,0.35);background:rgba(252,211,77,0.12)">' + esc(scoreTxt) + '</span>';
+    if (m.imdbId) html += '<a class="imdb-link" href="https://www.imdb.com/title/' + encodeURIComponent(m.imdbId) + '/" target="_blank" rel="noreferrer">IMDb ↗</a>';
+    html += '</div></div></div>';
     html += '<button class="btn-primary" id="mPlay">▶ ' + (m.resumeSecs ? 'Reprendre sur la TV (' + fmtTime(m.resumeSecs) + ')' : 'Lire sur la TV') + '</button>';
     if (m.resumeSecs) html += '<button class="btn-sec" style="width:100%;margin-bottom:8px" id="mStart">Depuis le début</button>';
     html += '<div class="row-btns"><button class="btn-sec" id="mFav">' + (m.favorite ? '★ Retirer favori' : '☆ Favori') + '</button>' +
       (m.local ? '<button class="btn-sec" id="mClose">Fermer</button>' : '<button class="btn-sec" id="mDl">⬇ Télécharger</button>') + '</div>';
-    if (m.plot) html += '<p style="font-size:12.5px;color:var(--muted);line-height:1.45;margin:6px 0 0">' + esc(m.plot) + '</p>';
+    if (m.plot) html += '<p class="meta-line">' + esc(m.plot) + '</p>';
+    if (m.director) html += '<p class="meta-line"><strong>Réalisation :</strong> ' + esc(m.director) + '</p>';
+    if (m.cast) html += '<p class="meta-line"><strong>Casting :</strong> ' + esc(m.cast) + '</p>';
+    if (!m.local) html += '<button class="btn-sec" style="width:100%;margin-top:12px" id="mClose">Fermer</button>';
     $('detailContent').innerHTML = html;
     $('mPlay').onclick = () => void triggerPlay({ type: 'movie', id });
     if ($('mStart')) $('mStart').onclick = () => void triggerPlay({ type: 'movie', id, fromStart: true });
@@ -866,6 +901,7 @@ async function openSeriesDetail(id) {
   try {
     const s = await req('/api/series?id=' + id);
     let selSeason = s.seasons[0]?.seasonNumber ?? 1;
+    const queuedEps = new Set();
     const draw = () => {
       const season = s.seasons.find((x) => x.seasonNumber === selSeason) || s.seasons[0];
       let html = '<div class="handle"></div><div class="detail-head">';
@@ -877,7 +913,17 @@ async function openSeriesDetail(id) {
         html += '<select class="cat-select" id="seasonSel" style="width:100%;margin-bottom:8px">' + s.seasons.map((sn) => '<option value="' + sn.seasonNumber + '" ' + (sn.seasonNumber === selSeason ? 'selected' : '') + '>Saison ' + sn.seasonNumber + ' (' + sn.episodes.length + ' ép.)</option>').join('') + '</select>';
       }
       if (season) {
-        html += '<div class="ep-list">' + season.episodes.map((ep) => '<button class="ep-row" data-ep-id="' + ep.id + '"><span><strong>E' + String(ep.episodeNum).padStart(2,'0') + '</strong> — ' + esc(ep.title) + (ep.resumeSecs ? ' <span style="color:#a5b4fc">(' + fmtTime(ep.resumeSecs) + ')</span>' : ep.watched ? ' <span style="color:#86efac">✓</span>' : '') + '</span><span style="color:#a5b4fc;font-weight:700">▶</span></button>').join('') + '</div>';
+        const remaining = season.episodes.filter((ep) => !ep.local && !queuedEps.has(ep.id)).length;
+        html += '<button class="btn-sec" id="dlSeasonBtn" style="width:100%;margin-bottom:8px"' + (remaining === 0 ? ' disabled' : '') + '>' +
+          (remaining === 0 ? '✓ Saison ' + season.seasonNumber + ' déjà téléchargée ou en file' : '⬇ Télécharger la saison ' + season.seasonNumber + ' (' + remaining + ' ép.)') +
+          '</button>';
+        html += '<div class="ep-list">' + season.episodes.map((ep) => {
+          const isDone = ep.local || queuedEps.has(ep.id);
+          return '<div class="ep-item">' +
+            '<button class="ep-row" data-ep-id="' + ep.id + '"><span><strong>E' + String(ep.episodeNum).padStart(2,'0') + '</strong> — ' + esc(ep.title) + (ep.resumeSecs ? ' <span style="color:#a5b4fc">(' + fmtTime(ep.resumeSecs) + ')</span>' : ep.watched ? ' <span style="color:#86efac">✓</span>' : '') + '</span><span style="color:#a5b4fc;font-weight:700">▶</span></button>' +
+            '<button class="ep-dl ' + (isDone ? 'done' : '') + '" data-ep-dl="' + ep.id + '" aria-label="Télécharger l’épisode"' + (isDone ? ' disabled' : '') + '>' + (ep.local ? '✓' : queuedEps.has(ep.id) ? '✓' : '⬇') + '</button>' +
+            '</div>';
+        }).join('') + '</div>';
       }
       $('detailContent').innerHTML = html;
       $('sFav').onclick = async () => {
@@ -890,7 +936,26 @@ async function openSeriesDetail(id) {
       };
       $('sClose').onclick = closeSheets;
       if ($('seasonSel')) $('seasonSel').onchange = (e) => { selSeason = Number(e.target.value); draw(); };
+      if ($('dlSeasonBtn') && season) $('dlSeasonBtn').onclick = async () => {
+        try {
+          $('dlSeasonBtn').disabled = true;
+          const r = await post('/api/download', { kind: 'season', seriesId: id, seasonNumber: season.seasonNumber });
+          season.episodes.forEach((ep) => { if (!ep.local) queuedEps.add(ep.id); });
+          toast(r.added > 0 ? r.added + ' épisode(s) ajouté(s) à la file' : 'Déjà téléchargé');
+          draw();
+        } catch (e) { toast(e.message); draw(); }
+      };
       $('detailContent').querySelectorAll('[data-ep-id]').forEach((b) => (b.onclick = () => void triggerPlay({ type: 'episode', id: Number(b.dataset.epId), seriesId: id })));
+      $('detailContent').querySelectorAll('[data-ep-dl]').forEach((b) => (b.onclick = async () => {
+        const epId = Number(b.dataset.epDl);
+        b.disabled = true;
+        try {
+          await post('/api/download', { kind: 'series', id: epId, seriesId: id });
+          queuedEps.add(epId);
+          toast('Épisode ajouté à la file');
+          draw();
+        } catch (e) { toast(e.message); b.disabled = false; }
+      }));
     };
     draw();
   } catch (e) {
