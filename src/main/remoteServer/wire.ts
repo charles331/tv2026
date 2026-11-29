@@ -24,7 +24,9 @@ import {
   seriesRepo,
   settingsRepo
 } from '../store'
-import { getSeriesInfo } from '../xtream/seriesService'
+import { refreshCatalog } from '../xtream/catalogService'
+import { refreshLive } from '../xtream/liveService'
+import { getSeriesInfo, refreshSeries } from '../xtream/seriesService'
 import { remoteServer } from './RemoteServer'
 
 export function wireRemoteServer(emit: EventEmitterFn): void {
@@ -65,6 +67,10 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
     searchLiveChannels: liveRepo.searchChannels,
     getLiveChannel: liveRepo.getChannel,
     liveCounts: liveRepo.liveCounts,
+
+    refreshMovies: () => refreshCatalog(true),
+    refreshSeries: () => refreshSeries(true),
+    refreshLive: () => refreshLive(true),
 
     listFavorites: favoritesRepo.listFavorites,
     addFavorite: favoritesRepo.addFavorite,

@@ -67,6 +67,17 @@ const VALID_NAV_ACTIONS = new Set<RemoteNavAction>([
   'home'
 ])
 
+export type RemoteRefreshTarget = 'all' | 'movie' | 'series' | 'live'
+
+export interface RemoteRefreshState {
+  running: boolean
+  target: RemoteRefreshTarget | null
+  step: string | null
+  summary: string | null
+  error: string | null
+  finishedAt: number | null
+}
+
 export interface RemoteServerDeps {
   platform: NodeJS.Platform
   emit: EventEmitterFn
@@ -91,7 +102,13 @@ export interface RemoteServerDeps {
     sortBy?: 'name' | 'addedAt' | 'rating' | 'year'
     sortDir?: 'asc' | 'desc'
   }) => Page<VodStream>
-  searchVodStreams: (req: { query: string; page: number; pageSize: number }) => Page<VodStream>
+  searchVodStreams: (req: {
+    query: string
+    page: number
+    pageSize: number
+    sortBy?: 'name' | 'addedAt' | 'rating' | 'year'
+    sortDir?: 'asc' | 'desc'
+  }) => Page<VodStream>
   getVodStream: (streamId: number) => VodStream | null
   getCachedVodInfo: (streamId: number) => VodInfo | null
   catalogCounts: () => { categories: number; streams: number }
@@ -104,7 +121,13 @@ export interface RemoteServerDeps {
     sortBy?: 'name' | 'lastModified' | 'rating' | 'year'
     sortDir?: 'asc' | 'desc'
   }) => Page<SeriesStream>
-  searchSeries: (req: { query: string; page: number; pageSize: number }) => Page<SeriesStream>
+  searchSeries: (req: {
+    query: string
+    page: number
+    pageSize: number
+    sortBy?: 'name' | 'lastModified' | 'rating' | 'year'
+    sortDir?: 'asc' | 'desc'
+  }) => Page<SeriesStream>
   getSeries: (seriesId: number) => SeriesStream | null
   getSeriesInfo: (seriesId: number) => Promise<SeriesInfo>
   seriesCounts: () => { categories: number; series: number }
@@ -117,9 +140,19 @@ export interface RemoteServerDeps {
     sortBy?: 'name' | 'number'
     sortDir?: 'asc' | 'desc'
   }) => Page<LiveStream>
-  searchLiveChannels: (req: { query: string; page: number; pageSize: number }) => Page<LiveStream>
+  searchLiveChannels: (req: {
+    query: string
+    page: number
+    pageSize: number
+    sortBy?: 'name' | 'number'
+    sortDir?: 'asc' | 'desc'
+  }) => Page<LiveStream>
   getLiveChannel: (streamId: number) => LiveStream | null
   liveCounts: () => { categories: number; channels: number }
+
+  refreshMovies: () => Promise<{ categories: number; streams: number }>
+  refreshSeries: () => Promise<{ categories: number; series: number }>
+  refreshLive: () => Promise<{ categories: number; channels: number }>
 
   listFavorites: (kind: FavoriteKind) => FavoriteItem[]
   addFavorite: (req: {
@@ -234,6 +267,14 @@ export class RemoteServer {
   private bindHost = '0.0.0.0'
   private lastError: string | null = null
   private cachedQrForUrl: { url: string; svg: string } | null = null
+  private refreshState: RemoteRefreshState = {
+    running: false,
+    target: null,
+    step: null,
+    summary: null,
+    error: null,
+    finishedAt: null
+  }
 
   constructor(userDataDir: string | null = null, bindHost = '0.0.0.0') {
     this.tokenStore = new PairingTokenStore(userDataDir)
@@ -295,7 +336,12 @@ export class RemoteServer {
   /** Push updated player state/position to all connected phones over SSE. */
   notifyPlayerChanged(): void {
     if (this.sseClients.size === 0 || !this.deps) return
-    const payload = `event: player\ndata: ${JSON.stringify(this.deps.player.getStatus())}\n\n`
+    this.broadcastSse('player', this.deps.player.getStatus())
+  }
+
+  private broadcastSse(event: string, data: unknown): void {
+    if (this.sseClients.size === 0) return
+    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
     for (const client of this.sseClients) {
       if (client.writableEnded || client.destroyed) {
         this.sseClients.delete(client)
@@ -526,6 +572,7 @@ export class RemoteServer {
       'X-Content-Type-Options': 'nosniff'
     })
     res.write(`event: player\ndata: ${JSON.stringify(deps.player.getStatus())}\n\n`)
+    res.write(`event: refresh\ndata: ${JSON.stringify(this.refreshState)}\n\n`)
     this.sseClients.add(res)
     this.emitStatus()
 
@@ -551,6 +598,7 @@ export class RemoteServer {
     if (method === 'GET' && path === '/api/state') {
       sendJson(res, 200, {
         player: deps.player.getStatus(),
+        refresh: this.refreshState,
         platform: deps.platform,
         canPowerOff: deps.platform === 'win32',
         counts: {
@@ -700,14 +748,26 @@ export class RemoteServer {
       return
     }
 
-    // GET /api/browse?kind=movie|series|live&categoryId=&page=1&pageSize=30
+    // GET /api/browse?kind=movie|series|live&categoryId=&page=1&pageSize=30&sortBy=&sortDir=
     if (method === 'GET' && path === '/api/browse') {
       const kind = url.searchParams.get('kind') ?? 'movie'
       const categoryId = url.searchParams.get('categoryId') || null
       const page = Math.max(1, Number(url.searchParams.get('page') ?? 1) || 1)
       const pageSize = Math.max(1, Math.min(60, Number(url.searchParams.get('pageSize') ?? 30) || 30))
+      const rawSortBy = url.searchParams.get('sortBy') ?? ''
+      const rawSortDir = url.searchParams.get('sortDir') ?? ''
 
       if (kind === 'movie') {
+        const sortBy: 'name' | 'addedAt' | 'rating' | 'year' =
+          rawSortBy === 'name' || rawSortBy === 'addedAt' || rawSortBy === 'rating' || rawSortBy === 'year'
+            ? rawSortBy
+            : 'addedAt'
+        const sortDir: 'asc' | 'desc' =
+          rawSortDir === 'asc' || rawSortDir === 'desc'
+            ? rawSortDir
+            : sortBy === 'name'
+              ? 'asc'
+              : 'desc'
         const categories = deps.listVodCategories().map((c) => ({
           id: c.categoryId,
           name: displayName(c.categoryName),
@@ -719,11 +779,13 @@ export class RemoteServer {
           categoryId,
           page,
           pageSize,
-          sortBy: 'addedAt',
-          sortDir: 'desc'
+          sortBy,
+          sortDir
         })
         sendJson(res, 200, {
           kind: 'movie',
+          sortBy,
+          sortDir,
           categories,
           total: resPage.total,
           page: resPage.page,
@@ -744,6 +806,19 @@ export class RemoteServer {
       }
 
       if (kind === 'series') {
+        const sortBy: 'name' | 'lastModified' | 'rating' | 'year' =
+          rawSortBy === 'name' ||
+          rawSortBy === 'lastModified' ||
+          rawSortBy === 'rating' ||
+          rawSortBy === 'year'
+            ? rawSortBy
+            : 'lastModified'
+        const sortDir: 'asc' | 'desc' =
+          rawSortDir === 'asc' || rawSortDir === 'desc'
+            ? rawSortDir
+            : sortBy === 'name'
+              ? 'asc'
+              : 'desc'
         const categories = deps.listSeriesCategories().map((c) => ({
           id: c.categoryId,
           name: displayName(c.categoryName),
@@ -754,11 +829,13 @@ export class RemoteServer {
           categoryId,
           page,
           pageSize,
-          sortBy: 'lastModified',
-          sortDir: 'desc'
+          sortBy,
+          sortDir
         })
         sendJson(res, 200, {
           kind: 'series',
+          sortBy,
+          sortDir,
           categories,
           total: resPage.total,
           page: resPage.page,
@@ -778,6 +855,10 @@ export class RemoteServer {
       }
 
       if (kind === 'live') {
+        const sortBy: 'name' | 'number' =
+          rawSortBy === 'name' || rawSortBy === 'number' ? rawSortBy : 'number'
+        const sortDir: 'asc' | 'desc' =
+          rawSortDir === 'asc' || rawSortDir === 'desc' ? rawSortDir : 'asc'
         const categories = deps.listLiveCategories().map((c) => ({
           id: c.categoryId,
           name: displayName(c.categoryName),
@@ -788,11 +869,13 @@ export class RemoteServer {
           categoryId,
           page,
           pageSize,
-          sortBy: 'number',
-          sortDir: 'asc'
+          sortBy,
+          sortDir
         })
         sendJson(res, 200, {
           kind: 'live',
+          sortBy,
+          sortDir,
           categories,
           total: resPage.total,
           page: resPage.page,
@@ -820,26 +903,32 @@ export class RemoteServer {
         return
       }
       const completed = new Set(deps.listCompletedMovieIds())
-      const movies = deps.searchVodStreams({ query: q, page: 1, pageSize: 20 }).items.map((m) => ({
-        id: m.streamId,
-        title: displayName(m.name),
-        image: img(m.streamIcon),
-        rating: cleanRating(m.rating),
-        year: m.year,
-        local: completed.has(m.streamId)
-      }))
-      const series = deps.searchSeries({ query: q, page: 1, pageSize: 20 }).items.map((s) => ({
-        id: s.seriesId,
-        title: displayName(s.name),
-        image: img(s.cover),
-        rating: cleanRating(s.rating),
-        year: s.year
-      }))
-      const live = deps.searchLiveChannels({ query: q, page: 1, pageSize: 20 }).items.map((c) => ({
-        id: c.streamId,
-        title: displayName(c.name),
-        image: img(c.icon)
-      }))
+      const movies = deps
+        .searchVodStreams({ query: q, page: 1, pageSize: 20, sortBy: 'addedAt', sortDir: 'desc' })
+        .items.map((m) => ({
+          id: m.streamId,
+          title: displayName(m.name),
+          image: img(m.streamIcon),
+          rating: cleanRating(m.rating),
+          year: m.year,
+          local: completed.has(m.streamId)
+        }))
+      const series = deps
+        .searchSeries({ query: q, page: 1, pageSize: 20, sortBy: 'lastModified', sortDir: 'desc' })
+        .items.map((s) => ({
+          id: s.seriesId,
+          title: displayName(s.name),
+          image: img(s.cover),
+          rating: cleanRating(s.rating),
+          year: s.year
+        }))
+      const live = deps
+        .searchLiveChannels({ query: q, page: 1, pageSize: 20, sortBy: 'number', sortDir: 'asc' })
+        .items.map((c) => ({
+          id: c.streamId,
+          title: displayName(c.name),
+          image: img(c.icon)
+        }))
       sendJson(res, 200, { movies, series, live })
       return
     }
@@ -1028,6 +1117,21 @@ export class RemoteServer {
       return
     }
 
+    // POST /api/refresh — refresh provider catalogues sequentially (1-connection safe)
+    if (method === 'POST' && path === '/api/refresh') {
+      const body = await readJsonBody(req)
+      const target = body.target
+      if (target !== 'all' && target !== 'movie' && target !== 'series' && target !== 'live') {
+        throw { status: 400, message: 'Cible de mise à jour invalide (all, movie, series, live).' } satisfies HttpError
+      }
+      if (this.refreshState.running) {
+        throw { status: 409, message: 'Une mise à jour des catalogues est déjà en cours.' } satisfies HttpError
+      }
+      this.startRefresh(deps, target)
+      sendJson(res, 202, { ok: true, refresh: this.refreshState })
+      return
+    }
+
     // POST /api/power
     if (method === 'POST' && path === '/api/power') {
       const body = await readJsonBody(req)
@@ -1044,6 +1148,68 @@ export class RemoteServer {
     }
 
     sendJson(res, 404, { error: 'Route inconnue.' })
+  }
+
+  private startRefresh(deps: RemoteServerDeps, target: RemoteRefreshTarget): void {
+    const tasks: { label: string; run: () => Promise<string> }[] = []
+    if (target === 'all' || target === 'movie') {
+      tasks.push({
+        label: 'films',
+        run: async () => `${(await deps.refreshMovies()).streams} films`
+      })
+    }
+    if (target === 'all' || target === 'series') {
+      tasks.push({
+        label: 'séries',
+        run: async () => `${(await deps.refreshSeries()).series} séries`
+      })
+    }
+    if (target === 'all' || target === 'live') {
+      tasks.push({
+        label: 'chaînes',
+        run: async () => `${(await deps.refreshLive()).channels} chaînes`
+      })
+    }
+
+    this.refreshState = {
+      running: true,
+      target,
+      step: `Mise à jour : ${tasks[0]?.label ?? ''}…`,
+      summary: null,
+      error: null,
+      finishedAt: null
+    }
+    this.broadcastSse('refresh', this.refreshState)
+    deps.log('info', `Télécommande téléphone : mise à jour lancée (${target})`)
+
+    void (async () => {
+      const done: string[] = []
+      const failed: string[] = []
+      for (const task of tasks) {
+        this.refreshState = {
+          ...this.refreshState,
+          step: `Mise à jour des ${task.label}…`
+        }
+        this.broadcastSse('refresh', this.refreshState)
+        try {
+          done.push(await task.run())
+        } catch (e) {
+          failed.push(`${task.label} (${(e as Error).message || 'erreur'})`)
+        }
+      }
+      if (done.length > 0) {
+        deps.emit(EventChannels.REMOTE_WEB_CATALOG_REFRESHED, {})
+      }
+      this.refreshState = {
+        running: false,
+        target,
+        step: null,
+        summary: done.length > 0 ? `Catalogues à jour : ${done.join(', ')}.` : null,
+        error: failed.length > 0 ? `Échec pour : ${failed.join(' ; ')}.` : null,
+        finishedAt: Date.now()
+      }
+      this.broadcastSse('refresh', this.refreshState)
+    })()
   }
 
   private async resolveLocalForStream(

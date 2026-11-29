@@ -439,7 +439,8 @@ const api: RendererApi = {
     onStatus: (cb) => subscribe(EventChannels.REMOTE_SERVER_STATUS, cb),
     onNav: (cb) => subscribe(EventChannels.REMOTE_WEB_NAV, cb),
     onSearch: (cb) => subscribe(EventChannels.REMOTE_WEB_SEARCH, cb),
-    onPlay: (cb) => subscribe(EventChannels.REMOTE_WEB_PLAY, cb)
+    onPlay: (cb) => subscribe(EventChannels.REMOTE_WEB_PLAY, cb),
+    onCatalogRefreshed: (cb) => subscribe(EventChannels.REMOTE_WEB_CATALOG_REFRESHED, () => cb())
   }
 }
 

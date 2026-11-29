@@ -261,6 +261,7 @@ export interface EventContract {
   [EventChannels.REMOTE_WEB_NAV]: RemoteNavEvent
   [EventChannels.REMOTE_WEB_SEARCH]: RemoteSearchEvent
   [EventChannels.REMOTE_WEB_PLAY]: PlayRequest
+  [EventChannels.REMOTE_WEB_CATALOG_REFRESHED]: Record<string, never>
 }
 
 /**

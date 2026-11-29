@@ -326,6 +326,8 @@ export interface RemoteServerApi {
   onSearch(cb: (e: RemoteSearchEvent) => void): Unsubscribe
   /** Playback request triggered from a paired phone (keeps TV bar & neighbors in sync). */
   onPlay(cb: (req: PlayRequest) => void): Unsubscribe
+  /** One or more catalogues were refreshed from a paired phone. */
+  onCatalogRefreshed(cb: () => void): Unsubscribe
 }
 
 /** The complete API exposed at `window.api`. */

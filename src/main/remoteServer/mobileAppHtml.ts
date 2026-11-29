@@ -113,6 +113,20 @@ export function renderMobileAppHtml(): string {
   }
   .icon-btn:active { transform: scale(0.92); }
   .icon-btn.power { color: #fca5a5; background: rgba(239,68,68,0.1); border-color: rgba(239,68,68,0.28); }
+  .header-actions { display: flex; align-items: center; gap: 8px; }
+  @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  .spinning { display: inline-block; animation: spin 1s linear infinite; }
+  .cat-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+  .sort-select {
+    width: 148px; flex-shrink: 0; height: 36px; border-radius: 10px; padding: 0 8px;
+    background: var(--surface); border: 1px solid var(--border); font-size: 12px; outline: none;
+  }
+  .ref-status {
+    margin: 8px 0 10px; padding: 10px 12px; border-radius: 12px; font-size: 12.5px; line-height: 1.4;
+    background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+  }
+  .ref-status.ok { border-color: rgba(34,197,94,0.35); color: #86efac; }
+  .ref-status.err { border-color: rgba(239,68,68,0.35); color: #fca5a5; }
 
   .body { flex: 1; overflow-y: auto; padding: 4px 14px 16px; -webkit-overflow-scrolling: touch; }
 
@@ -365,7 +379,10 @@ export function renderMobileAppHtml(): string {
       <span class="dot" id="connDot"></span>
       <span class="status-txt" id="connTxt">Connecté</span>
     </div>
-    <button class="icon-btn power" id="openPower" aria-label="Alimentation du PC">⏻</button>
+    <div class="header-actions">
+      <button class="icon-btn" id="openRefresh" aria-label="Mettre à jour les catalogues"><span id="refreshIco">↻</span></button>
+      <button class="icon-btn power" id="openPower" aria-label="Alimentation du PC">⏻</button>
+    </div>
   </header>
 
   <main class="body" id="body"></main>
@@ -385,6 +402,24 @@ export function renderMobileAppHtml(): string {
   </nav>
 
   <div class="backdrop" id="detailSheet"><div class="sheet" id="detailContent"></div></div>
+
+  <div class="backdrop" id="refreshSheet">
+    <div class="sheet">
+      <div class="handle"></div>
+      <h3 style="margin:0 0 6px;text-align:center;font-size:16px">Mettre à jour les catalogues</h3>
+      <p style="margin:0 0 12px;text-align:center;font-size:12px;color:var(--muted)">
+        Récupère les nouveaux titres depuis votre fournisseur (1 connexion séquentielle).
+      </p>
+      <div id="refreshStatusBox" class="ref-status" style="display:none"></div>
+      <button class="btn-primary" data-ref="all">↻ Tout mettre à jour (Films, Séries, Direct)</button>
+      <div class="row-btns">
+        <button class="btn-sec" data-ref="movie">🎬 Films</button>
+        <button class="btn-sec" data-ref="series">📺 Séries</button>
+      </div>
+      <button class="btn-sec" style="width:100%;margin-bottom:8px" data-ref="live">📡 Direct (TV)</button>
+      <button class="btn-sec" style="width:100%" id="closeRefresh">Fermer</button>
+    </div>
+  </div>
 
   <div class="backdrop" id="powerSheet">
     <div class="sheet">
@@ -419,13 +454,38 @@ const S = {
   searchTimer: null,
   searchRes: null,
   selectedCat: '',
+  sort: {
+    movies: 'addedAt:desc',
+    series: 'lastModified:desc',
+    live: 'number:asc'
+  },
   page: 1,
   browse: { categories: [], items: [], total: 0, loading: false },
   library: null,
   resume: null,
   favorites: null,
   player: { state: 'idle', positionSecs: 0, durationSecs: null, volume: 100, muted: false, fullscreen: false, source: null, title: null, audioTrack: null, recording: false },
+  refresh: { running: false, target: null, step: null, summary: null, error: null, finishedAt: null },
   pendingPower: null
+};
+
+const SORT_OPTIONS = {
+  movies: [
+    ['addedAt:desc', 'Ajouts récents'],
+    ['name:asc', 'Titre (A→Z)'],
+    ['rating:desc', 'Mieux notés'],
+    ['year:desc', 'Plus récents']
+  ],
+  series: [
+    ['lastModified:desc', 'Récemment MAJ'],
+    ['name:asc', 'Titre (A→Z)'],
+    ['rating:desc', 'Mieux notées'],
+    ['year:desc', 'Plus récentes']
+  ],
+  live: [
+    ['number:asc', 'Ordre chaînes'],
+    ['name:asc', 'Nom (A→Z)']
+  ]
 };
 
 const $ = (id) => document.getElementById(id);
@@ -474,6 +534,37 @@ function connectSse() {
       if (S.tab === 'player') renderPlayer();
     } catch {}
   });
+  es.addEventListener('refresh', (e) => {
+    try {
+      const wasRunning = S.refresh.running;
+      S.refresh = JSON.parse(e.data);
+      renderRefreshUi();
+      if (wasRunning && !S.refresh.running) {
+        if (S.refresh.summary) toast(S.refresh.summary);
+        else if (S.refresh.error) toast(S.refresh.error);
+        void loadSection(true);
+      }
+    } catch {}
+  });
+}
+
+function renderRefreshUi() {
+  const ico = $('refreshIco');
+  if (ico) ico.className = S.refresh.running ? 'spinning' : '';
+  document.querySelectorAll('[data-ref]').forEach((b) => { b.disabled = S.refresh.running; });
+  const box = $('refreshStatusBox');
+  if (!box) return;
+  if (S.refresh.running) {
+    box.style.display = 'block';
+    box.className = 'ref-status';
+    box.textContent = S.refresh.step || 'Mise à jour en cours…';
+  } else if (S.refresh.summary || S.refresh.error) {
+    box.style.display = 'block';
+    box.className = 'ref-status ' + (S.refresh.error ? 'err' : 'ok');
+    box.textContent = [S.refresh.summary, S.refresh.error].filter(Boolean).join(' ');
+  } else {
+    box.style.display = 'none';
+  }
 }
 
 function updateConn() {
@@ -485,10 +576,12 @@ async function loadState() {
   try {
     const st = await req('/api/state');
     S.player = st.player;
+    if (st.refresh) S.refresh = st.refresh;
     S.canPowerOff = Boolean(st.canPowerOff);
     $('pwrSleep').disabled = !S.canPowerOff;
     $('pwrShutdown').disabled = !S.canPowerOff;
     $('pwrHint').style.display = S.canPowerOff ? 'none' : 'block';
+    renderRefreshUi();
     renderMini();
   } catch (e) { toast(e.message); }
 }
@@ -504,8 +597,11 @@ async function loadSection(resetPage = true) {
       S.favorites = await req('/api/favorites');
     } else {
       const kind = S.section === 'movies' ? 'movie' : S.section === 'series' ? 'series' : 'live';
+      const [sortBy, sortDir] = (S.sort[S.section] || '').split(':');
       const qs = new URLSearchParams({ kind, page: String(S.page), pageSize: '30' });
       if (S.selectedCat) qs.set('categoryId', S.selectedCat);
+      if (sortBy) qs.set('sortBy', sortBy);
+      if (sortDir) qs.set('sortDir', sortDir);
       const data = await req('/api/browse?' + qs.toString());
       S.browse = {
         categories: data.categories,
@@ -623,9 +719,13 @@ function renderBrowse() {
     }
   } else {
     const b = S.browse;
+    const sortOpts = SORT_OPTIONS[S.section] || [];
+    const curSort = S.sort[S.section] || '';
     html += '<div class="cat-bar"><select class="cat-select" id="catSelect"><option value="">Toutes les catégories (' + b.total + ')</option>' +
       b.categories.map((c) => '<option value="' + esc(c.id) + '" ' + (S.selectedCat === c.id ? 'selected' : '') + '>' + esc(c.name) + (c.count != null ? ' (' + c.count + ')' : '') + '</option>').join('') +
-      '</select></div>';
+      '</select>' +
+      (sortOpts.length ? '<select class="sort-select" id="sortSelect" aria-label="Trier">' + sortOpts.map(([v, lbl]) => '<option value="' + v + '" ' + (curSort === v ? 'selected' : '') + '>' + esc(lbl) + '</option>').join('') + '</select>' : '') +
+      '</div>';
     if (!b.items.length) html += '<div class="empty">Aucun contenu dans cette catégorie.</div>';
     else if (S.section === 'live') {
       html += '<div class="live-list">' + b.items.map(liveRowHtml).join('') + '</div>';
@@ -663,6 +763,8 @@ function renderBrowse() {
   }));
   const cs = $('catSelect');
   if (cs) cs.onchange = (e) => { S.selectedCat = e.target.value; void loadSection(true); };
+  const ss = $('sortSelect');
+  if (ss) ss.onchange = (e) => { S.sort[S.section] = e.target.value; void loadSection(true); };
   const lm = $('loadMoreBtn');
   if (lm) lm.onclick = () => { S.page++; void loadSection(false); };
 
@@ -908,6 +1010,7 @@ function render() {
 }
 function closeSheets() {
   $('detailSheet').classList.remove('open');
+  $('refreshSheet').classList.remove('open');
   $('powerSheet').classList.remove('open');
   S.pendingPower = null;
   $('pwrConfirm').style.display = 'none';
@@ -916,10 +1019,22 @@ function closeSheets() {
 document.querySelectorAll('.tab').forEach((t) => (t.onclick = () => { S.tab = t.dataset.tab; updateTabs(); render(); }));
 $('miniOpen').onclick = () => { S.tab = 'player'; updateTabs(); render(); };
 $('miniToggle').onclick = () => void post('/api/player', { action: 'toggle' }).catch(() => {});
+$('openRefresh').onclick = () => { renderRefreshUi(); $('refreshSheet').classList.add('open'); };
+$('closeRefresh').onclick = closeSheets;
 $('openPower').onclick = () => $('powerSheet').classList.add('open');
 $('closePower').onclick = closeSheets;
 $('detailSheet').onclick = (e) => { if (e.target.id === 'detailSheet') closeSheets(); };
+$('refreshSheet').onclick = (e) => { if (e.target.id === 'refreshSheet') closeSheets(); };
 $('powerSheet').onclick = (e) => { if (e.target.id === 'powerSheet') closeSheets(); };
+document.querySelectorAll('[data-ref]').forEach((b) => (b.onclick = async () => {
+  if (b.disabled) return;
+  try {
+    const r = await post('/api/refresh', { target: b.dataset.ref });
+    if (r.refresh) S.refresh = r.refresh;
+    renderRefreshUi();
+    toast('Mise à jour lancée…');
+  } catch (e) { toast(e.message); }
+}));
 
 const PWR_TXT = {
   quit: 'Confirmer la fermeture de TV2026 ?',

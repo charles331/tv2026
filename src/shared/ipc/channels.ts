@@ -164,7 +164,9 @@ export const EventChannels = {
   /** Phone sent a text query to open global search on the TV. */
   REMOTE_WEB_SEARCH: 'event:remoteWeb:search',
   /** Phone started a media item: renderer syncs playRequest, bar and neighbors. */
-  REMOTE_WEB_PLAY: 'event:remoteWeb:play'
+  REMOTE_WEB_PLAY: 'event:remoteWeb:play',
+  /** Phone refreshed one or more catalogues: renderer reloads favorites and grids. */
+  REMOTE_WEB_CATALOG_REFRESHED: 'event:remoteWeb:catalogRefreshed'
 } as const
 
 export type InvokeChannel = (typeof InvokeChannels)[keyof typeof InvokeChannels]

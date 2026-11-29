@@ -76,6 +76,37 @@ function makeHarness(overrides: Partial<RemoteServerDeps> = {}) {
     }
   }))
 
+  const listVodStreams = vi.fn(() => ({
+    total: 2,
+    page: 1,
+    pageSize: 30,
+    items: [
+      {
+        streamId: 42,
+        name: 'FR - Film Local (2026)',
+        streamIcon: 'https://image.tmdb.org/t/p/w600/ok.jpg',
+        rating: 0,
+        containerExtension: 'mkv',
+        categoryId: '1',
+        year: 2026,
+        addedAt: 100
+      },
+      {
+        streamId: 43,
+        name: 'FR - Film Secret',
+        streamIcon: 'http://panel.test/secretUser/secretPass/leak.jpg',
+        rating: 7.6,
+        containerExtension: 'ts',
+        categoryId: '1',
+        year: 2025,
+        addedAt: 90
+      }
+    ]
+  }))
+  const refreshMovies = vi.fn(async () => ({ categories: 2, streams: 42 }))
+  const refreshSeries = vi.fn(async () => ({ categories: 1, series: 10 }))
+  const refreshLive = vi.fn(async () => ({ categories: 3, channels: 50 }))
+
   const deps: RemoteServerDeps = {
     platform: 'win32',
     emit: ((channel: keyof EventContract, payload: EventContract[keyof EventContract]) => {
@@ -127,33 +158,7 @@ function makeHarness(overrides: Partial<RemoteServerDeps> = {}) {
     listCompletedMovieIds: () => [42],
 
     listVodCategories: () => [{ categoryId: '1', categoryName: '|FR| ✪ FILMS 2026', parentId: 0, streamCount: 2 }],
-    listVodStreams: () => ({
-      total: 2,
-      page: 1,
-      pageSize: 30,
-      items: [
-        {
-          streamId: 42,
-          name: 'FR - Film Local (2026)',
-          streamIcon: 'https://image.tmdb.org/t/p/w600/ok.jpg',
-          rating: 0,
-          containerExtension: 'mkv',
-          categoryId: '1',
-          year: 2026,
-          addedAt: 100
-        },
-        {
-          streamId: 43,
-          name: 'FR - Film Secret',
-          streamIcon: 'http://panel.test/secretUser/secretPass/leak.jpg',
-          rating: 7.6,
-          containerExtension: 'ts',
-          categoryId: '1',
-          year: 2025,
-          addedAt: 90
-        }
-      ]
-    }),
+    listVodStreams,
     searchVodStreams: ({ query }) => ({
       total: query.includes('local') ? 1 : 0,
       page: 1,
@@ -289,6 +294,10 @@ function makeHarness(overrides: Partial<RemoteServerDeps> = {}) {
         : null,
     liveCounts: () => ({ categories: 1, channels: 1 }),
 
+    refreshMovies,
+    refreshSeries,
+    refreshLive,
+
     listFavorites: () => [],
     addFavorite: (r) => {
       favs.set(`${r.kind}:${r.itemId}`, true)
@@ -338,6 +347,10 @@ function makeHarness(overrides: Partial<RemoteServerDeps> = {}) {
     events,
     favs,
     playerMocks,
+    listVodStreams,
+    refreshMovies,
+    refreshSeries,
+    refreshLive,
     runPowerAction,
     enqueueDownload,
     setPlayerState: (next: Partial<PlayerStatus>) => {
@@ -496,5 +509,71 @@ describe('RemoteServer HTTP + SSE + QR auth', () => {
     expect(second).toContain('Silo S01E01')
 
     ac.abort()
+  })
+
+  it('forwards validated sortBy/sortDir on /api/browse and runs /api/refresh sequentially', async () => {
+    let releaseMovies!: () => void
+    const moviesGate = new Promise<void>((r) => {
+      releaseMovies = r
+    })
+    const h = makeHarness({
+      refreshMovies: vi.fn(async () => {
+        await moviesGate
+        return { categories: 3, streams: 120 }
+      }),
+      refreshSeries: vi.fn(async () => {
+        throw new Error('serveur séries indisponible')
+      })
+    })
+    const srv = new RemoteServer(null, '127.0.0.1')
+    servers.push(srv)
+    srv.attach(h.deps)
+
+    const status = await srv.configure({ enabled: true, port: 0 })
+    const base = status.baseUrl!
+    const pairRes = await fetch(status.pairUrl!, { redirect: 'manual' })
+    const cookie = (pairRes.headers.get('set-cookie') ?? '').split(';')[0]!
+
+    // Custom sort forwarded cleanly; invalid sort falls back safely to addedAt:desc
+    await fetch(`${base}/api/browse?kind=movie&sortBy=rating&sortDir=desc`, { headers: { Cookie: cookie } })
+    expect(h.listVodStreams).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sortBy: 'rating', sortDir: 'desc' })
+    )
+    await fetch(`${base}/api/browse?kind=movie&sortBy=DROP_TABLE&sortDir=sideways`, {
+      headers: { Cookie: cookie }
+    })
+    expect(h.listVodStreams).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sortBy: 'addedAt', sortDir: 'desc' })
+    )
+
+    // Refresh 'all': starts async (202), blocks concurrent refresh (409), isolates series failure
+    const r1 = await fetch(`${base}/api/refresh`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'all' })
+    })
+    expect(r1.status).toBe(202)
+    const r2 = await fetch(`${base}/api/refresh`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'movie' })
+    })
+    expect(r2.status).toBe(409)
+
+    releaseMovies()
+    // Wait for async refresh pipeline to finish
+    for (let i = 0; i < 40; i++) {
+      const st = (await (await fetch(`${base}/api/state`, { headers: { Cookie: cookie } })).json()) as {
+        refresh: { running: boolean; summary: string | null; error: string | null }
+      }
+      if (!st.refresh.running) {
+        expect(st.refresh.summary).toContain('120 films')
+        expect(st.refresh.summary).toContain('50 chaînes')
+        expect(st.refresh.error).toContain('séries')
+        break
+      }
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    expect(h.events.some((e) => e.channel === EventChannels.REMOTE_WEB_CATALOG_REFRESHED)).toBe(true)
   })
 })

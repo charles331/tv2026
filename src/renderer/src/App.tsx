@@ -509,6 +509,14 @@ function AppShell(): ReactElement {
       }),
     []
   )
+  useEffect(
+    () =>
+      api().remoteServer.onCatalogRefreshed(() => {
+        void reloadFavorites()
+        setCatalogEpoch((n) => n + 1)
+      }),
+    [reloadFavorites]
+  )
   // A video launched in TV mode, on screen or coming, while the app has the
   // keyboard (an alert came up, or mpv is still starting): the remote keeps
   // driving the video. Back leaves it (a stop, which works before mpv is up).

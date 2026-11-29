@@ -63,9 +63,10 @@ Réussite = on active le serveur dans *Réglages*, on scanne le QR code avec son
 - `GET /api/library` — Bibliothèque locale (films, séries groupées, enregistrements, autres fichiers) + progressions.
 - `GET /api/resume` — liste *Reprendre* (`progressRepo.listProgress()`).
 - `GET /api/favorites` — favoris (`movie`, `series`, `live`).
-- `GET /api/browse?kind=movie|series|live&categoryId=&page=&pageSize=` — catégories + page de contenus.
+- `GET /api/browse?kind=movie|series|live&categoryId=&page=&pageSize=&sortBy=&sortDir=` — catégories + page de contenus avec les mêmes critères de tri que TV2026 (`addedAt:desc`, `name:asc`, `rating:desc`, `year:desc` ; `lastModified:desc` pour les séries ; `number:asc` pour le direct).
 - `GET /api/search?q=...` — recherche globale tolérante (FTS SQLite : films, séries, chaînes).
-- `GET /api/series/:id` — fiche série + saisons/épisodes (cache SQLite ou `seriesService.getSeriesInfo` à la demande).
+- `GET /api/series?id=...` — fiche série + saisons/épisodes (cache SQLite ou `seriesService.getSeriesInfo` à la demande).
+- `POST /api/refresh` — rafraîchit les catalogues fournisseur séquentiellement (`all` | `movie` | `series` | `live`), pousse l'avancement via SSE (`event: refresh`) et synchronise la TV (`REMOTE_WEB_CATALOG_REFRESHED`).
 - `POST /api/play` — lance un média par ID (`library`, `movie`, `episode`, `live`) ; résout le fichier local si dispo + position de reprise, puis émet `EventChannels.REMOTE_WEB_PLAY` vers le renderer pour synchroniser la barre de lecture et les voisins (`next`/`previous`).
 - `POST /api/player` — actions fermées sur `PlayerController` (`pause`, `resume`, `toggle`, `stop`, `seek`, `seekDelta`, `volume`, `mute`, `fullscreen`, `cycleAudio`, `cycleSubtitle`, `next`, `previous`).
 - `POST /api/nav` — navigation (`up`, `down`, `left`, `right`, `ok`, `back`, `home`) → vers `mpv` si une lecture TV est active, sinon événement IPC `REMOTE_WEB_NAV` vers `RemoteRuntime`.
@@ -89,6 +90,7 @@ Réussite = on active le serveur dans *Réglages*, on scanne le QR code avec son
 - **Test E2E** (`test/e2e/smoke.mjs`) : activation dans Réglages, récupération du statut, appairage HTTP + appel API réel sur l'instance Electron packagée/buildée.
 - **Validation complète** : `pnpm run typecheck`, `pnpm run lint`, `pnpm test`, `pnpm run build`, `pnpm run test:e2e`.
 
-## 6. Évolutions notées pour plus tard
+## 6. Évolutions livrées suite aux tests terrain
 
-- **Mise à jour du catalogue depuis le téléphone** : ajouter une option dans l'interface mobile pour déclencher le rafraîchissement de la liste des films (voire « Tout mettre à jour » : films, séries, direct) avec retour d'avancement/résultat, en tenant compte de la contrainte 1 connexion fournisseur.
+- **Mise à jour des catalogues depuis le téléphone** (`POST /api/refresh`, bouton ↻ en haut de la web-app) : rafraîchissement séquentiel (`Tout`, `Films`, `Séries` ou `Direct`) avec retour d'état temps réel par SSE et rafraîchissement automatique de l'écran TV.
+- **Sélecteur de tri identique à TV2026** sur Films, Séries et Direct (défauts alignés sur `CatalogScreen`, `SeriesScreen` et `LiveScreen`).
