@@ -151,6 +151,8 @@ export class PlayerController {
   private hadPlayed = false
   /** Where the last VOD reconnect resumed (prevents looping if the file truly ends there). */
   private vodResumedAtSecs: number | null = null
+  /** True while switching media in place on a reused mpv (suppresses stale pause events before load). */
+  private loadingInPlace = false
   /** Tail of the current mpv process's stderr (diagnosis of unexpected stops). */
   private lastStderrTail: string[] = []
   /**
@@ -334,13 +336,23 @@ export class PlayerController {
       )
     }
 
+    // Claim the session sequence BEFORE any `await` so a rapid subsequent play()
+    // or stop() always supersedes this call cleanly.
+    const session = ++this.sessionId
     const reuseWindow = this.canReuseFor(req)
+
+    // Cancel any pending reconnect, save previous progress, and clear currentReq
+    // BEFORE awaiting IPC/teardown so no late eof/error from the previous media
+    // can re-arm retryTimer mid-switch.
+    this.clearRetryTimer()
+    if (this.status.state !== 'ended' && this.status.state !== 'idle') this.trackProgress(true)
+    this.currentReq = null
+    this.retryAttempt = 0
+    this.hadPlayed = false
+    this.vodResumedAtSecs = null
+
     if (reuseWindow) {
-      // Save watch progress of the previous media, cancel any pending reconnect,
-      // stop manual recording if active, and ask mpv to close its current socket
-      // BEFORE opening the next stream (critical for single-connection panels).
-      this.clearRetryTimer()
-      if (this.status.state !== 'ended' && this.status.state !== 'idle') this.trackProgress(true)
+      this.loadingInPlace = true
       if (this.recordingPath || this.status.recording) {
         await this.ipc?.setProperty('stream-record', '').catch(() => undefined)
         this.recordingPath = null
@@ -348,14 +360,20 @@ export class PlayerController {
         this.status.recording = false
         this.status.recordingPath = null
       }
+      // Ask mpv to close its current provider socket BEFORE opening the next stream
+      // (critical for single-connection panels).
       await this.ipc?.command(['stop']).catch(() => undefined)
+      if (session !== this.sessionId) return this.getStatus()
     } else {
-      // Stop any previous session (releases its lock, kills its process). This also
-      // clears any pending reconnect from the previous source.
-      await this.stop()
+      this.loadingInPlace = false
+      // Stop any previous session (releases its lock, kills its process) without
+      // bumping `sessionId` past the one we just claimed.
+      if (this.proc || this.ipc || this.lockToken) {
+        await this.teardown()
+      }
+      if (session !== this.sessionId) return this.getStatus()
     }
 
-    const session = ++this.sessionId
     this.userClosedWindow = false
     // TV mode is fixed for this video: switching the mode while it plays does
     // not turn a desktop mpv window into a TV one (keys, on top, focus).
@@ -366,12 +384,9 @@ export class PlayerController {
         reuseWindow ? ' [fenêtre réutilisée]' : ''
       }`
     )
-    // Remember the request so a drop can auto-reconnect; reset the backoff
-    // and the carried-over track/pause selections for this fresh playback.
+    // Remember the request so a drop can auto-reconnect; reset carried-over
+    // track/pause selections for this fresh playback.
     this.currentReq = req
-    this.retryAttempt = 0
-    this.hadPlayed = false
-    this.vodResumedAtSecs = null
     this.currentAid = null
     this.currentSid = null
     this.lastPaused = false
@@ -397,6 +412,8 @@ export class PlayerController {
     try {
       ;({ target, token } = await this.resolveSource(req, reuseWindow))
     } catch (e) {
+      if (session !== this.sessionId) return this.getStatus()
+      this.loadingInPlace = false
       if (reuseWindow) await this.teardown()
       return this.toError(describeError(e))
     }
@@ -419,6 +436,7 @@ export class PlayerController {
         return this.getStatus()
       } catch (e) {
         if (session !== this.sessionId) return this.getStatus()
+        this.loadingInPlace = false
         appLog.warn(
           'player',
           `Réutilisation de la fenêtre mpv échouée (${describeError(e)}), relance d’une nouvelle fenêtre`
@@ -427,10 +445,12 @@ export class PlayerController {
       }
     }
 
+    this.loadingInPlace = false
     try {
       await this.spawnMpv(binary, target, req, session)
       return this.getStatus()
     } catch (e) {
+      if (session !== this.sessionId) return this.getStatus()
       await this.teardown()
       return this.toError(describeError(e))
     }
@@ -502,8 +522,13 @@ export class PlayerController {
     await ipc.setProperty('title', winTitle).catch(() => undefined)
     await ipc.setProperty('user-agent', target.userAgent ?? 'tv2026').catch(() => undefined)
     await ipc.setProperty('referrer', target.referrer ?? '').catch(() => undefined)
+    // Reset track overrides from the previous media so zapping starts clean.
+    await ipc.setProperty('aid', 'auto').catch(() => undefined)
+    await ipc.setProperty('sid', 'auto').catch(() => undefined)
     await ipc.setProperty('start', startProp).catch(() => undefined)
-    await ipc.setProperty('pause', false).catch(() => undefined)
+    // Do NOT unpause before loadfile: pause is synced once `file-loaded` fires
+    // in restorePrefs(), avoiding a premature `loading → playing` transition on
+    // a broken URL.
     await ipc.command(['loadfile', target.url, 'replace'])
   }
 
@@ -687,7 +712,10 @@ export class PlayerController {
       }
       // Once a file is loaded (first play, soft reload, or respawn), re-apply the
       // per-file selections a (re)load resets: chosen audio/subtitle track + pause.
-      if (msg.event === 'file-loaded') void this.restorePrefs(ipc)
+      if (msg.event === 'file-loaded') {
+        this.loadingInPlace = false
+        void this.restorePrefs(ipc)
+      }
       // Once the first frames are up, the window has its initial size (--autofit):
       // from then on keep whatever size the user gives it. Measured: without
       // this, a live cut resets the window (unloading the video resizes the idle
@@ -695,6 +723,7 @@ export class PlayerController {
       // reload resizes it to the video again. Set at runtime, not as a launch
       // arg, so an mpv build without this option still starts.
       if (msg.event === 'playback-restart') {
+        this.loadingInPlace = false
         void ipc.setProperty('auto-window-resize', false).catch(() => undefined)
       }
       // A stream loaded/reloaded IN PLACE (reused mpv) produces no fresh `pause`
@@ -716,14 +745,14 @@ export class PlayerController {
 
   /**
    * Re-apply per-file selections lost on a (re)load: the user-chosen audio and
-   * subtitle track, and pause. Volume/mute/fullscreen are global (mpv keeps them
-   * across loadfile, and the respawn path restores them via launch args), so
-   * they are not re-applied here. Best-effort; defaults are left untouched.
+   * subtitle track, and pause. Always syncs `pause` explicitly so a reused mpv
+   * (or `--keep-open=yes` auto-pause after a VOD EOF) unpauses cleanly when
+   * `!this.lastPaused`.
    */
   private async restorePrefs(ipc: MpvIpc): Promise<void> {
     if (this.currentAid !== null) await ipc.setProperty('aid', this.currentAid).catch(() => undefined)
     if (this.currentSid !== null) await ipc.setProperty('sid', this.currentSid).catch(() => undefined)
-    if (this.lastPaused) await ipc.setProperty('pause', true).catch(() => undefined)
+    await ipc.setProperty('pause', this.lastPaused).catch(() => undefined)
   }
 
   private async observeProperties(ipc: MpvIpc): Promise<void> {
@@ -778,13 +807,16 @@ export class PlayerController {
         break
       }
       case 'pause': {
+        // Ignore mpv's synthetic pause transitions during reconnect (`--keep-open=yes`
+        // auto-pauses on EOF right after triggering reconnectVod) and during in-place
+        // media switches before the new file is loaded.
+        if (this.status.state === 'reconnecting' || this.loadingInPlace) break
         const paused = change.data === true
         this.lastPaused = paused
-        // Becomes authoritative once mpv starts decoding (from loading OR a
-        // live reconnect). A successful (re)start clears the reconnect backoff.
+        // Becomes authoritative once mpv starts decoding. A successful start
+        // clears the reconnect backoff (for live, or VOD once progress resumes).
         if (
           this.status.state === 'loading' ||
-          this.status.state === 'reconnecting' ||
           this.status.state === 'playing' ||
           this.status.state === 'paused'
         ) {
@@ -926,10 +958,14 @@ export class PlayerController {
       return
     }
     // mpv process gone. If it ended cleanly we keep 'ended'; otherwise error
-    // unless we're already idle (a stop() we initiated).
+    // unless we're already idle (a stop() we initiated). Cancel any pending VOD
+    // reconnect timer and forget currentReq so no ghost mpv can respawn later.
+    this.clearRetryTimer()
     const wasError = code !== null && code !== 0
     // Already reported when the file ended; otherwise keep where it crashed.
     if (this.status.state !== 'ended' && this.status.state !== 'idle') this.trackProgress(true)
+    this.currentReq = null
+    this.loadingInPlace = false
     await this.teardown()
     // An error already shown must stay on screen: this exit is only the mpv of
     // the failed playback going away (it used to reset the state to idle, which
@@ -1097,6 +1133,9 @@ export class PlayerController {
         if (target.referrer) {
           await this.ipc!.setProperty('referrer', target.referrer).catch(() => undefined)
         }
+        if (!this.lastPaused) {
+          await this.ipc!.setProperty('pause', false).catch(() => undefined)
+        }
         await this.ipc!.command(['loadfile', target.url, 'replace'])
       } catch {
         if (this.currentReq === req && session === this.sessionId) retryOnFailure()
@@ -1110,14 +1149,12 @@ export class PlayerController {
     }
     const session = ++this.sessionId
     try {
-      if (!this.lockToken) this.lockToken = await connectionLock.acquire('playback')
-      if (session !== this.sessionId) {
-        if (this.lockToken) {
-          connectionLock.release(this.lockToken)
-          this.lockToken = null
-        }
+      const acquiredToken = this.lockToken ? null : await connectionLock.acquire('playback')
+      if (session !== this.sessionId || this.currentReq !== req) {
+        if (acquiredToken) connectionLock.release(acquiredToken)
         return
       }
+      if (acquiredToken) this.lockToken = acquiredToken
       await this.spawnMpv(binary, this.streamTarget(effectiveReq), effectiveReq, session)
     } catch {
       if (this.currentReq === req && session === this.sessionId) retryOnFailure()
@@ -1272,6 +1309,7 @@ export class PlayerController {
     this.retryAttempt = 0
     this.hadPlayed = false
     this.vodResumedAtSecs = null
+    this.loadingInPlace = false
     this.sessionId++
     this.procSessionId++
     if (!this.proc && !this.ipc && !this.lockToken) {
@@ -1288,6 +1326,8 @@ export class PlayerController {
   /** Kill mpv + release lock without changing the public state (internal). */
   private async teardown(): Promise<void> {
     this.procSessionId++
+    this.clearRetryTimer()
+    this.loadingInPlace = false
     setPlaybackKeepAwake(false)
     const ipc = this.ipc
     const proc = this.proc
@@ -1325,6 +1365,7 @@ export class PlayerController {
     this.sessionId++
     this.procSessionId++
     this.clearRetryTimer()
+    this.loadingInPlace = false
     setPlaybackKeepAwake(false)
     this.currentReq = null
     this.hadPlayed = false

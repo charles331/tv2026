@@ -56,7 +56,13 @@ export function replaceStreamUrls(
   db.transaction(() => {
     db.prepare('DELETE FROM m3u_stream_urls').run()
     for (const r of rows) {
-      insert.run(r.kind, r.itemId, enc(r.url), r.userAgent ?? null, r.referrer ?? null)
+      insert.run(
+        r.kind,
+        r.itemId,
+        enc(r.url),
+        r.userAgent ?? null,
+        r.referrer ? enc(r.referrer) : null
+      )
       count++
     }
     upsertMeta.run('refreshed_at', String(meta.refreshedAt))
@@ -83,7 +89,7 @@ export function getStreamTarget(
   return {
     url: dec(row.url),
     userAgent: row.user_agent ?? null,
-    referrer: row.referrer ?? null
+    referrer: row.referrer ? dec(row.referrer) : null
   }
 }
 

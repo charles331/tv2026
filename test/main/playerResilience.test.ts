@@ -232,18 +232,21 @@ describe('PlayerController — screen targeting, reuse on zap, VOD reconnect, ke
     ipc.emit('property-change', { name: 'duration', data: 6000 })
     ipc.emit('property-change', { name: 'time-pos', data: 1200 })
 
-    // Server drops socket mid-movie → mpv emits premature EOF
-    ipc.emit('end-file', { reason: 'eof' })
+    // Server drops socket mid-movie → mpv (--keep-open=yes) emits eof-reached then pause=true
+    ipc.emit('property-change', { name: 'eof-reached', data: true })
+    ipc.emit('property-change', { name: 'pause', data: true })
     await vi.advanceTimersByTimeAsync(0)
     expect(player.getStatus().state).toBe('reconnecting')
     expect(ipc.commands).toContainEqual(['stop'])
 
-    // Backoff elapses → reloads in place starting at 1198s
+    // Backoff elapses → reloads in place starting at 1198s and unpauses cleanly
     await vi.advanceTimersByTimeAsync(2500)
     expect(ipc.commands).toContainEqual(['set_property', 'start', '1198'])
+    expect(ipc.commands).toContainEqual(['set_property', 'pause', false])
     expect(ipc.commands).toContainEqual(['loadfile', 'http://panel/movie/u/p/20.mkv', 'replace'])
     expect(h.procs).toHaveLength(1)
 
+    ipc.emit('event', { event: 'file-loaded' })
     ipc.emit('event', { event: 'playback-restart' })
     expect(player.getStatus().state).toBe('playing')
 
@@ -251,6 +254,53 @@ describe('PlayerController — screen targeting, reuse on zap, VOD reconnect, ke
     ipc.emit('property-change', { name: 'time-pos', data: 1200 })
     ipc.emit('end-file', { reason: 'eof' })
     expect(player.getStatus().state).toBe('ended')
+  })
+
+  it('fails immediately on a broken VOD opened via window reuse (no premature playing/retry loop)', async () => {
+    const MOVIE_BROKEN: PlayRequest = {
+      kind: 'stream',
+      mediaKind: 'movie',
+      streamId: 21,
+      containerExtension: 'mkv',
+      title: 'Film Cassé'
+    }
+    await player.play(MOVIE_A)
+    const ipc = h.ipcs[0]!
+    ipc.emit('property-change', { name: 'pause', data: false })
+    await player.pause()
+    expect(player.getStatus().state).toBe('paused')
+
+    // Switch to broken Movie B reusing the same mpv window
+    await player.play(MOVIE_BROKEN)
+    expect(player.getStatus().state).toBe('loading')
+    // Stale pause=false before load must not flip to playing/hadPlayed
+    ipc.emit('property-change', { name: 'pause', data: false })
+    expect(player.getStatus().state).toBe('loading')
+
+    // Broken URL fails → immediate error, zero VOD retries
+    ipc.emit('end-file', { reason: 'error' })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(player.getStatus().state).toBe('error')
+    expect(h.procs).toHaveLength(1)
+  })
+
+  it('cancels pending VOD reconnect timer if mpv crashes mid-backoff (no ghost respawn)', async () => {
+    await player.play(MOVIE_A)
+    const ipc = h.ipcs[0]!
+    ipc.emit('property-change', { name: 'pause', data: false })
+    ipc.emit('property-change', { name: 'duration', data: 6000 })
+    ipc.emit('property-change', { name: 'time-pos', data: 1200 })
+
+    // Trigger VOD reconnect backoff
+    ipc.emit('end-file', { reason: 'eof' })
+    expect(player.getStatus().state).toBe('reconnecting')
+
+    // mpv crashes before the backoff timer fires
+    h.procs[0]!.exitCode = 1
+    h.procs[0]!.emit('exit', 1)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(player.getStatus().state).toBe('error')
+    expect(h.procs).toHaveLength(1) // no ghost respawn
   })
 
   it('holds display-sleep blocker while playing and releases it on pause / stop', async () => {
