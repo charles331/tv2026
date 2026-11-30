@@ -22,6 +22,7 @@ import type {
   AppSettings,
   ConnectionTestResult,
   CredentialsStatus,
+  M3uConfigInput,
   TmdbKeyStatus,
   UpdateCheckOutcome,
   UpdateStatusEvent,
@@ -120,10 +121,13 @@ export interface AppApi {
 
 export interface ConnectionApi {
   test(): Promise<Result<ConnectionTestResult>>
-  /** Stored-credentials status (booleans + baseUrl/username) — never the password. */
+  /** Stored-credentials / source status (never exposes passwords or raw M3U URLs). */
   getCredentialsStatus(): Promise<Result<CredentialsStatus>>
   setCredentials(creds: XtreamCredentials): Promise<Result<CredentialsStatus>>
   clearCredentials(): Promise<Result<CredentialsStatus>>
+  setM3uConfig(cfg: M3uConfigInput): Promise<Result<CredentialsStatus>>
+  clearM3uConfig(): Promise<Result<CredentialsStatus>>
+  pickM3uFile(): Promise<Result<{ path: string | null }>>
 }
 
 export interface SettingsApi {

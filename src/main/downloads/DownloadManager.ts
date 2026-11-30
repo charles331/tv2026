@@ -41,7 +41,7 @@ import { EventChannels } from '@shared/index'
 
 import { downloadsRepo, settingsRepo } from '../store'
 import { connectionLock, type LockToken } from '../lock/ConnectionLock'
-import { getXtreamClient } from '../xtream'
+import { resolveStreamUrl } from '../m3u/m3uService'
 import { appLog } from '../log/logger'
 import { addCompletedDownload } from '../library/libraryFeed'
 import {
@@ -531,17 +531,13 @@ export class DownloadManager {
    * atomic rename, so pause/resume/cancel semantics are identical.
    */
   private async transfer(item: DownloadItem): Promise<void> {
-    // Re-resolve the canonical URL on every (re)start — the signed 302 target
-    // expires and is NEVER persisted. Movies and series episodes use different
-    // provider endpoints; item.streamId holds the episode id for series.
-    const client = getXtreamClient()
-    const url =
-      item.kind === 'series'
-        ? client.buildEpisodeUrl(item.streamId, item.containerExtension)
-        : client.buildMovieUrl(item.streamId, item.containerExtension)
-    // The client is only used to build the URL from decrypted credentials; the
-    // transfer uses its own redirect-following dispatcher.
-    await client.close().catch(() => undefined)
+    // Re-resolve the canonical URL on every (re)start (Xtream or M3U) — signed
+    // 302 targets expire and are NEVER persisted.
+    const url = resolveStreamUrl({
+      kind: item.kind === 'series' ? 'series' : 'movie',
+      streamId: item.streamId,
+      containerExtension: item.containerExtension
+    })
 
     const dest = item.destPath
     const part = partPath(dest)

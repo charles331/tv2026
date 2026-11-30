@@ -307,6 +307,22 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE download_queue ADD COLUMN season INTEGER;
       ALTER TABLE download_queue ADD COLUMN episode_num INTEGER;
     `
+  },
+  {
+    version: 11,
+    description: 'M3U source stream URLs (encrypted at rest) and playlist metadata',
+    up: /* sql */ `
+      CREATE TABLE IF NOT EXISTS m3u_stream_urls (
+        kind    TEXT NOT NULL,     -- 'live' | 'movie' | 'series' (episodeId)
+        item_id INTEGER NOT NULL,
+        url     TEXT NOT NULL,     -- AES-256-GCM encrypted when safeStorage is available
+        PRIMARY KEY (kind, item_id)
+      );
+      CREATE TABLE IF NOT EXISTS m3u_meta (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `
   }
 ]
 

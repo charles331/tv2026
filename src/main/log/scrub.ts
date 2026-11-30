@@ -14,8 +14,8 @@ export function scrubSecrets(text: string): string {
       // Xtream stream paths embed credentials: /live/USER/PASS/123.ts (same for
       // /movie/ and /series/).
       .replace(/\/(live|movie|series)\/[^/\s]+\/[^/\s]+\//gi, '/$1/***/***/')
-      // Credential-ish query params: ?username=..&password=..&token=..
-      .replace(/([?&](?:username|password|token|api_key)=)[^&\s]+/gi, '$1***')
+      // Credential-ish query params: ?username=..&password=..&token=..&key=..
+      .replace(/([?&](?:username|user|password|pass|token|api_key|key|auth|secret)=)[^&\s]+/gi, '$1***')
   )
 }
 

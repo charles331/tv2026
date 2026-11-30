@@ -17,7 +17,7 @@ import { execFile } from 'child_process'
 import { isPowerAction, powerCommand } from '../app/power'
 import { isMpvRemoteKey } from '@shared/mpvRemoteKey'
 import { isTvMode, refreshTvMode } from '../app/tvMode'
-import { join as pathJoin } from 'path'
+import { isAbsolute, join as pathJoin } from 'path'
 import { app, dialog, shell } from 'electron'
 import type { IpcHandlers } from '@shared/index'
 import {
@@ -32,6 +32,7 @@ import { remoteServer } from '../remoteServer/RemoteServer'
 import type {
   AppSettings,
   ConnectionTestResult,
+  M3uConfigInput,
   PlayMediaKind,
   PlayRequest,
   PlaySourceKind,
@@ -66,7 +67,14 @@ import {
 } from '../downloads/helpers'
 import { playerController } from '../player/PlayerController'
 import * as credentials from '../secrets/credentials'
+import * as m3uConfig from '../secrets/m3uConfig'
 import * as tmdbKey from '../secrets/tmdbKey'
+import {
+  clearAllCatalogCaches,
+  invalidateM3uImportCache,
+  isM3uSource,
+  testM3uConnection
+} from '../m3u/m3uService'
 import { getXtreamClient, XtreamError, toErrorCode } from '../xtream'
 import { refreshCatalog, getVodInfo, checkMovieFile, analyzeMovieFile } from '../xtream/catalogService'
 import { refreshSeries, getSeriesInfo } from '../xtream/seriesService'
@@ -180,6 +188,9 @@ export const handlers: IpcHandlers = {
   // ---------------- connection / settings (real) ----------------
   [InvokeChannels.CONNECTION_TEST]: async () => {
     try {
+      if (isM3uSource()) {
+        return ok(await testM3uConnection())
+      }
       const client = getXtreamClient()
       try {
         const account = await client.getAccountInfo()
@@ -218,6 +229,69 @@ export const handlers: IpcHandlers = {
   [InvokeChannels.CREDENTIALS_CLEAR]: () => {
     credentials.clearCredentials()
     return ok(credentials.getCredentialsStatus())
+  },
+
+  [InvokeChannels.M3U_SET]: (req) => {
+    assert(isObject(req), 'request must be an object')
+    const inputKind = requireString(req, 'inputKind', 16)
+    assert(inputKind === 'url' || inputKind === 'file', 'invalid inputKind')
+    const assertValidHttpUrl = (raw: string, field: string): string => {
+      let parsed: URL
+      try {
+        parsed = new URL(raw)
+      } catch {
+        assert(false, `"${field}" must be a valid http(s) URL`)
+      }
+      assert(
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.length > 0,
+        `"${field}" must be a valid http(s) URL`
+      )
+      return raw
+    }
+    let location: string
+    if (inputKind === 'url') {
+      location = assertValidHttpUrl(requireBaseUrl(req, 'location').trim(), 'location')
+    } else {
+      location = requireString(req, 'location', 4096).trim()
+      assert(location.length > 0 && isAbsolute(location), 'location must be an absolute file path')
+      // eslint-disable-next-line no-control-regex
+      assert(!/\x00/.test(location), 'location contains invalid characters')
+    }
+    const rawEpg = optionalString(req, 'epgUrl', 4096)?.trim()
+    let epgUrl: string | null = null
+    if (rawEpg) {
+      epgUrl = assertValidHttpUrl(rawEpg, 'epgUrl')
+    }
+    const needsEncryption = inputKind === 'url' || epgUrl !== null
+    if (needsEncryption && !credentials.isEncryptionAvailable()) {
+      return err(
+        'UNKNOWN',
+        'OS encryption (safeStorage) is unavailable; cannot store M3U URLs securely.'
+      )
+    }
+    const input: M3uConfigInput = { inputKind, location, epgUrl }
+    m3uConfig.setM3uConfig(input)
+    invalidateM3uImportCache()
+    return ok(credentials.getCredentialsStatus())
+  },
+
+  [InvokeChannels.M3U_CLEAR]: () => {
+    m3uConfig.clearM3uConfig()
+    if (isM3uSource()) clearAllCatalogCaches()
+    else invalidateM3uImportCache()
+    return ok(credentials.getCredentialsStatus())
+  },
+
+  [InvokeChannels.M3U_PICK_FILE]: async () => {
+    const res = await dialog.showOpenDialog({
+      properties: ['openFile'],
+      filters: [
+        { name: 'Playlists M3U', extensions: ['m3u', 'm3u8'] },
+        { name: 'Tous les fichiers', extensions: ['*'] }
+      ]
+    })
+    if (res.canceled || res.filePaths.length === 0) return ok({ path: null })
+    return ok({ path: res.filePaths[0]! })
   },
 
   [InvokeChannels.SETTINGS_GET]: () => ok(settingsRepo.getSettings()),
@@ -302,7 +376,16 @@ export const handlers: IpcHandlers = {
       )
       patch.remoteServerPort = v
     }
+    const prevSourceType = settingsRepo.getSettings().sourceType
+    if ('sourceType' in req) {
+      const v = requireString(req, 'sourceType', 16)
+      assert(v === 'xtream' || v === 'm3u', 'invalid sourceType')
+      patch.sourceType = v
+    }
     const saved = settingsRepo.setSettings(patch)
+    if (patch.sourceType && patch.sourceType !== prevSourceType) {
+      clearAllCatalogCaches()
+    }
     refreshTvMode()
     if ('remoteServerEnabled' in patch || 'remoteServerPort' in patch) {
       void remoteServer.configure({

@@ -8,9 +8,10 @@ import type { EpgEntry, GuideSearchResult, RefreshLiveResult } from '@shared/ind
 import { epgRepo, liveRepo } from '../store'
 import type { GuideProgrammeRow } from '../store/epgRepo'
 import { getXtreamClient } from './index'
-import { XmltvProgrammeParser } from './xmltv'
+import { parseXmltvByteStream } from './xmltv'
 import { appLog } from '../log/logger'
 import { withRefreshLog } from './refreshLog'
+import { isM3uSource, refreshM3uAll, resolveM3uEpgUrl } from '../m3u/m3uService'
 
 /** A populated live cache exists if it has at least one channel. */
 export function isLivePopulated(): boolean {
@@ -31,6 +32,18 @@ export async function refreshLive(force: boolean): Promise<RefreshLiveResult> {
     'live',
     'Liste des chaînes',
     async () => {
+      if (isM3uSource()) {
+        await refreshM3uAll(force)
+        // Best-effort XMLTV guide refresh when an EPG URL is configured or declared in #EXTM3U.
+        await refreshGuide().catch((e) =>
+          appLog.warn(
+            'live',
+            `Guide des programmes non mis à jour : ${e instanceof Error ? e.message : String(e)}`
+          )
+        )
+        const counts = liveRepo.liveCounts()
+        return { categories: counts.categories, channels: counts.channels, refreshedAt: Date.now() }
+      }
       const client = getXtreamClient()
       try {
         const categories = await client.getLiveCategories()
@@ -67,6 +80,12 @@ const epgCache = new Map<number, { at: number; entries: EpgEntry[] }>()
  * never throws for EPG-less channels (the client returns []).
  */
 export async function getShortEpg(streamId: number, limit = 2): Promise<EpgEntry[]> {
+  if (isM3uSource()) {
+    const ch = liveRepo.getChannel(streamId)
+    if (!ch?.epgChannelId) return []
+    return epgRepo.listForChannel(ch.epgChannelId, Math.floor(Date.now() / 1000), limit)
+  }
+
   const hit = epgCache.get(streamId)
   if (hit && Date.now() - hit.at < EPG_TTL_MS) return hit.entries
 
@@ -89,6 +108,12 @@ const fullEpgCache = new Map<number, { at: number; entries: EpgEntry[] }>()
  * in memory for 5 min. Best-effort: returns [] for EPG-less channels.
  */
 export async function getFullEpg(streamId: number): Promise<EpgEntry[]> {
+  if (isM3uSource()) {
+    const ch = liveRepo.getChannel(streamId)
+    if (!ch?.epgChannelId) return []
+    return epgRepo.listForChannel(ch.epgChannelId, Math.floor(Date.now() / 1000))
+  }
+
   const hit = fullEpgCache.get(streamId)
   if (hit && Date.now() - hit.at < FULL_EPG_TTL_MS) return hit.entries
 
@@ -100,6 +125,12 @@ export async function getFullEpg(streamId: number): Promise<EpgEntry[]> {
   } finally {
     await client.close()
   }
+}
+
+/** Clear in-memory EPG caches (e.g. when switching source type). */
+export function clearEpgMemoryCache(): void {
+  epgCache.clear()
+  fullEpgCache.clear()
 }
 
 // ------------------------------------------------------------ guide search
@@ -126,32 +157,45 @@ export function refreshGuide(): Promise<number> {
 
 async function downloadGuide(): Promise<number> {
   const started = Date.now()
-  const client = getXtreamClient()
-  const url = client.buildXmltvUrl()
-  void client.close().catch(() => undefined)
+  let url: string
+  if (isM3uSource()) {
+    const m3uEpg = resolveM3uEpgUrl()
+    if (!m3uEpg) return 0
+    url = m3uEpg
+  } else {
+    const client = getXtreamClient()
+    url = client.buildXmltvUrl()
+    void client.close().catch(() => undefined)
+  }
 
   const known = epgRepo.knownEpgChannelIds()
   const nowSecs = Math.floor(Date.now() / 1000)
   const kept: GuideProgrammeRow[] = []
-  let seen = 0
-  const parser = new XmltvProgrammeParser((p) => {
-    seen++
-    if (p.endSecs > nowSecs && known.has(p.channel)) kept.push(p)
-  })
 
-  // fetch() transparently gunzips the body.
+  // fetch() transparently gunzips Content-Encoding: gzip, while
+  // parseXmltvByteStream handles raw `.xml.gz` responses without that header.
   const res = await fetch(url, {
-    headers: { 'user-agent': 'tv2026', accept: 'application/xml,text/xml,*/*' },
+    headers: { 'user-agent': 'tv2026', accept: 'application/xml,text/xml,application/gzip,*/*' },
     signal: AbortSignal.timeout(GUIDE_TIMEOUT_MS)
   })
   if (!res.ok || !res.body) throw new Error(`guide indisponible (HTTP ${res.status})`)
-  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    parser.push(value)
+
+  const reader = res.body.getReader()
+  async function* bodyChunks(): AsyncGenerator<Uint8Array> {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value && value.length > 0) yield value
+      }
+    } finally {
+      reader.releaseLock()
+    }
   }
-  parser.end()
+
+  const seen = await parseXmltvByteStream(bodyChunks(), (p) => {
+    if (p.endSecs > nowSecs && known.has(p.channel)) kept.push(p)
+  })
   if (seen === 0) throw new Error('guide vide ou illisible')
 
   const stored = epgRepo.replaceGuide(kept, Date.now())

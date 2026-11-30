@@ -9,6 +9,9 @@
  * full XML dependency.
  */
 
+import { Readable } from 'node:stream'
+import { createGunzip } from 'node:zlib'
+
 export interface XmltvProgramme {
   /** XMLTV channel id — matches a live stream's `epg_channel_id`. */
   channel: string
@@ -110,4 +113,67 @@ export class XmltvProgrammeParser {
     if (!channel || startSecs == null || endSecs == null || !title) return
     this.onProgramme({ channel, startSecs, endSecs, title, description: child(body, 'desc') })
   }
+}
+
+/**
+ * Consume an async stream of raw XMLTV bytes (plain XML or raw `.xml.gz`
+ * detected via gzip magic bytes `0x1f 0x8b`, even across 1-byte chunks) and
+ * feed decoded UTF-8 text into `XmltvProgrammeParser`. Corrupted/truncated gzip
+ * streams reject cleanly via `for await` without deadlocking.
+ */
+export async function parseXmltvByteStream(
+  source: AsyncIterable<Uint8Array>,
+  onProgramme: (p: XmltvProgramme) => void
+): Promise<number> {
+  const iter = source[Symbol.asyncIterator]()
+  const headChunks: Uint8Array[] = []
+  let headBytes = 0
+
+  while (headBytes < 2) {
+    const next = await iter.next()
+    if (next.done) break
+    if (next.value.length > 0) {
+      headChunks.push(next.value)
+      headBytes += next.value.length
+    }
+  }
+  if (headBytes === 0) return 0
+
+  const firstTwo = Buffer.concat(headChunks, headBytes)
+  const isGzip = firstTwo.length >= 2 && firstTwo[0] === 0x1f && firstTwo[1] === 0x8b
+
+  async function* allChunks(): AsyncGenerator<Uint8Array> {
+    yield firstTwo
+    for (;;) {
+      const next = await iter.next()
+      if (next.done) break
+      if (next.value.length > 0) yield next.value
+    }
+  }
+
+  let seen = 0
+  const parser = new XmltvProgrammeParser((p) => {
+    seen++
+    onProgramme(p)
+  })
+  const decoder = new TextDecoder()
+
+  if (isGzip) {
+    const input = Readable.from(allChunks())
+    const gunzip = createGunzip()
+    input.on('error', (err) => gunzip.destroy(err))
+    input.pipe(gunzip)
+    for await (const buf of gunzip) {
+      parser.push(decoder.decode(buf as Buffer, { stream: true }))
+    }
+  } else {
+    for await (const chunk of allChunks()) {
+      parser.push(decoder.decode(chunk, { stream: true }))
+    }
+  }
+
+  const tail = decoder.decode()
+  if (tail) parser.push(tail)
+  parser.end()
+  return seen
 }

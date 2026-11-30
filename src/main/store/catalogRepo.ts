@@ -339,3 +339,14 @@ export function listMovieCandidates(): {
     .prepare('SELECT stream_id AS streamId, name, year, stream_icon AS image FROM vod_streams')
     .all() as ReturnType<typeof listMovieCandidates>
 }
+
+/** Clear cached VOD categories, streams and detail cache (e.g. source switch or M3U replace). */
+export function clearAll(): void {
+  const db = getDb()
+  db.transaction(() => {
+    db.prepare('DELETE FROM vod_info_cache').run()
+    db.prepare('DELETE FROM vod_file_check').run()
+    db.prepare('DELETE FROM vod_streams').run()
+    db.prepare('DELETE FROM vod_categories').run()
+  })()
+}

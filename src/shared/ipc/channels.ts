@@ -27,6 +27,9 @@ export const InvokeChannels = {
   CREDENTIALS_GET: 'credentials:get', // returns status only, never the password
   CREDENTIALS_SET: 'credentials:set',
   CREDENTIALS_CLEAR: 'credentials:clear',
+  M3U_SET: 'm3u:set',
+  M3U_CLEAR: 'm3u:clear',
+  M3U_PICK_FILE: 'm3u:pickFile',
   SETTINGS_GET: 'settings:get',
   SETTINGS_SET: 'settings:set',
   PICK_DOWNLOAD_DIR: 'settings:pickDownloadDir',

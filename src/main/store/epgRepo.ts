@@ -5,7 +5,7 @@
  * are kept; the whole guide is replaced on each refresh.
  */
 
-import type { GuideSearchHit } from '@shared/index'
+import type { EpgEntry, GuideSearchHit } from '@shared/index'
 import { getDb } from './db'
 import { mapChannel, type ChannelRow } from './liveRepo'
 import { toFtsQuery } from './ftsQuery'
@@ -124,4 +124,54 @@ export function searchGuide(
     })
   }
   return { hits, truncated }
+}
+
+/**
+ * Upcoming / on-air programmes for a single XMLTV channel id from the local
+ * `epg_programmes` table. Used as short/full EPG in M3U mode.
+ */
+export function listForChannel(
+  epgChannelId: string,
+  nowSecs: number,
+  limit?: number
+): EpgEntry[] {
+  const id = epgChannelId.trim()
+  if (!id) return []
+  const sql =
+    limit != null && limit > 0
+      ? `SELECT id, start_secs, end_secs, title, description
+         FROM epg_programmes
+         WHERE epg_channel_id = ? AND end_secs > ?
+         ORDER BY start_secs ASC
+         LIMIT ?`
+      : `SELECT id, start_secs, end_secs, title, description
+         FROM epg_programmes
+         WHERE epg_channel_id = ? AND end_secs > ?
+         ORDER BY start_secs ASC`
+  const stmt = getDb().prepare(sql)
+  const rows = (limit != null && limit > 0 ? stmt.all(id, nowSecs, limit) : stmt.all(id, nowSecs)) as {
+    id: number
+    start_secs: number
+    end_secs: number
+    title: string
+    description: string | null
+  }[]
+  return rows.map((r) => ({
+    title: r.title,
+    description: r.description,
+    startSecs: r.start_secs,
+    endSecs: r.end_secs,
+    nowPlaying: r.start_secs <= nowSecs && r.end_secs > nowSecs,
+    epgId: String(r.id)
+  }))
+}
+
+/** Remove all stored guide programmes and metadata (e.g. on source switch). */
+export function clearGuide(): void {
+  const db = getDb()
+  db.transaction(() => {
+    db.prepare('DELETE FROM epg_programmes').run()
+    db.prepare(`INSERT INTO epg_fts(epg_fts) VALUES ('rebuild')`).run()
+    db.prepare('DELETE FROM epg_meta').run()
+  })()
 }
