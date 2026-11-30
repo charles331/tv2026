@@ -265,3 +265,13 @@ export function listSeriesNames(): { seriesId: number; name: string; cover: stri
     .prepare('SELECT series_id AS seriesId, name, cover FROM series')
     .all() as ReturnType<typeof listSeriesNames>
 }
+
+/** Clear cached series categories, series and detail cache (e.g. source switch or M3U replace). */
+export function clearAll(): void {
+  const db = getDb()
+  db.transaction(() => {
+    db.prepare('DELETE FROM series_info_cache').run()
+    db.prepare('DELETE FROM series').run()
+    db.prepare('DELETE FROM series_categories').run()
+  })()
+}

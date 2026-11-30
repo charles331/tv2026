@@ -27,7 +27,7 @@ import { dirname } from 'path'
 import { connectionLock, type LockToken } from '../lock/ConnectionLock'
 import { appLog } from '../log/logger'
 import { addRecording } from '../library/libraryFeed'
-import { getXtreamClient } from '../xtream'
+import { resolveStreamUrl } from '../m3u/m3uService'
 import { resolveMpvBinary } from './mpvBinary'
 
 /** A typed error so the scheduler can map a failure to a clear status. */
@@ -94,11 +94,13 @@ export class RecordingController {
       )
     }
 
-    // Build the canonical (unsigned) live URL. mpv follows the 302 itself; we
-    // never cache or log the signed URL.
-    const client = getXtreamClient()
-    const url = client.buildLiveUrl(opts.streamId, opts.ext ?? 'ts')
-    await client.close().catch(() => undefined)
+    // Build/resolve the canonical live URL (Xtream or M3U). mpv follows 302s
+    // itself; we never cache or log signed URLs.
+    const url = resolveStreamUrl({
+      kind: 'live',
+      streamId: opts.streamId,
+      containerExtension: opts.ext ?? 'ts'
+    })
 
     // Take the single connection without blocking. The scheduler resolves any
     // playback conflict (ASK the user) BEFORE calling start(), so by now the

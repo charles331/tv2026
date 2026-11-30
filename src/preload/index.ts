@@ -94,6 +94,18 @@ const api: RendererApi = {
     clearCredentials: () =>
       invoke(InvokeChannels.CREDENTIALS_CLEAR) as Promise<
         Result<IpcResponse<typeof InvokeChannels.CREDENTIALS_CLEAR>>
+      >,
+    setM3uConfig: (cfg) =>
+      invoke(InvokeChannels.M3U_SET, cfg) as Promise<
+        Result<IpcResponse<typeof InvokeChannels.M3U_SET>>
+      >,
+    clearM3uConfig: () =>
+      invoke(InvokeChannels.M3U_CLEAR) as Promise<
+        Result<IpcResponse<typeof InvokeChannels.M3U_CLEAR>>
+      >,
+    pickM3uFile: () =>
+      invoke(InvokeChannels.M3U_PICK_FILE) as Promise<
+        Result<IpcResponse<typeof InvokeChannels.M3U_PICK_FILE>>
       >
   },
 

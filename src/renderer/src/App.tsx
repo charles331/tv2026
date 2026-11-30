@@ -695,6 +695,10 @@ function AppShell(): ReactElement {
                   // Kept-alive screens hold the old data: remount them.
                   setCatalogEpoch((n) => n + 1)
                 }}
+                onSourceChanged={(catalogCleared) => {
+                  refreshCreds()
+                  if (catalogCleared) setCatalogEpoch((n) => n + 1)
+                }}
               />
             </ScreenSlot>
           )}

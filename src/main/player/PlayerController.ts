@@ -57,7 +57,7 @@ import type {
 import { EventChannels, type MpvRemoteKey } from '@shared/index'
 
 import { connectionLock, type LockToken } from '../lock/ConnectionLock'
-import { getXtreamClient } from '../xtream'
+import { resolveStreamUrl } from '../m3u/m3uService'
 import { appLog } from '../log/logger'
 import { resolveMpvBinary } from './mpvBinary'
 import { mpvPlatformArgs } from './mpvPlatform'
@@ -385,20 +385,23 @@ export class PlayerController {
     if (typeof req.streamId !== 'number') {
       throw new PlayerError('streamId manquant pour la lecture en streaming.')
     }
-    const client = getXtreamClient()
-    let url: string
-    if (req.mediaKind === 'live') {
-      url = client.buildLiveUrl(req.streamId, req.containerExtension ?? 'ts')
-    } else if (req.mediaKind === 'archive') {
-      if (!req.archive) throw new PlayerError('Programme à revoir manquant.')
-      url = client.buildTimeshiftUrl(req.streamId, req.archive.start, req.archive.durationMin)
-    } else if (req.mediaKind === 'series') {
-      url = client.buildEpisodeUrl(req.streamId, req.containerExtension ?? 'mkv')
-    } else {
-      url = client.buildMovieUrl(req.streamId, req.containerExtension ?? 'mkv')
+    const kind =
+      req.mediaKind === 'live'
+        ? 'live'
+        : req.mediaKind === 'archive'
+          ? 'archive'
+          : req.mediaKind === 'series'
+            ? 'series'
+            : 'movie'
+    if (kind === 'archive' && !req.archive) {
+      throw new PlayerError('Programme à revoir manquant.')
     }
-    void client.close().catch(() => undefined)
-    return url
+    return resolveStreamUrl({
+      kind,
+      streamId: req.streamId,
+      containerExtension: req.containerExtension,
+      archive: req.archive
+    })
   }
 
   // ---------------------------------------------------------------- spawn

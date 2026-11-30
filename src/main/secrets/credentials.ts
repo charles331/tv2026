@@ -14,6 +14,8 @@ import { join } from 'path'
 import { readFileSync, writeFileSync, existsSync, rmSync } from 'fs'
 import { app, safeStorage } from 'electron'
 import type { CredentialsStatus, XtreamCredentials } from '@shared/index'
+import { settingsRepo } from '../store'
+import { getM3uStatus } from './m3uConfig'
 
 interface StoredCredsFile {
   baseUrl: string
@@ -120,10 +122,16 @@ export function clearCredentials(): void {
 export function getCredentialsStatus(): CredentialsStatus {
   const file = readFile()
   const dev = file ? null : devEnvCredentials()
+  const hasXtreamCredentials = file !== null || dev !== null
+  const m3u = getM3uStatus()
+  const sourceType = settingsRepo.getSettings().sourceType
   return {
-    hasCredentials: file !== null || dev !== null,
+    hasCredentials: sourceType === 'm3u' ? m3u.hasConfig : hasXtreamCredentials,
+    sourceType,
+    hasXtreamCredentials,
     baseUrl: file?.baseUrl ?? dev?.baseUrl ?? null,
     username: file?.username ?? dev?.username ?? null,
+    m3u,
     encryptionAvailable: isEncryptionAvailable()
   }
 }

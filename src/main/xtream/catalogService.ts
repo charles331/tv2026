@@ -18,9 +18,10 @@ import { resolveMpvBinary } from '../player/mpvBinary'
 import { transferUserAgent } from '../downloads/DownloadManager'
 import { appLog } from '../log/logger'
 import { withRefreshLog } from './refreshLog'
-import { getXtreamClient } from './index'
+import { getXtreamClient, XtreamError } from './index'
 import { fetchTmdbMovie } from '../tmdb/TmdbClient'
 import { getTmdbKey } from '../secrets/tmdbKey'
+import { isM3uSource, refreshM3uAll, resolveStreamUrl } from '../m3u/m3uService'
 
 /** A populated cache exists if it has at least one stream. */
 export function isCatalogPopulated(): boolean {
@@ -47,6 +48,15 @@ export async function refreshCatalog(force: boolean): Promise<RefreshCatalogResu
     'catalog',
     'Catalogue des films',
     async () => {
+      if (isM3uSource()) {
+        await refreshM3uAll(force)
+        const counts = catalogRepo.catalogCounts()
+        return {
+          categories: counts.categories,
+          streams: counts.streams,
+          refreshedAt: Date.now()
+        }
+      }
       const client = getXtreamClient()
       try {
         // Sequential: categories first, then the full stream list.
@@ -81,6 +91,35 @@ const VOD_INFO_TTL_MS = 30 * 24 * 60 * 60 * 1000
 export async function getVodInfo(streamId: number): Promise<VodInfo> {
   const cached = catalogRepo.getCachedVodInfo(streamId, VOD_INFO_TTL_MS)
   if (cached) return enrichFromTmdb(cached)
+
+  if (isM3uSource()) {
+    const stream = catalogRepo.getStream(streamId)
+    if (!stream) throw new XtreamError('NOT_FOUND', `Film introuvable (#${streamId}).`)
+    const info: VodInfo = {
+      streamId: stream.streamId,
+      name: stream.name,
+      title: stream.name,
+      year: stream.year,
+      plot: null,
+      cast: null,
+      director: null,
+      genre: null,
+      durationSecs: null,
+      rating: stream.rating,
+      posterUrl: stream.streamIcon,
+      backdropUrls: [],
+      trailer: null,
+      containerExtension: stream.containerExtension,
+      sizeBytes: null,
+      bitrate: null,
+      tmdbId: null,
+      tmdbRating: null,
+      tmdbVoteCount: null,
+      imdbId: null
+    }
+    catalogRepo.cacheVodInfo(info)
+    return info
+  }
 
   const client = getXtreamClient()
   try {
@@ -130,21 +169,20 @@ export async function checkMovieFile(streamId: number, manual: boolean): Promise
   if (!manual && !settingsRepo.getSettings().qualityCheck) return { status: 'disabled' }
 
   const info = await getVodInfo(streamId)
-  const client = getXtreamClient()
-  try {
-    const url = client.buildMovieUrl(streamId, info.containerExtension)
-    const out = await probeFileSize(url, { userAgent: transferUserAgent() })
-    if (out.kind === 'busy') return { status: 'busy' }
-    if (out.kind === 'error') {
-      appLog.warn('catalog', `Vérification du fichier #${streamId} impossible : ${out.message}`)
-      return { status: 'error', message: out.message }
-    }
-    const row = { sizeBytes: out.sizeBytes, durationSecs: info.durationSecs, checkedAt: Date.now() }
-    catalogRepo.saveFileCheck(streamId, row)
-    return { status: 'ok', ...row, video: null }
-  } finally {
-    await client.close()
+  const url = resolveStreamUrl({
+    kind: 'movie',
+    streamId,
+    containerExtension: info.containerExtension
+  })
+  const out = await probeFileSize(url, { userAgent: transferUserAgent() })
+  if (out.kind === 'busy') return { status: 'busy' }
+  if (out.kind === 'error') {
+    appLog.warn('catalog', `Vérification du fichier #${streamId} impossible : ${out.message}`)
+    return { status: 'error', message: out.message }
   }
+  const row = { sizeBytes: out.sizeBytes, durationSecs: info.durationSecs, checkedAt: Date.now() }
+  catalogRepo.saveFileCheck(streamId, row)
+  return { status: 'ok', ...row, video: null }
 }
 
 /**
@@ -159,23 +197,22 @@ export async function analyzeMovieFile(streamId: number): Promise<FileCheckResul
   const binary = resolveMpvBinary()
   if (!binary) return { status: 'error', message: 'lecteur mpv introuvable' }
   const info = await getVodInfo(streamId)
-  const client = getXtreamClient()
-  try {
-    const url = client.buildMovieUrl(streamId, info.containerExtension)
-    const t0 = Date.now()
-    const out = await probeMedia(url, { binary, userAgent: transferUserAgent() })
-    if (out.kind === 'busy') return { status: 'busy' }
-    if (out.kind === 'error') {
-      appLog.warn('catalog', `Analyse du fichier #${streamId} impossible : ${out.message}`)
-      return { status: 'error', message: out.message }
-    }
-    catalogRepo.saveFileVideo(streamId, out.video)
-    appLog.info(
-      'catalog',
-      `Analyse du fichier #${streamId} : ${out.video.width}×${out.video.height} ${out.video.codec} (${Date.now() - t0} ms)`
-    )
-    return { ...check, video: out.video }
-  } finally {
-    await client.close()
+  const url = resolveStreamUrl({
+    kind: 'movie',
+    streamId,
+    containerExtension: info.containerExtension
+  })
+  const t0 = Date.now()
+  const out = await probeMedia(url, { binary, userAgent: transferUserAgent() })
+  if (out.kind === 'busy') return { status: 'busy' }
+  if (out.kind === 'error') {
+    appLog.warn('catalog', `Analyse du fichier #${streamId} impossible : ${out.message}`)
+    return { status: 'error', message: out.message }
   }
+  catalogRepo.saveFileVideo(streamId, out.video)
+  appLog.info(
+    'catalog',
+    `Analyse du fichier #${streamId} : ${out.video.width}×${out.video.height} ${out.video.codec} (${Date.now() - t0} ms)`
+  )
+  return { ...check, video: out.video }
 }

@@ -25,6 +25,7 @@ import type {
   AppSettings,
   ConnectionTestResult,
   CredentialsStatus,
+  M3uConfigInput,
   TmdbKeyStatus,
   UpdateCheckOutcome,
   UpdateStatusEvent,
@@ -118,6 +119,9 @@ export interface IpcContract {
   [InvokeChannels.CREDENTIALS_GET]: { request: void; response: CredentialsStatus }
   [InvokeChannels.CREDENTIALS_SET]: { request: XtreamCredentials; response: CredentialsStatus }
   [InvokeChannels.CREDENTIALS_CLEAR]: { request: void; response: CredentialsStatus }
+  [InvokeChannels.M3U_SET]: { request: M3uConfigInput; response: CredentialsStatus }
+  [InvokeChannels.M3U_CLEAR]: { request: void; response: CredentialsStatus }
+  [InvokeChannels.M3U_PICK_FILE]: { request: void; response: { path: string | null } }
   [InvokeChannels.SETTINGS_GET]: { request: void; response: AppSettings }
   [InvokeChannels.SETTINGS_SET]: { request: Partial<AppSettings>; response: AppSettings }
   [InvokeChannels.PICK_DOWNLOAD_DIR]: { request: void; response: { path: string | null } }

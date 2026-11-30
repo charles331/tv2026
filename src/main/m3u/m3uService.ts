@@ -1,0 +1,258 @@
+/**
+ * M3U source service + unified stream-URL resolver (Xtream OR M3U).
+ *
+ * Responsibilities:
+ *  - Fetch/read & parse the configured M3U playlist (remote HTTP(S) URL or local
+ *    file) with size & timeout guards.
+ *  - Persist movies, series (+ pre-built series_info_cache), live channels and
+ *    encrypted stream URLs into SQLite atomically.
+ *  - Deduplicate closely spaced refreshes ("Tout mettre à jour" calls catalog +
+ *    series + live in sequence; we fetch & parse the M3U only ONCE).
+ *  - Resolve canonical playback/download URLs transparently for both Xtream and
+ *    M3U sources (`resolveStreamUrl`).
+ */
+
+import { readFile, stat } from 'node:fs/promises'
+import type { ConnectionTestResult, SourceType } from '@shared/index'
+import { catalogRepo, epgRepo, liveRepo, m3uRepo, seriesRepo, settingsRepo } from '../store'
+import { getM3uConfig } from '../secrets/m3uConfig'
+import { streamUrlTransform } from '../secrets/urlCipher'
+import { getXtreamClient, XtreamError } from '../xtream'
+import { appLog } from '../log/logger'
+import { parseM3u, type ParsedM3uPlaylist } from './parser'
+
+const FETCH_TIMEOUT_MS = 60_000
+/** Guard against accidentally loading a multi-gigabyte video file as a playlist. */
+const MAX_PLAYLIST_BYTES = 150 * 1024 * 1024
+/** Reuse a freshly imported M3U snapshot across back-to-back catalog/series/live calls. */
+const IMPORT_DEDUP_MS = 15_000
+
+let lastImportAt = 0
+let importInFlight: Promise<ParsedM3uPlaylist> | null = null
+
+/** Active source mode persisted in SQLite settings ('xtream' by default). */
+export function getActiveSourceType(): SourceType {
+  try {
+    return settingsRepo.getSettings().sourceType
+  } catch {
+    return 'xtream'
+  }
+}
+
+/** True when the active source is M3U. */
+export function isM3uSource(): boolean {
+  return getActiveSourceType() === 'm3u'
+}
+
+/** Clear all cached catalogues + EPG + M3U URLs (called when switching source type). */
+export function clearAllCatalogCaches(): void {
+  catalogRepo.clearAll()
+  seriesRepo.clearAll()
+  liveRepo.clearAll()
+  epgRepo.clearGuide()
+  m3uRepo.clearAll()
+  lastImportAt = 0
+}
+
+/** Reset the M3U import dedup window (e.g. after the user edits their M3U config). */
+export function invalidateM3uImportCache(): void {
+  lastImportAt = 0
+}
+
+async function readM3uText(): Promise<string> {
+  const cfg = getM3uConfig()
+  if (!cfg) {
+    throw new XtreamError(
+      'NO_CREDENTIALS',
+      'Aucune playlist M3U configurée. Ajoutez une URL ou un fichier dans Réglages → Connexion.'
+    )
+  }
+
+  if (cfg.inputKind === 'file') {
+    let st
+    try {
+      st = await stat(cfg.location)
+    } catch {
+      throw new XtreamError('NOT_FOUND', `Fichier M3U introuvable : ${cfg.location}`)
+    }
+    if (!st.isFile()) {
+      throw new XtreamError('MALFORMED', 'Le chemin M3U sélectionné n’est pas un fichier.')
+    }
+    if (st.size > MAX_PLAYLIST_BYTES) {
+      throw new XtreamError('MALFORMED', 'Fichier M3U trop volumineux (> 150 Mo).')
+    }
+    return readFile(cfg.location, 'utf-8')
+  }
+
+  // Remote HTTP(S) playlist.
+  let res: Response
+  try {
+    res = await fetch(cfg.location, {
+      headers: { 'user-agent': 'tv2026', accept: '*/*' },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+    })
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    throw new XtreamError('NETWORK_ERROR', `Impossible de télécharger la playlist M3U : ${msg}`)
+  }
+  if (!res.ok) {
+    throw new XtreamError(
+      res.status === 401 || res.status === 403 ? 'AUTH_FAILED' : 'NETWORK_ERROR',
+      `Playlist M3U inaccessible (HTTP ${res.status}).`
+    )
+  }
+  const cl = Number(res.headers.get('content-length') ?? '')
+  if (Number.isFinite(cl) && cl > MAX_PLAYLIST_BYTES) {
+    throw new XtreamError('MALFORMED', 'Playlist M3U trop volumineuse (> 150 Mo).')
+  }
+  const text = await res.text()
+  if (Buffer.byteLength(text, 'utf-8') > MAX_PLAYLIST_BYTES) {
+    throw new XtreamError('MALFORMED', 'Playlist M3U trop volumineuse (> 150 Mo).')
+  }
+  return text
+}
+
+/** Fetch/read & parse the configured M3U playlist without mutating SQLite. */
+export async function loadM3uPlaylist(): Promise<ParsedM3uPlaylist> {
+  const text = await readM3uText()
+  const parsed = parseM3u(text)
+  if (parsed.streamUrls.length === 0) {
+    throw new XtreamError(
+      'MALFORMED',
+      'La playlist M3U ne contient aucun flux HTTP/HTTPS exploitable.'
+    )
+  }
+  return parsed
+}
+
+/**
+ * Test the configured M3U playlist: reads & parses it and returns counts of
+ * detected live channels, movies, series and whether an XMLTV EPG URL is known.
+ */
+export async function testM3uConnection(): Promise<ConnectionTestResult> {
+  const cfg = getM3uConfig()
+  const parsed = await loadM3uPlaylist()
+  return {
+    status: 'active',
+    expiresAt: null,
+    maxConnections: null,
+    activeConnections: null,
+    isTrial: null,
+    m3uSummary: {
+      total: parsed.streamUrls.length,
+      live: parsed.liveChannels.length,
+      movies: parsed.movies.length,
+      series: parsed.series.length,
+      hasEpgUrl: Boolean(cfg?.epgUrl || parsed.epgUrl)
+    }
+  }
+}
+
+/**
+ * Import the configured M3U playlist into SQLite (all 3 catalogues + encrypted
+ * stream URLs). If an import just succeeded within `IMPORT_DEDUP_MS`, this is a
+ * fast no-op so "Tout mettre à jour" only downloads & parses the file once.
+ */
+export async function refreshM3uAll(force: boolean): Promise<void> {
+  if (!force && lastImportAt > 0) return
+  if (lastImportAt > 0 && Date.now() - lastImportAt < IMPORT_DEDUP_MS) return
+
+  if (!importInFlight) {
+    importInFlight = doImport().finally(() => {
+      importInFlight = null
+    })
+  }
+  await importInFlight
+}
+
+async function doImport(): Promise<ParsedM3uPlaylist> {
+  const t0 = Date.now()
+  const parsed = await loadM3uPlaylist()
+
+  // Replace all 3 catalogue sections cleanly so stale entries from a previous
+  // playlist (or from Xtream) never linger.
+  catalogRepo.clearAll()
+  catalogRepo.upsertCategories(parsed.movieCategories)
+  catalogRepo.upsertStreams(parsed.movies)
+
+  seriesRepo.clearAll()
+  seriesRepo.upsertCategories(parsed.seriesCategories)
+  seriesRepo.upsertSeries(parsed.series)
+  for (const info of parsed.seriesInfos) {
+    seriesRepo.cacheSeriesInfo(info)
+  }
+
+  liveRepo.clearAll()
+  liveRepo.upsertCategories(parsed.liveCategories)
+  liveRepo.upsertChannels(parsed.liveChannels)
+
+  m3uRepo.replaceStreamUrls(
+    parsed.streamUrls,
+    { playlistEpgUrl: parsed.epgUrl, refreshedAt: Date.now() },
+    streamUrlTransform
+  )
+
+  lastImportAt = Date.now()
+  appLog.info(
+    'm3u',
+    `Playlist M3U importée : ${parsed.liveChannels.length} chaînes, ${parsed.movies.length} films, ${parsed.series.length} séries (${parsed.streamUrls.length} flux) en ${Math.round((Date.now() - t0) / 100) / 10} s`
+  )
+  return parsed
+}
+
+/** Resolve the XMLTV guide URL in M3U mode (explicit setting > playlist url-tvg > null). */
+export function resolveM3uEpgUrl(): string | null {
+  const cfg = getM3uConfig()
+  if (cfg?.epgUrl) return cfg.epgUrl
+  return m3uRepo.getPlaylistEpgUrl(streamUrlTransform)
+}
+
+/**
+ * Unified stream URL resolver for PlayerController, RecordingController,
+ * DownloadManager and movie quality checks.
+ *
+ * - In M3U mode: decrypts and returns the direct stream URL from `m3u_stream_urls`.
+ * - In Xtream mode: builds the canonical unsigned URL via `XtreamClient`.
+ */
+export function resolveStreamUrl(req: {
+  kind: 'live' | 'movie' | 'series' | 'archive'
+  streamId: number
+  containerExtension?: string
+  archive?: { start: string; durationMin: number }
+}): string {
+  if (isM3uSource()) {
+    if (req.kind === 'archive') {
+      throw new XtreamError(
+        'MALFORMED',
+        'Le rattrapage (timeshift) n’est pas pris en charge avec une playlist M3U.'
+      )
+    }
+    const url = m3uRepo.getStreamUrl(req.kind, req.streamId, streamUrlTransform)
+    if (!url || !/^https?:\/\//i.test(url)) {
+      throw new XtreamError(
+        'NOT_FOUND',
+        'Flux introuvable dans la playlist M3U — rafraîchissez le catalogue dans Réglages.'
+      )
+    }
+    return url
+  }
+
+  const client = getXtreamClient()
+  try {
+    if (req.kind === 'live') {
+      return client.buildLiveUrl(req.streamId, req.containerExtension ?? 'ts')
+    }
+    if (req.kind === 'archive') {
+      if (!req.archive) {
+        throw new XtreamError('MALFORMED', 'Programme à revoir manquant.')
+      }
+      return client.buildTimeshiftUrl(req.streamId, req.archive.start, req.archive.durationMin)
+    }
+    if (req.kind === 'series') {
+      return client.buildEpisodeUrl(req.streamId, req.containerExtension ?? 'mkv')
+    }
+    return client.buildMovieUrl(req.streamId, req.containerExtension ?? 'mkv')
+  } finally {
+    void client.close().catch(() => undefined)
+  }
+}

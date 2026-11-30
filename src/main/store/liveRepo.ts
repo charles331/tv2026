@@ -213,3 +213,12 @@ export function liveCounts(): { categories: number; channels: number } {
     channels: (db.prepare('SELECT COUNT(*) AS n FROM live_streams').get() as { n: number }).n
   }
 }
+
+/** Clear cached live categories and channels (e.g. source switch or M3U replace). */
+export function clearAll(): void {
+  const db = getDb()
+  db.transaction(() => {
+    db.prepare('DELETE FROM live_streams').run()
+    db.prepare('DELETE FROM live_categories').run()
+  })()
+}

@@ -4,6 +4,31 @@
  * and NEVER cross IPC inside a settings object except when explicitly setting them.
  */
 
+/** Active IPTV source mode: Xtream Codes panel OR standard M3U/M3U8 playlist. */
+export type SourceType = 'xtream' | 'm3u'
+
+/** How the M3U playlist is provided: remote HTTP(S) URL or local .m3u/.m3u8 file. */
+export type M3uInputKind = 'url' | 'file'
+
+/** M3U source configuration sent when saving (URL is encrypted via safeStorage). */
+export interface M3uConfigInput {
+  inputKind: M3uInputKind
+  /** Remote http(s) URL when inputKind === 'url', or absolute local path when 'file'. */
+  location: string
+  /** Optional XMLTV EPG URL (http/https). Falls back to #EXTM3U url-tvg if omitted. */
+  epgUrl?: string | null
+}
+
+/** Non-secret M3U configuration status safe to expose to the renderer. */
+export interface M3uStatus {
+  hasConfig: boolean
+  inputKind: M3uInputKind | null
+  /** Masked URL (never reveals tokens/passwords) or local file path. */
+  displayLocation: string | null
+  /** Masked explicit XMLTV EPG URL, if set. */
+  displayEpgUrl: string | null
+}
+
 /** Xtream connection credentials. Handled via encrypted safeStorage only. */
 export interface XtreamCredentials {
   /** Base URL, e.g. "http://mon-panel.exemple:8080". No trailing slash. */
@@ -12,17 +37,33 @@ export interface XtreamCredentials {
   password: string
 }
 
-/** Whether credentials are currently stored (without revealing them). */
+/** Whether credentials / active source are currently stored (without revealing secrets). */
 export interface CredentialsStatus {
+  /** True when the ACTIVE source (Xtream or M3U) is configured and ready. */
   hasCredentials: boolean
+  /** Active source mode from settings ('xtream' | 'm3u'). */
+  sourceType: SourceType
+  /** True when Xtream credentials are stored (independent of active sourceType). */
+  hasXtreamCredentials: boolean
   /** Base URL is non-secret and may be surfaced for display/prefill. */
   baseUrl: string | null
   username: string | null
+  /** Non-secret status of the M3U playlist configuration. */
+  m3u: M3uStatus
   /** True if OS-level encryption (safeStorage) is available. */
   encryptionAvailable: boolean
 }
 
-/** Result of testing the Xtream connection (account info subset). */
+/** Summary returned by CONNECTION_TEST when the active source is an M3U playlist. */
+export interface M3uTestSummary {
+  total: number
+  live: number
+  movies: number
+  series: number
+  hasEpgUrl: boolean
+}
+
+/** Result of testing the Xtream connection or M3U playlist. */
 export interface ConnectionTestResult {
   status: 'active' | 'expired' | 'banned' | 'disabled' | 'unknown'
   /** Unix epoch seconds, or null if unlimited/unknown. */
@@ -32,6 +73,8 @@ export interface ConnectionTestResult {
   activeConnections: number | null
   /** Trial account flag, if reported. */
   isTrial: boolean | null
+  /** Present when testing an M3U playlist source. */
+  m3uSummary?: M3uTestSummary
 }
 
 /** Non-secret application settings (persisted in SQLite `settings` table). */
@@ -113,6 +156,8 @@ export interface AppSettings {
   remoteServerEnabled: boolean
   /** TCP port of the LAN remote server (1024..65535, default 8765). */
   remoteServerPort: number
+  /** Active IPTV source mode: Xtream Codes panel (default) or M3U playlist. */
+  sourceType: SourceType
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -133,7 +178,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   qualityCheck: true,
   tvMode: false,
   remoteServerEnabled: false,
-  remoteServerPort: 8765
+  remoteServerPort: 8765,
+  sourceType: 'xtream'
 }
 
 /** Whether a TMDB API key is stored (without revealing it). */
