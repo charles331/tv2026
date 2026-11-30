@@ -235,9 +235,22 @@ export const handlers: IpcHandlers = {
     assert(isObject(req), 'request must be an object')
     const inputKind = requireString(req, 'inputKind', 16)
     assert(inputKind === 'url' || inputKind === 'file', 'invalid inputKind')
+    const assertValidHttpUrl = (raw: string, field: string): string => {
+      let parsed: URL
+      try {
+        parsed = new URL(raw)
+      } catch {
+        assert(false, `"${field}" must be a valid http(s) URL`)
+      }
+      assert(
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.length > 0,
+        `"${field}" must be a valid http(s) URL`
+      )
+      return raw
+    }
     let location: string
     if (inputKind === 'url') {
-      location = requireBaseUrl(req, 'location')
+      location = assertValidHttpUrl(requireBaseUrl(req, 'location').trim(), 'location')
     } else {
       location = requireString(req, 'location', 4096).trim()
       assert(location.length > 0 && isAbsolute(location), 'location must be an absolute file path')
@@ -247,8 +260,7 @@ export const handlers: IpcHandlers = {
     const rawEpg = optionalString(req, 'epgUrl', 4096)?.trim()
     let epgUrl: string | null = null
     if (rawEpg) {
-      assert(/^https?:\/\/.+/i.test(rawEpg), '"epgUrl" must be an http(s) URL')
-      epgUrl = rawEpg
+      epgUrl = assertValidHttpUrl(rawEpg, 'epgUrl')
     }
     const needsEncryption = inputKind === 'url' || epgUrl !== null
     if (needsEncryption && !credentials.isEncryptionAvailable()) {

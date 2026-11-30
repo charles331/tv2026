@@ -14,11 +14,13 @@
 
 import { readFile, stat } from 'node:fs/promises'
 import type { ConnectionTestResult, SourceType } from '@shared/index'
-import { catalogRepo, epgRepo, liveRepo, m3uRepo, seriesRepo, settingsRepo } from '../store'
+import { catalogRepo, epgRepo, getDb, liveRepo, m3uRepo, seriesRepo, settingsRepo } from '../store'
 import { getM3uConfig } from '../secrets/m3uConfig'
 import { streamUrlTransform } from '../secrets/urlCipher'
 import { getXtreamClient, XtreamError } from '../xtream'
+import { clearEpgMemoryCache } from '../xtream/liveService'
 import { appLog } from '../log/logger'
+import { scrubSecrets } from '../log/scrub'
 import { parseM3u, type ParsedM3uPlaylist } from './parser'
 
 const FETCH_TIMEOUT_MS = 60_000
@@ -46,11 +48,14 @@ export function isM3uSource(): boolean {
 
 /** Clear all cached catalogues + EPG + M3U URLs (called when switching source type). */
 export function clearAllCatalogCaches(): void {
-  catalogRepo.clearAll()
-  seriesRepo.clearAll()
-  liveRepo.clearAll()
-  epgRepo.clearGuide()
-  m3uRepo.clearAll()
+  getDb().transaction(() => {
+    catalogRepo.clearAll()
+    seriesRepo.clearAll()
+    liveRepo.clearAll()
+    epgRepo.clearGuide()
+    m3uRepo.clearAll()
+  })()
+  clearEpgMemoryCache()
   lastImportAt = 0
 }
 
@@ -92,7 +97,7 @@ async function readM3uText(): Promise<string> {
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
     })
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
+    const msg = scrubSecrets(e instanceof Error ? e.message : String(e))
     throw new XtreamError('NETWORK_ERROR', `Impossible de télécharger la playlist M3U : ${msg}`)
   }
   if (!res.ok) {
@@ -105,11 +110,29 @@ async function readM3uText(): Promise<string> {
   if (Number.isFinite(cl) && cl > MAX_PLAYLIST_BYTES) {
     throw new XtreamError('MALFORMED', 'Playlist M3U trop volumineuse (> 150 Mo).')
   }
-  const text = await res.text()
-  if (Buffer.byteLength(text, 'utf-8') > MAX_PLAYLIST_BYTES) {
-    throw new XtreamError('MALFORMED', 'Playlist M3U trop volumineuse (> 150 Mo).')
+  if (!res.body) {
+    return res.text()
   }
-  return text
+  // Stream-read with a hard byte ceiling so pasting a live video URL cannot exhaust RAM.
+  const reader = res.body.getReader()
+  const chunks: Buffer[] = []
+  let received = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value || value.length === 0) continue
+      received += value.length
+      if (received > MAX_PLAYLIST_BYTES) {
+        await reader.cancel().catch(() => undefined)
+        throw new XtreamError('MALFORMED', 'Playlist M3U trop volumineuse (> 150 Mo).')
+      }
+      chunks.push(Buffer.from(value))
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return Buffer.concat(chunks, received).toString('utf-8')
 }
 
 /** Fetch/read & parse the configured M3U playlist without mutating SQLite. */
@@ -169,28 +192,31 @@ async function doImport(): Promise<ParsedM3uPlaylist> {
   const t0 = Date.now()
   const parsed = await loadM3uPlaylist()
 
-  // Replace all 3 catalogue sections cleanly so stale entries from a previous
-  // playlist (or from Xtream) never linger.
-  catalogRepo.clearAll()
-  catalogRepo.upsertCategories(parsed.movieCategories)
-  catalogRepo.upsertStreams(parsed.movies)
+  // Replace all 3 catalogue sections + encrypted stream URLs in ONE atomic
+  // SQLite transaction (nested repo transactions become savepoints, and the
+  // series_info_cache loop commits once instead of N disk fsyncs).
+  getDb().transaction(() => {
+    catalogRepo.clearAll()
+    catalogRepo.upsertCategories(parsed.movieCategories)
+    catalogRepo.upsertStreams(parsed.movies)
 
-  seriesRepo.clearAll()
-  seriesRepo.upsertCategories(parsed.seriesCategories)
-  seriesRepo.upsertSeries(parsed.series)
-  for (const info of parsed.seriesInfos) {
-    seriesRepo.cacheSeriesInfo(info)
-  }
+    seriesRepo.clearAll()
+    seriesRepo.upsertCategories(parsed.seriesCategories)
+    seriesRepo.upsertSeries(parsed.series)
+    for (const info of parsed.seriesInfos) {
+      seriesRepo.cacheSeriesInfo(info)
+    }
 
-  liveRepo.clearAll()
-  liveRepo.upsertCategories(parsed.liveCategories)
-  liveRepo.upsertChannels(parsed.liveChannels)
+    liveRepo.clearAll()
+    liveRepo.upsertCategories(parsed.liveCategories)
+    liveRepo.upsertChannels(parsed.liveChannels)
 
-  m3uRepo.replaceStreamUrls(
-    parsed.streamUrls,
-    { playlistEpgUrl: parsed.epgUrl, refreshedAt: Date.now() },
-    streamUrlTransform
-  )
+    m3uRepo.replaceStreamUrls(
+      parsed.streamUrls,
+      { playlistEpgUrl: parsed.epgUrl, refreshedAt: Date.now() },
+      streamUrlTransform
+    )
+  })()
 
   lastImportAt = Date.now()
   appLog.info(

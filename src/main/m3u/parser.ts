@@ -25,6 +25,7 @@ import type {
   VodStream
 } from '@shared/index'
 import type { M3uStreamUrlRow } from '../store/m3uRepo'
+import { maskUrlForDisplay } from './maskUrl'
 
 export interface ParsedM3uPlaylist {
   /** First valid HTTP(S) XMLTV EPG URL declared in `#EXTM3U url-tvg="..."`, if any. */
@@ -247,11 +248,15 @@ function classifyEntry(
 function fallbackTitleFromUrl(rawUrl: string): string {
   try {
     const seg = new URL(rawUrl).pathname.split('/').filter(Boolean).pop()
-    if (seg) return decodeURIComponent(seg).replace(/\.[a-z0-9]{1,8}$/i, '') || rawUrl
+    if (seg) {
+      const cleaned = decodeURIComponent(seg).replace(/\.[a-z0-9]{1,8}$/i, '').trim()
+      if (cleaned) return cleaned
+    }
   } catch {
-    // ignore
+    // ignore and fall back to masked URL below
   }
-  return rawUrl
+  // Never store raw URLs (which may embed credentials/tokens) as plaintext titles.
+  return maskUrlForDisplay(rawUrl)
 }
 
 interface SeriesAccumulator {

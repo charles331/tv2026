@@ -102,6 +102,19 @@ http://stream.example.com/live/canalcinema.m3u8
     expect(parsed.liveChannels).toHaveLength(1)
     expect(parsed.movies).toHaveLength(0)
   })
+
+  it('never leaks raw credentials/tokens into title when an entry has no display title', () => {
+    const m3u = `#EXTM3U
+#EXTINF:-1,
+https://alice:supersecret@panel.example/?token=tok_12345
+`
+    const parsed = parseM3u(m3u)
+    expect(parsed.liveChannels).toHaveLength(1)
+    const name = parsed.liveChannels[0]!.name
+    expect(name).not.toContain('alice')
+    expect(name).not.toContain('supersecret')
+    expect(name).not.toContain('tok_12345')
+  })
 })
 
 describe('maskUrlForDisplay & scrubSecrets', () => {

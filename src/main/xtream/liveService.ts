@@ -4,12 +4,11 @@
  * and served on demand with a tiny in-memory TTL cache (no persistence).
  */
 
-import { createGunzip } from 'node:zlib'
 import type { EpgEntry, GuideSearchResult, RefreshLiveResult } from '@shared/index'
 import { epgRepo, liveRepo } from '../store'
 import type { GuideProgrammeRow } from '../store/epgRepo'
 import { getXtreamClient } from './index'
-import { XmltvProgrammeParser } from './xmltv'
+import { parseXmltvByteStream } from './xmltv'
 import { appLog } from '../log/logger'
 import { withRefreshLog } from './refreshLog'
 import { isM3uSource, refreshM3uAll, resolveM3uEpgUrl } from '../m3u/m3uService'
@@ -128,6 +127,12 @@ export async function getFullEpg(streamId: number): Promise<EpgEntry[]> {
   }
 }
 
+/** Clear in-memory EPG caches (e.g. when switching source type). */
+export function clearEpgMemoryCache(): void {
+  epgCache.clear()
+  fullEpgCache.clear()
+}
+
 // ------------------------------------------------------------ guide search
 
 /** A guide older than this is re-downloaded before searching. */
@@ -166,15 +171,9 @@ async function downloadGuide(): Promise<number> {
   const known = epgRepo.knownEpgChannelIds()
   const nowSecs = Math.floor(Date.now() / 1000)
   const kept: GuideProgrammeRow[] = []
-  let seen = 0
-  const parser = new XmltvProgrammeParser((p) => {
-    seen++
-    if (p.endSecs > nowSecs && known.has(p.channel)) kept.push(p)
-  })
 
-  // fetch() transparently gunzips Content-Encoding: gzip, but many public XMLTV
-  // feeds serve raw `.xml.gz` files without that header — detect gzip magic
-  // bytes (0x1f 0x8b) and decompress on the fly if needed.
+  // fetch() transparently gunzips Content-Encoding: gzip, while
+  // parseXmltvByteStream handles raw `.xml.gz` responses without that header.
   const res = await fetch(url, {
     headers: { 'user-agent': 'tv2026', accept: 'application/xml,text/xml,application/gzip,*/*' },
     signal: AbortSignal.timeout(GUIDE_TIMEOUT_MS)
@@ -182,49 +181,21 @@ async function downloadGuide(): Promise<number> {
   if (!res.ok || !res.body) throw new Error(`guide indisponible (HTTP ${res.status})`)
 
   const reader = res.body.getReader()
-  const decoder = new TextDecoder()
-  let gunzip: ReturnType<typeof createGunzip> | null = null
-  let gunzipError: Error | null = null
-  let checkedMagic = false
-
-  const feedChunk = async (chunk: Uint8Array): Promise<void> => {
-    if (!checkedMagic && chunk.length >= 2) {
-      checkedMagic = true
-      if (chunk[0] === 0x1f && chunk[1] === 0x8b) {
-        gunzip = createGunzip()
-        gunzip.on('data', (buf: Buffer) => {
-          parser.push(decoder.decode(buf, { stream: true }))
-        })
-        gunzip.on('error', (err: Error) => {
-          gunzipError = err
-        })
+  async function* bodyChunks(): AsyncGenerator<Uint8Array> {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value && value.length > 0) yield value
       }
-    }
-    if (gunzip) {
-      if (gunzipError) throw gunzipError
-      if (!gunzip.write(chunk)) {
-        await new Promise<void>((resolve) => gunzip!.once('drain', resolve))
-      }
-    } else {
-      parser.push(decoder.decode(chunk, { stream: true }))
+    } finally {
+      reader.releaseLock()
     }
   }
 
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    if (value && value.length > 0) await feedChunk(value)
-  }
-  if (gunzip) {
-    await new Promise<void>((resolve, reject) => {
-      gunzip!.once('end', resolve)
-      gunzip!.once('error', reject)
-      gunzip!.end()
-    })
-  }
-  const tail = decoder.decode()
-  if (tail) parser.push(tail)
-  parser.end()
+  const seen = await parseXmltvByteStream(bodyChunks(), (p) => {
+    if (p.endSecs > nowSecs && known.has(p.channel)) kept.push(p)
+  })
   if (seen === 0) throw new Error('guide vide ou illisible')
 
   const stored = epgRepo.replaceGuide(kept, Date.now())

@@ -1,6 +1,8 @@
+import { gzipSync } from 'node:zlib'
 import { describe, it, expect } from 'vitest'
 import {
   XmltvProgrammeParser,
+  parseXmltvByteStream,
   parseXmltvTime,
   decodeXmlText,
   type XmltvProgramme
@@ -75,5 +77,30 @@ describe('XmltvProgrammeParser', () => {
       <programme start="20261108130000 +0000" stop="20261108150000 +0000"><title>T</title></programme>
       <programme start="20261108130000 +0000" stop="20261108150000 +0000" channel="a"></programme></tv>`
     expect(parseAll(bad, 50)).toEqual([])
+  })
+})
+
+async function* chunksOf(buf: Uint8Array, size: number): AsyncGenerator<Uint8Array> {
+  for (let i = 0; i < buf.length; i += size) {
+    yield buf.subarray(i, i + size)
+  }
+}
+
+describe('parseXmltvByteStream', () => {
+  it('decompresses gzipped XMLTV even when split into 1-byte chunks', async () => {
+    const gz = gzipSync(Buffer.from(SAMPLE, 'utf-8'))
+    const out: XmltvProgramme[] = []
+    const seen = await parseXmltvByteStream(chunksOf(gz, 1), (p) => out.push(p))
+    expect(seen).toBe(3)
+    expect(out).toHaveLength(3)
+    expect(out[2]?.title).toBe('Journal')
+  })
+
+  it('rejects cleanly (no deadlock) on corrupted or truncated gzip input', async () => {
+    const gz = gzipSync(Buffer.from(SAMPLE, 'utf-8'))
+    const truncated = gz.subarray(0, 12)
+    await expect(
+      parseXmltvByteStream(chunksOf(truncated, 4), () => undefined)
+    ).rejects.toThrow()
   })
 })

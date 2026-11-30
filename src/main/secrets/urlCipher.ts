@@ -35,17 +35,14 @@ function getOrCreateDataKey(): Buffer | null {
   }
   const p = keyPath()
   if (existsSync(p)) {
-    try {
-      const wrapped = readFileSync(p)
-      const hex = safeStorage.decryptString(wrapped)
-      const key = Buffer.from(hex, 'hex')
-      if (key.length === KEY_LEN) {
-        cachedKey = key
-        return key
-      }
-    } catch {
-      // Corrupt or unreadable key: regenerate below (caller will refresh URLs).
+    const wrapped = readFileSync(p)
+    const hex = safeStorage.decryptString(wrapped)
+    const key = Buffer.from(hex, 'hex')
+    if (key.length !== KEY_LEN) {
+      throw new Error('Clé locale de chiffrement des flux M3U invalide.')
     }
+    cachedKey = key
+    return key
   }
   const fresh = randomBytes(KEY_LEN)
   const wrapped = safeStorage.encryptString(fresh.toString('hex'))
