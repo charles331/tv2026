@@ -10,7 +10,7 @@
  */
 
 import { join } from 'path'
-import { app, BrowserWindow, session, shell } from 'electron'
+import { app, BrowserWindow, screen, session, shell } from 'electron'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { initDatabase, closeDatabase, downloadsRepo, settingsRepo } from './store'
 import {
@@ -220,6 +220,15 @@ if (!gotLock) {
     const emitTv = makeEmitter(getWindows)
     playerController.attachTvSupport({
       confDir: app.getPath('userData'),
+      // Pin mpv to the same monitor as the TV2026 window on multi-monitor setups.
+      getScreenIndex: () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return null
+        const displays = screen.getAllDisplays()
+        if (displays.length <= 1) return null
+        const winDisplay = screen.getDisplayMatching(mainWindow.getBounds())
+        const idx = displays.findIndex((d) => d.id === winDisplay.id)
+        return idx >= 0 ? idx : null
+      },
       // Leaving the video (Back, end, error): the app comes back in front.
       focusApp: () => {
         if (!mainWindow) return

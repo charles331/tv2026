@@ -115,6 +115,27 @@ https://alice:supersecret@panel.example/?token=tok_12345
     expect(name).not.toContain('supersecret')
     expect(name).not.toContain('tok_12345')
   })
+
+  it('extracts #EXTVLCOPT http-user-agent and http-referrer and rejects unsafe values', () => {
+    const m3u = `#EXTM3U
+#EXTINF:-1 tvg-id="c1",Channel 1
+#EXTVLCOPT:http-user-agent=Mozilla/5.0 TV
+#EXTVLCOPT:http-referrer=https://site.example/player
+https://stream.example.com/c1.m3u8
+
+#EXTINF:-1 tvg-id="c2",Channel 2
+#EXTVLCOPT:http-referrer=javascript:alert(1)
+https://stream.example.com/c2.m3u8
+`
+    const parsed = parseM3u(m3u)
+    expect(parsed.streamUrls).toHaveLength(2)
+    expect(parsed.streamUrls[0]).toMatchObject({
+      userAgent: 'Mozilla/5.0 TV',
+      referrer: 'https://site.example/player'
+    })
+    expect(parsed.streamUrls[1]?.userAgent).toBeUndefined()
+    expect(parsed.streamUrls[1]?.referrer).toBeUndefined()
+  })
 })
 
 describe('maskUrlForDisplay & scrubSecrets', () => {

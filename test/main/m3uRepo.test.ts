@@ -28,7 +28,13 @@ describe('m3uRepo & epgRepo.listForChannel', () => {
 
     const count = m3uRepo.replaceStreamUrls(
       [
-        { kind: 'live', itemId: 101, url: 'https://a.example/live/1.m3u8' },
+        {
+          kind: 'live',
+          itemId: 101,
+          url: 'https://a.example/live/1.m3u8',
+          userAgent: 'CustomUA/1.0',
+          referrer: 'https://a.example/watch'
+        },
         { kind: 'movie', itemId: 202, url: 'https://a.example/vod/movie.mkv' },
         { kind: 'series', itemId: 303, url: 'https://a.example/series/ep1.mp4' }
       ],
@@ -39,7 +45,12 @@ describe('m3uRepo & epgRepo.listForChannel', () => {
 
     // Raw DB value is encrypted
     expect(m3uRepo.getStreamUrl('live', 101)).toBe('ENC(https://a.example/live/1.m3u8)')
-    // Decrypted value matches original
+    // Decrypted target includes URL and optional M3U HTTP headers
+    expect(m3uRepo.getStreamTarget('live', 101, transform)).toEqual({
+      url: 'https://a.example/live/1.m3u8',
+      userAgent: 'CustomUA/1.0',
+      referrer: 'https://a.example/watch'
+    })
     expect(m3uRepo.getStreamUrl('live', 101, transform)).toBe('https://a.example/live/1.m3u8')
     expect(m3uRepo.getStreamUrl('movie', 202, transform)).toBe('https://a.example/vod/movie.mkv')
     expect(m3uRepo.getStreamUrl('series', 303, transform)).toBe('https://a.example/series/ep1.mp4')

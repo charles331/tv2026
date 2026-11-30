@@ -96,6 +96,23 @@ function isHttpUrl(raw: string): boolean {
   }
 }
 
+/** Sanitize a free-form HTTP header value (User-Agent): strip control chars, bound length. */
+function sanitizeHeaderValue(raw: string | undefined | null): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 512) return null
+  // Reject ASCII control characters to prevent HTTP header / mpv arg smuggling.
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return null
+  return trimmed
+}
+
+/** Sanitize a Referer header value: must be a clean http(s) URL without control chars. */
+function sanitizeReferrer(raw: string | undefined | null): string | null {
+  const clean = sanitizeHeaderValue(raw)
+  return clean && isHttpUrl(clean) ? clean : null
+}
+
 /** Extract clean file extension (lowercase, without dot) from a URL pathname, or null. */
 function extractUrlExtension(rawUrl: string): string | null {
   try {
@@ -293,6 +310,8 @@ export function parseM3u(content: string): ParsedM3uPlaylist {
   let pendingAttrs: Record<string, string> | null = null
   let pendingTitle = ''
   let pendingExtGrp: string | null = null
+  let pendingUserAgent: string | null = null
+  let pendingReferrer: string | null = null
 
   const ensureMovieCat = (name: string): string => {
     const clean = name.trim() || DEFAULT_CATEGORY
@@ -335,6 +354,10 @@ export function parseM3u(content: string): ParsedM3uPlaylist {
       pendingAttrs = parsed.attrs
       pendingTitle = parsed.title
       pendingExtGrp = null
+      pendingUserAgent = sanitizeHeaderValue(parsed.attrs['http-user-agent'])
+      pendingReferrer = sanitizeReferrer(
+        parsed.attrs['http-referrer'] ?? parsed.attrs['http-referer']
+      )
       continue
     }
 
@@ -344,8 +367,23 @@ export function parseM3u(content: string): ParsedM3uPlaylist {
       continue
     }
 
+    if (line.startsWith('#EXTVLCOPT:')) {
+      const opt = line.slice('#EXTVLCOPT:'.length).trim()
+      const eq = opt.indexOf('=')
+      if (eq > 0) {
+        const key = opt.slice(0, eq).trim().toLowerCase()
+        const val = opt.slice(eq + 1)
+        if (key === 'http-user-agent') {
+          pendingUserAgent = sanitizeHeaderValue(val)
+        } else if (key === 'http-referrer' || key === 'http-referer') {
+          pendingReferrer = sanitizeReferrer(val)
+        }
+      }
+      continue
+    }
+
     if (line.startsWith('#')) {
-      // Other directives (#EXTVLCOPT, #KODIPROP, comments): keep pending EXTINF intact.
+      // Other directives (#KODIPROP, comments): keep pending EXTINF intact.
       continue
     }
 
@@ -358,16 +396,24 @@ export function parseM3u(content: string): ParsedM3uPlaylist {
     const tvgId = attrs['tvg-id']?.trim() || null
     const chnoRaw = attrs['tvg-chno']?.trim()
     const chno = chnoRaw && /^\d+$/.test(chnoRaw) ? Number(chnoRaw) : null
+    const userAgent = pendingUserAgent
+    const referrer = pendingReferrer
 
     // Reset pending metadata regardless of URL validity.
     pendingAttrs = null
     pendingTitle = ''
     pendingExtGrp = null
+    pendingUserAgent = null
+    pendingReferrer = null
 
     if (!isHttpUrl(url)) continue
 
     const ext = extractUrlExtension(url)
     const classified = classifyEntry(url, title, tvgId)
+    const headersPatch = {
+      ...(userAgent ? { userAgent } : {}),
+      ...(referrer ? { referrer } : {})
+    }
 
     if (classified.kind === 'movie') {
       const categoryId = ensureMovieCat(group)
@@ -382,7 +428,7 @@ export function parseM3u(content: string): ParsedM3uPlaylist {
         year: extractYear(title),
         addedAt: null
       })
-      streamUrls.push({ kind: 'movie', itemId: streamId, url })
+      streamUrls.push({ kind: 'movie', itemId: streamId, url, ...headersPatch })
     } else if (classified.kind === 'series') {
       const { ep } = classified
       const categoryId = ensureSeriesCat(group)
@@ -420,7 +466,7 @@ export function parseM3u(content: string): ParsedM3uPlaylist {
         rating: null,
         image: logo
       })
-      streamUrls.push({ kind: 'series', itemId: episodeId, url })
+      streamUrls.push({ kind: 'series', itemId: episodeId, url, ...headersPatch })
     } else {
       const categoryId = ensureLiveCat(group)
       const streamId = stableId(`live:${url}`, usedLiveIds)
@@ -433,7 +479,7 @@ export function parseM3u(content: string): ParsedM3uPlaylist {
         categoryId,
         hasArchive: false
       })
-      streamUrls.push({ kind: 'live', itemId: streamId, url })
+      streamUrls.push({ kind: 'live', itemId: streamId, url, ...headersPatch })
     }
   }
 

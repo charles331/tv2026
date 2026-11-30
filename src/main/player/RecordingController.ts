@@ -27,7 +27,7 @@ import { dirname } from 'path'
 import { connectionLock, type LockToken } from '../lock/ConnectionLock'
 import { appLog } from '../log/logger'
 import { addRecording } from '../library/libraryFeed'
-import { resolveStreamUrl } from '../m3u/m3uService'
+import { resolveStreamTarget } from '../m3u/m3uService'
 import { resolveMpvBinary } from './mpvBinary'
 
 /** A typed error so the scheduler can map a failure to a clear status. */
@@ -94,9 +94,9 @@ export class RecordingController {
       )
     }
 
-    // Build/resolve the canonical live URL (Xtream or M3U). mpv follows 302s
-    // itself; we never cache or log signed URLs.
-    const url = resolveStreamUrl({
+    // Build/resolve the canonical live URL + optional M3U HTTP headers. mpv
+    // follows 302s itself; we never cache or log signed URLs.
+    const target = resolveStreamTarget({
       kind: 'live',
       streamId: opts.streamId,
       containerExtension: opts.ext ?? 'ts'
@@ -126,8 +126,9 @@ export class RecordingController {
       '--no-audio',
       `--stream-dump=${opts.filePath}`,
       '--network-timeout=30',
-      '--user-agent=tv2026',
-      url
+      `--user-agent=${target.userAgent ?? 'tv2026'}`,
+      ...(target.referrer ? [`--referrer=${target.referrer}`] : []),
+      target.url
     ]
     const child = spawn(binary, args, {
       stdio: ['ignore', 'ignore', 'ignore'],

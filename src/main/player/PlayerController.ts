@@ -57,13 +57,21 @@ import type {
 import { EventChannels, type MpvRemoteKey } from '@shared/index'
 
 import { connectionLock, type LockToken } from '../lock/ConnectionLock'
-import { resolveStreamUrl } from '../m3u/m3uService'
+import { resolveStreamTarget, type StreamTarget } from '../m3u/m3uService'
 import { appLog } from '../log/logger'
+import { setPlaybackKeepAwake } from './keepAwake'
 import { resolveMpvBinary } from './mpvBinary'
 import { mpvPlatformArgs } from './mpvPlatform'
 import { remoteBindings } from './remoteBindings'
 import { MpvIpc, type MpvEndFile, type MpvPropertyChange } from './mpvIpc'
 import type { PlaybackProgressSink } from './progressTracker'
+import {
+  canRetryVodError,
+  isPrematureVodEof,
+  VOD_EARLY_EOF_PROGRESS_SECS,
+  VOD_RECONNECT_MAX_ATTEMPTS,
+  vodResumeStartSecs
+} from './vodReconnect'
 
 /** Typed emitter (shared shape from the IPC contract). */
 export type PlayerEventEmitter = EventEmitterFn
@@ -104,8 +112,10 @@ export class PlayerController {
   private proc: ChildProcess | null = null
   private ipc: MpvIpc | null = null
   private lockToken: LockToken | null = null
-  /** Monotonic session id; guards against late events from a killed session. */
+  /** Monotonic playback sequence id; cancels superseded async play/reconnect calls. */
   private sessionId = 0
+  /** Monotonic mpv process id; guards against late events from a killed mpv process. */
+  private procSessionId = 0
 
   private status: PlayerStatus = idleStatus()
   private lastPositionEmit = 0
@@ -137,6 +147,10 @@ export class PlayerController {
   private currentAid: number | null = null
   private currentSid: number | null = null
   private lastPaused = false
+  /** True once the active playback reached `playing` (gates VOD auto-reconnect). */
+  private hadPlayed = false
+  /** Where the last VOD reconnect resumed (prevents looping if the file truly ends there). */
+  private vodResumedAtSecs: number | null = null
   /** Tail of the current mpv process's stderr (diagnosis of unexpected stops). */
   private lastStderrTail: string[] = []
   /**
@@ -161,14 +175,26 @@ export class PlayerController {
   private sessionTv = false
   private tvConfDir: string | null = null
   private focusApp: () => void = () => {}
+  /** Returns the 0-based display index currently hosting the Electron window, or null. */
+  private getScreenIndex: () => number | null = () => null
 
   /**
    * TV mode support: where to write mpv's remote-key file (the app's private
    * folder, never the shared temp folder) and how to bring the app back.
    */
-  attachTvSupport(opts: { confDir: string; focusApp: () => void }): void {
+  attachTvSupport(opts: {
+    confDir: string
+    focusApp: () => void
+    getScreenIndex?: () => number | null
+  }): void {
     this.tvConfDir = opts.confDir
     this.focusApp = opts.focusApp
+    if (opts.getScreenIndex) this.getScreenIndex = opts.getScreenIndex
+  }
+
+  /** Optional multi-monitor helper: pin mpv to the monitor showing the app window. */
+  attachDisplayProvider(fn: () => number | null): void {
+    this.getScreenIndex = fn
   }
 
   /** Applies to the next mpv launch (the current video keeps its window). */
@@ -277,9 +303,23 @@ export class PlayerController {
   // ---------------------------------------------------------------- play()
 
   /**
-   * Start playback of a local file or a provider stream. Any existing session
-   * is stopped first (single mpv process). Returns the resulting status; on
-   * failure the status carries state 'error' with a message.
+   * True when the currently running mpv window can be reused directly via
+   * `loadfile` (same TV/desktop window mode and same live-vs-VOD profile, so
+   * zapping channels or switching episodes stays instant on the same monitor).
+   */
+  private canReuseFor(req: PlayRequest): boolean {
+    if (!this.canReloadInPlace()) return false
+    if (this.tvMode !== this.sessionTv) return false
+    const prevIsLive = this.currentReq?.mediaKind === 'live'
+    const nextIsLive = req.mediaKind === 'live'
+    return this.currentReq !== null && prevIsLive === nextIsLive
+  }
+
+  /**
+   * Start playback of a local file or a provider stream. When a compatible mpv
+   * window is already open (e.g. channel zapping or next episode), reloads in
+   * place via `loadfile` to keep the window/monitor and avoid flicker;
+   * otherwise stops the previous session and spawns a fresh mpv.
    */
   async play(req: PlayRequest): Promise<PlayerStatus> {
     // Resolve the binary up-front so "mpv introuvable" is a clean error.
@@ -294,22 +334,44 @@ export class PlayerController {
       )
     }
 
-    // Stop any previous session (releases its lock, kills its process). This also
-    // clears any pending live-reconnect from the previous source.
-    await this.stop()
+    const reuseWindow = this.canReuseFor(req)
+    if (reuseWindow) {
+      // Save watch progress of the previous media, cancel any pending reconnect,
+      // stop manual recording if active, and ask mpv to close its current socket
+      // BEFORE opening the next stream (critical for single-connection panels).
+      this.clearRetryTimer()
+      if (this.status.state !== 'ended' && this.status.state !== 'idle') this.trackProgress(true)
+      if (this.recordingPath || this.status.recording) {
+        await this.ipc?.setProperty('stream-record', '').catch(() => undefined)
+        this.recordingPath = null
+        this.endManualRecording()
+        this.status.recording = false
+        this.status.recordingPath = null
+      }
+      await this.ipc?.command(['stop']).catch(() => undefined)
+    } else {
+      // Stop any previous session (releases its lock, kills its process). This also
+      // clears any pending reconnect from the previous source.
+      await this.stop()
+    }
 
     const session = ++this.sessionId
+    this.userClosedWindow = false
     // TV mode is fixed for this video: switching the mode while it plays does
     // not turn a desktop mpv window into a TV one (keys, on top, focus).
     this.sessionTv = this.tvMode
     appLog.info(
       'player',
-      `Lecture demandée : ${req.mediaKind ?? 'movie'} « ${req.title ?? '?'} » (${req.kind})`
+      `Lecture demandée : ${req.mediaKind ?? 'movie'} « ${req.title ?? '?'} » (${req.kind})${
+        reuseWindow ? ' [fenêtre réutilisée]' : ''
+      }`
     )
-    // Remember the request so a LIVE drop can auto-reconnect; reset the backoff
+    // Remember the request so a drop can auto-reconnect; reset the backoff
     // and the carried-over track/pause selections for this fresh playback.
     this.currentReq = req
     this.retryAttempt = 0
+    this.hadPlayed = false
+    this.vodResumedAtSecs = null
     this.currentAid = null
     this.currentSid = null
     this.lastPaused = false
@@ -330,23 +392,43 @@ export class PlayerController {
       audioTrack: null
     })
 
-    let url: string
+    let target: StreamTarget
     let token: LockToken | null
     try {
-      ;({ url, token } = await this.resolveSource(req))
+      ;({ target, token } = await this.resolveSource(req, reuseWindow))
     } catch (e) {
+      if (reuseWindow) await this.teardown()
       return this.toError(describeError(e))
     }
     // A newer play() or a stop may have superseded us while waiting for the
     // connection: give it back (else the download queue stays paused).
     if (session !== this.sessionId) {
-      if (token) connectionLock.release(token)
+      if (token && token !== this.lockToken) connectionLock.release(token)
       return this.getStatus()
     }
-    if (token) this.lockToken = token
+    if (req.kind === 'local' && this.lockToken) {
+      connectionLock.release(this.lockToken)
+      this.lockToken = null
+    } else if (token) {
+      this.lockToken = token
+    }
+
+    if (reuseWindow && this.canReloadInPlace()) {
+      try {
+        await this.loadInPlace(this.ipc!, target, req)
+        return this.getStatus()
+      } catch (e) {
+        if (session !== this.sessionId) return this.getStatus()
+        appLog.warn(
+          'player',
+          `Réutilisation de la fenêtre mpv échouée (${describeError(e)}), relance d’une nouvelle fenêtre`
+        )
+        this.killMpv()
+      }
+    }
 
     try {
-      await this.spawnMpv(binary, url, req, session)
+      await this.spawnMpv(binary, target, req, session)
       return this.getStatus()
     } catch (e) {
       await this.teardown()
@@ -355,33 +437,39 @@ export class PlayerController {
   }
 
   /**
-   * Resolve the media URL/path for the request. For 'stream' this acquires the
-   * connection lock (playback priority) before returning the provider URL.
+   * Resolve the media target (URL/path + optional M3U HTTP headers). For
+   * 'stream' this acquires the connection lock (or reuses the already-held lock
+   * when zapping in place) BEFORE opening the provider URL.
    */
-  private async resolveSource(req: PlayRequest): Promise<{ url: string; token: LockToken | null }> {
+  private async resolveSource(
+    req: PlayRequest,
+    reuseExistingLock = false
+  ): Promise<{ target: StreamTarget; token: LockToken | null }> {
     if (req.kind === 'local') {
       if (!req.filePath || req.filePath.trim() === '') {
         throw new PlayerError('Aucun fichier local fourni pour la lecture.')
       }
       // Local playback consumes no provider connection — do NOT take the lock.
-      return { url: req.filePath, token: null }
+      return { target: { url: req.filePath }, token: null }
     }
 
     // stream: acquire the single connection BEFORE opening the provider URL.
-    const url = this.streamUrl(req)
+    const target = this.streamTarget(req)
+    if (reuseExistingLock && this.lockToken) {
+      return { target, token: this.lockToken }
+    }
     // Playback priority: acquiring 'playback' makes download-engineer pause its
     // active transfer (it listens to the lock's busy changes).
     const token = await connectionLock.acquire('playback')
-    return { url, token }
+    return { target, token }
   }
 
   /**
-   * Build the canonical (unsigned) provider URL from decrypted credentials.
-   * mpv follows the 302 -> signed URL itself (we never cache the signed one).
-   * Pure URL building only — does NOT touch the connection lock (used both by
-   * resolveSource and by the live reconnect, which already holds the lock).
+   * Build/resolve the canonical (unsigned) provider URL + optional M3U HTTP
+   * headers. mpv follows 302s itself (we never cache signed URLs). Pure lookup
+   * only — does NOT touch the connection lock.
    */
-  private streamUrl(req: PlayRequest): string {
+  private streamTarget(req: PlayRequest): StreamTarget {
     if (typeof req.streamId !== 'number') {
       throw new PlayerError('streamId manquant pour la lecture en streaming.')
     }
@@ -396,7 +484,7 @@ export class PlayerController {
     if (kind === 'archive' && !req.archive) {
       throw new PlayerError('Programme à revoir manquant.')
     }
-    return resolveStreamUrl({
+    return resolveStreamTarget({
       kind,
       streamId: req.streamId,
       containerExtension: req.containerExtension,
@@ -404,16 +492,32 @@ export class PlayerController {
     })
   }
 
+  /** Apply per-file runtime options and load the next media into the running mpv. */
+  private async loadInPlace(ipc: MpvIpc, target: StreamTarget, req: PlayRequest): Promise<void> {
+    const winTitle = req.title ? `TV2026 — ${displayName(req.title)}` : 'TV2026'
+    const startProp =
+      typeof req.startSecs === 'number' && req.startSecs > 0
+        ? String(Math.floor(req.startSecs))
+        : 'none'
+    await ipc.setProperty('title', winTitle).catch(() => undefined)
+    await ipc.setProperty('user-agent', target.userAgent ?? 'tv2026').catch(() => undefined)
+    await ipc.setProperty('referrer', target.referrer ?? '').catch(() => undefined)
+    await ipc.setProperty('start', startProp).catch(() => undefined)
+    await ipc.setProperty('pause', false).catch(() => undefined)
+    await ipc.command(['loadfile', target.url, 'replace'])
+  }
+
   // ---------------------------------------------------------------- spawn
 
   private async spawnMpv(
     binary: string,
-    url: string,
+    target: StreamTarget,
     req: PlayRequest,
     session: number
   ): Promise<void> {
+    const procSession = ++this.procSessionId
     const ipcPath = makeIpcPath()
-    const args = this.buildMpvArgs(ipcPath, url, req)
+    const args = this.buildMpvArgs(ipcPath, target, req)
     this.userClosedWindow = false
 
     const child = spawn(binary, args, {
@@ -438,14 +542,14 @@ export class PlayerController {
     })
 
     child.on('error', (err) => {
-      // Spawn-level failure (e.g. binary vanished) — only act on live session.
-      if (session !== this.sessionId) return
+      // Spawn-level failure (e.g. binary vanished) — only act on live mpv process.
+      if (procSession !== this.procSessionId) return
       appLog.error('player', `Échec du lancement de mpv : ${err.message}`)
       void this.teardown()
       this.toError(`Échec du lancement de mpv: ${err.message}`)
     })
     child.on('exit', (code) => {
-      if (session !== this.sessionId) return
+      if (procSession !== this.procSessionId) return
       // mpv exited on its own (user closed window, crash, codec abort).
       if (code !== null && code !== 0) {
         appLog.error(
@@ -466,14 +570,14 @@ export class PlayerController {
     } catch (e) {
       // Superseded meanwhile (stop()/new play() killed this mpv before its IPC
       // socket existed): not an error of the CURRENT playback — stay silent.
-      if (session !== this.sessionId) return
+      if (session !== this.sessionId || procSession !== this.procSessionId) return
       throw new PlayerError(
         `Connexion au moteur mpv impossible: ${e instanceof Error ? e.message : String(e)}`
       )
     }
-    if (session !== this.sessionId) return
+    if (session !== this.sessionId || procSession !== this.procSessionId) return
 
-    this.wireIpc(ipc, req.kind, session)
+    this.wireIpc(ipc, req.kind, procSession)
     await this.observeProperties(ipc)
 
     // We don't flip to 'playing' here; the pause property observer drives the
@@ -486,7 +590,7 @@ export class PlayerController {
    * fullscreen (f), cycle subtitles (j/J), cycle audio (#), right-click menu,
    * etc., directly — while the app chrome drives the same actions over IPC.
    */
-  private buildMpvArgs(ipcPath: string, url: string, req: PlayRequest): string[] {
+  private buildMpvArgs(ipcPath: string, target: StreamTarget, req: PlayRequest): string[] {
     const winTitle = req.title ? `TV2026 — ${displayName(req.title)}` : 'TV2026'
     const args = [
       `--input-ipc-server=${ipcPath}`,
@@ -505,12 +609,22 @@ export class PlayerController {
       '--hwdec=auto-safe',
       // Network resilience for streaming sources.
       '--network-timeout=30',
-      '--user-agent=tv2026',
+      `--user-agent=${target.userAgent ?? 'tv2026'}`,
       // Subtitles: prefer embedded tracks, auto-select.
       '--sub-auto=fuzzy',
       // e.g. X11 under WSL so the video window can be resized (see mpvPlatform).
       ...mpvPlatformArgs()
     ]
+
+    if (target.referrer) {
+      args.push(`--referrer=${target.referrer}`)
+    }
+
+    // Multi-monitor: pin mpv to the monitor currently showing the app window.
+    const screenIdx = this.getScreenIndex()
+    if (typeof screenIdx === 'number' && Number.isInteger(screenIdx) && screenIdx >= 0) {
+      args.push(`--screen=${screenIdx}`, `--fs-screen=${screenIdx}`)
+    }
 
     // Live: keep a generous demuxer cache + back-buffer (also lets a recording
     // capture some pre-roll), and ask FFmpeg's HTTP reader to auto-reconnect on
@@ -545,28 +659,28 @@ export class PlayerController {
       if (conf) args.push(`--input-conf=${conf}`)
     }
 
-    args.push(url)
+    args.push(target.url)
     return args
   }
 
   // ---------------------------------------------------------------- IPC wiring
 
-  private wireIpc(ipc: MpvIpc, source: PlaySourceKind, session: number): void {
+  private wireIpc(ipc: MpvIpc, source: PlaySourceKind, procSession: number): void {
     ipc.on('property-change', (change: MpvPropertyChange) => {
-      if (session !== this.sessionId) return
+      if (procSession !== this.procSessionId) return
       this.onPropertyChange(change)
     })
     ipc.on('end-file', (e: MpvEndFile) => {
-      if (session !== this.sessionId) return
+      if (procSession !== this.procSessionId) return
       this.onEndFile(e)
     })
     ipc.on('close', () => {
       // IPC dropped without an exit handler firing first — treat as ended.
-      if (session !== this.sessionId) return
+      if (procSession !== this.procSessionId) return
       void this.handleExit(null)
     })
     ipc.on('event', (msg: Record<string, unknown>) => {
-      if (session !== this.sessionId) return
+      if (procSession !== this.procSessionId) return
       if (msg.event === 'client-message' && Array.isArray(msg.args) && msg.args[0] === 'tv2026') {
         void this.handleRemote(String(msg.args[1]))
         return
@@ -583,10 +697,14 @@ export class PlayerController {
       if (msg.event === 'playback-restart') {
         void ipc.setProperty('auto-window-resize', false).catch(() => undefined)
       }
-      // A live stream reloaded IN PLACE (same mpv) produces no fresh `pause`
-      // observation, so this is the signal that decoding really resumed.
-      if (msg.event === 'playback-restart' && this.status.state === 'reconnecting') {
-        this.retryAttempt = 0
+      // A stream loaded/reloaded IN PLACE (reused mpv) produces no fresh `pause`
+      // observation, so `playback-restart` is the signal that decoding really started.
+      if (
+        msg.event === 'playback-restart' &&
+        (this.status.state === 'reconnecting' || this.status.state === 'loading')
+      ) {
+        if (this.isLiveSession() || this.vodResumedAtSecs === null) this.retryAttempt = 0
+        if (!this.lastPaused) this.hadPlayed = true
         this.setState(this.lastPaused ? 'paused' : 'playing')
       }
     })
@@ -630,6 +748,15 @@ export class PlayerController {
         const pos = asNumber(change.data)
         if (pos !== null) {
           this.status.positionSecs = pos
+          // Once a resumed VOD reconnect makes real progress, clear the guard
+          // and reset the retry budget for any later drop.
+          if (
+            this.vodResumedAtSecs !== null &&
+            pos >= this.vodResumedAtSecs + VOD_EARLY_EOF_PROGRESS_SECS
+          ) {
+            this.vodResumedAtSecs = null
+            this.retryAttempt = 0
+          }
           this.maybeEmitPosition()
           if (this.status.state === 'playing') this.trackProgress(false)
         }
@@ -661,7 +788,10 @@ export class PlayerController {
           this.status.state === 'playing' ||
           this.status.state === 'paused'
         ) {
-          if (!paused) this.retryAttempt = 0
+          if (!paused) {
+            this.hadPlayed = true
+            if (this.isLiveSession() || this.vodResumedAtSecs === null) this.retryAttempt = 0
+          }
           this.setState(paused ? 'paused' : 'playing')
         }
         break
@@ -710,6 +840,18 @@ export class PlayerController {
     }
     // 'eof' = natural end; 'error' = decode/network failure; others = stop/quit.
     if (e.reason === 'error') {
+      if (
+        canRetryVodError({
+          isVodStream: this.isVodStreamSession(),
+          hadPlayed: this.hadPlayed,
+          lastPaused: this.lastPaused,
+          attempts: this.retryAttempt
+        })
+      ) {
+        appLog.warn('player', 'Flux VOD interrompu (end-file: error) — tentative de reprise')
+        this.reconnectVod()
+        return
+      }
       appLog.error(
         'player',
         `Lecture interrompue par mpv (end-file: error)${
@@ -733,6 +875,26 @@ export class PlayerController {
         appLog.warn('player', 'Rattrapage vide : le fournisseur n’a pas renvoyé l’archive')
         void this.teardown()
         this.toError(ARCHIVE_UNAVAILABLE)
+        return
+      }
+      // VOD streaming: an EOF well before the known duration is usually a dropped
+      // provider socket, not the end of the movie/episode. Resume where we left off.
+      if (
+        isPrematureVodEof({
+          isVodStream: this.isVodStreamSession(),
+          hadPlayed: this.hadPlayed,
+          lastPaused: this.lastPaused,
+          positionSecs: this.status.positionSecs,
+          durationSecs: this.status.durationSecs,
+          resumedAtSecs: this.vodResumedAtSecs,
+          attempts: this.retryAttempt
+        })
+      ) {
+        appLog.warn(
+          'player',
+          `Coupure VOD prématurée à ${Math.floor(this.status.positionSecs)} s / ${Math.floor(this.status.durationSecs ?? 0)} s — reprise automatique`
+        )
+        this.reconnectVod()
         return
       }
       appLog.info('player', 'Fin de lecture (eof)')
@@ -787,6 +949,16 @@ export class PlayerController {
   /** True while a LIVE stream is the active source (drives auto-reconnect). */
   private isLiveSession(): boolean {
     return this.currentReq?.mediaKind === 'live'
+  }
+
+  /** True while a VOD movie/series stream (not local, not archive) is active. */
+  private isVodStreamSession(): boolean {
+    const req = this.currentReq
+    return (
+      req !== null &&
+      req.kind === 'stream' &&
+      (req.mediaKind === 'movie' || req.mediaKind === 'series' || req.mediaKind === undefined)
+    )
   }
 
   private clearRetryTimer(): void {
@@ -852,24 +1024,82 @@ export class PlayerController {
   }
 
   /**
-   * Re-open the live stream: in the running mpv when it is still alive (keeps
-   * the window), otherwise in a FRESH mpv. Reuses the still-held
-   * connection lock (no download thrash). Keeps retrying with growing backoff on
-   * failure; the respawn restores volume/mute/fullscreen (launch args) and
-   * audio/subtitle track + pause (on file-loaded).
+   * A VOD movie/series stream dropped mid-playback (premature EOF or network
+   * error): close the old provider socket, wait through a capped backoff, and
+   * resume at `positionSecs - 2 s` in the same mpv window (up to
+   * `VOD_RECONNECT_MAX_ATTEMPTS` attempts).
    */
-  private async attemptReconnect(req: PlayRequest): Promise<void> {
+  private reconnectVod(): void {
+    const req = this.currentReq
+    if (!req || !this.isVodStreamSession()) return
+    if (this.retryTimer) return
+    if (this.retryAttempt >= VOD_RECONNECT_MAX_ATTEMPTS) return
+
+    const resumeSecs = vodResumeStartSecs(this.status.positionSecs)
+    this.vodResumedAtSecs = resumeSecs
+    this.trackProgress(true)
+
+    if (this.canReloadInPlace()) {
+      void this.ipc!.command(['stop']).catch(() => undefined)
+    } else {
+      this.killMpv()
+    }
+    this.retryAttempt++
+    this.setState('reconnecting', { source: 'stream', title: req.title ?? null })
+    if (this.sessionTv) {
+      void this.ipc?.command(['show-text', 'Reprise de la lecture…', '5000']).catch(() => undefined)
+    }
+    const delay = liveReconnectDelay(this.retryAttempt)
+    appLog.warn(
+      'player',
+      `Reprise VOD « ${req.title ?? '?'} » à ${resumeSecs} s — tentative ${this.retryAttempt}/${VOD_RECONNECT_MAX_ATTEMPTS} dans ${Math.round(delay / 1000)} s`
+    )
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      void this.attemptReconnect(req, resumeSecs)
+    }, delay)
+  }
+
+  /**
+   * Re-open the live or VOD stream: in the running mpv when it is still alive
+   * (keeps the window), otherwise in a FRESH mpv. Reuses the still-held
+   * connection lock (no download thrash).
+   */
+  private async attemptReconnect(req: PlayRequest, startSecs?: number): Promise<void> {
     if (this.currentReq !== req) return // superseded by stop()/new play()
+    const effectiveReq: PlayRequest =
+      typeof startSecs === 'number' && startSecs > 0 ? { ...req, startSecs } : req
+    const retryOnFailure = (): void => {
+      if (req.mediaKind === 'live') this.reconnectLive()
+      else if (this.retryAttempt < VOD_RECONNECT_MAX_ATTEMPTS) this.reconnectVod()
+      else {
+        void this.teardown()
+        this.toError('Erreur de lecture mpv (codec ou réseau).')
+      }
+    }
+
     if (this.canReloadInPlace()) {
       const session = this.sessionId
       try {
         if (!this.lockToken) this.lockToken = await connectionLock.acquire('playback')
         if (session !== this.sessionId || this.currentReq !== req) return
+        const target = this.streamTarget(effectiveReq)
         // Success shows up as `playback-restart`; a failed open as end-file
-        // error, which loops back into reconnectLive (same mpv, next backoff).
-        await this.ipc!.command(['loadfile', this.streamUrl(req), 'replace'])
+        // error, which loops back into reconnectLive/reconnectVod.
+        if (typeof startSecs === 'number') {
+          await this.ipc!
+            .setProperty('start', startSecs > 0 ? String(Math.floor(startSecs)) : 'none')
+            .catch(() => undefined)
+        }
+        if (target.userAgent) {
+          await this.ipc!.setProperty('user-agent', target.userAgent).catch(() => undefined)
+        }
+        if (target.referrer) {
+          await this.ipc!.setProperty('referrer', target.referrer).catch(() => undefined)
+        }
+        await this.ipc!.command(['loadfile', target.url, 'replace'])
       } catch {
-        if (this.currentReq === req && session === this.sessionId) this.reconnectLive()
+        if (this.currentReq === req && session === this.sessionId) retryOnFailure()
       }
       return
     }
@@ -888,18 +1118,19 @@ export class PlayerController {
         }
         return
       }
-      await this.spawnMpv(binary, this.streamUrl(req), req, session)
+      await this.spawnMpv(binary, this.streamTarget(effectiveReq), effectiveReq, session)
     } catch {
-      if (this.currentReq === req && session === this.sessionId) this.reconnectLive()
+      if (this.currentReq === req && session === this.sessionId) retryOnFailure()
     }
   }
 
   /**
    * Kill the mpv process + dispose its IPC, KEEPING the connection lock. Used by
-   * the live reconnect, which must free the provider socket (process death closes
-   * it) without releasing the internal download lock.
+   * the live/VOD reconnect, which must free the provider socket (process death
+   * closes it) without releasing the internal download lock.
    */
   private killMpv(): void {
+    this.procSessionId++
     const ipc = this.ipc
     const proc = this.proc
     this.ipc = null
@@ -930,6 +1161,7 @@ export class PlayerController {
   async seek(req: SeekRequest): Promise<PlayerStatus> {
     if (!this.ipc?.isConnected()) return this.getStatus()
     const pos = Math.max(0, req.positionSecs)
+    this.vodResumedAtSecs = null
     await this.ipc.command(['seek', pos, 'absolute']).catch(() => undefined)
     this.status.positionSecs = pos
     return this.getStatus()
@@ -1038,7 +1270,10 @@ export class PlayerController {
     if (this.status.state !== 'ended' && this.status.state !== 'idle') this.trackProgress(true)
     this.currentReq = null
     this.retryAttempt = 0
+    this.hadPlayed = false
+    this.vodResumedAtSecs = null
     this.sessionId++
+    this.procSessionId++
     if (!this.proc && !this.ipc && !this.lockToken) {
       // Nothing active; ensure idle.
       if (this.status.state !== 'idle') this.setState('idle', { source: null, title: null })
@@ -1052,6 +1287,8 @@ export class PlayerController {
 
   /** Kill mpv + release lock without changing the public state (internal). */
   private async teardown(): Promise<void> {
+    this.procSessionId++
+    setPlaybackKeepAwake(false)
     const ipc = this.ipc
     const proc = this.proc
     this.ipc = null
@@ -1086,8 +1323,12 @@ export class PlayerController {
    */
   disposeForShutdown(): void {
     this.sessionId++
+    this.procSessionId++
     this.clearRetryTimer()
+    setPlaybackKeepAwake(false)
     this.currentReq = null
+    this.hadPlayed = false
+    this.vodResumedAtSecs = null
     const proc = this.proc
     this.ipc?.dispose()
     this.ipc = null
@@ -1115,6 +1356,7 @@ export class PlayerController {
   private setState(state: PlayerState, patch?: Partial<PlayerStatus>): void {
     this.status = { ...this.status, state, ...patch, tvSession: this.sessionTv }
     if (state !== 'error') this.status.error = undefined
+    setPlaybackKeepAwake(state === 'loading' || state === 'playing' || state === 'reconnecting')
     this.emit(EventChannels.PLAYER_STATE, {
       state,
       error: state === 'error' ? this.status.error : undefined,
@@ -1129,6 +1371,7 @@ export class PlayerController {
 
   private toError(message: string): PlayerStatus {
     appLog.error('player', message)
+    setPlaybackKeepAwake(false)
     // TV mode: the message is in the app, which mpv's window covers.
     if (this.sessionTv) {
       void this.ipc?.setProperty('ontop', false).catch(() => undefined)
