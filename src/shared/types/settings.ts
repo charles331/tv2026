@@ -106,6 +106,13 @@ export interface AppSettings {
    * video full screen with remote keys. Also forced by launching with --tv.
    */
   tvMode: boolean
+  /**
+   * Local LAN HTTP server letting a phone on the same Wi-Fi browse the
+   * catalogue and control TV2026 (opt-in; off by default).
+   */
+  remoteServerEnabled: boolean
+  /** TCP port of the LAN remote server (1024..65535, default 8765). */
+  remoteServerPort: number
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -124,7 +131,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   downloadBlockBytes: 2 * 1024 * 1024, // small on purpose: more per-connection bursts
   downloadUserAgent: 'browser',
   qualityCheck: true,
-  tvMode: false
+  tvMode: false,
+  remoteServerEnabled: false,
+  remoteServerPort: 8765
 }
 
 /** Whether a TMDB API key is stored (without revealing it). */

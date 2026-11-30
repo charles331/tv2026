@@ -23,7 +23,12 @@ import { ProgressProvider, useProgress } from './lib/progress'
 import { TvModeProvider, useTvMode } from './lib/tvMode'
 import { AppNav, type Route } from './components/AppNav'
 import { doesFocusableExist, setFocus } from '@noriginmedia/norigin-spatial-navigation'
-import { dispatchBack, setTypeToSearchHandler, setVideoRelay } from './lib/remote/RemoteRuntime'
+import {
+  dispatchBack,
+  dispatchRemoteNav,
+  setTypeToSearchHandler,
+  setVideoRelay
+} from './lib/remote/RemoteRuntime'
 import { backStack } from './lib/remote/backStack'
 import { FocusZone, ScreenActiveContext, useBackHandler, useReturnFocus } from './lib/remote/focus'
 import { Button, LoadingState } from './components/ui'
@@ -471,6 +476,47 @@ function AppShell(): ReactElement {
   previousRef.current = neighbors.previous
   // Windows « back » command (some remotes, mouse back button) = Back.
   useEffect(() => api().app.onBack(() => dispatchBack('command')), [])
+  // Phone LAN remote: D-pad navigation, TV search text, and media playback launch.
+  useEffect(
+    () =>
+      api().remoteServer.onNav(({ action }) => {
+        if (action === 'home') {
+          setSelected(null)
+          setSelectedSeries(null)
+          navigate('catalog')
+          return
+        }
+        dispatchRemoteNav(action)
+      }),
+    [navigate]
+  )
+  useEffect(
+    () =>
+      api().remoteServer.onSearch(({ query }) => {
+        setSelected(null)
+        setSelectedSeries(null)
+        setGlobalQuery(query)
+        navigate('search')
+      }),
+    [navigate]
+  )
+  useEffect(
+    () =>
+      api().remoteServer.onPlay((req) => {
+        setSelected(null)
+        setSelectedSeries(null)
+        setPlayRequest(req)
+      }),
+    []
+  )
+  useEffect(
+    () =>
+      api().remoteServer.onCatalogRefreshed(() => {
+        void reloadFavorites()
+        setCatalogEpoch((n) => n + 1)
+      }),
+    [reloadFavorites]
+  )
   // A video launched in TV mode, on screen or coming, while the app has the
   // keyboard (an alert came up, or mpv is still starting): the remote keeps
   // driving the video. Back leaves it (a stop, which works before mpv is up).

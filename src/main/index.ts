@@ -12,7 +12,7 @@
 import { join } from 'path'
 import { app, BrowserWindow, session, shell } from 'electron'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
-import { initDatabase, closeDatabase, downloadsRepo } from './store'
+import { initDatabase, closeDatabase, downloadsRepo, settingsRepo } from './store'
 import {
   registerIpcHandlers,
   unregisterIpcHandlers,
@@ -25,6 +25,8 @@ import { playerController } from './player/PlayerController'
 import { createProgressSink } from './player/progressTracker'
 import { addRecording, backfillLibraryOnce } from './library/libraryFeed'
 import { reminderScheduler } from './reminders/ReminderScheduler'
+import { remoteServer } from './remoteServer/RemoteServer'
+import { wireRemoteServer } from './remoteServer/wire'
 import { initAutoUpdates } from './updater'
 import { appLog } from './log/logger'
 import { EventChannels } from '@shared/index'
@@ -180,9 +182,25 @@ if (!gotLock) {
     // Wire the mpv player: typed event emitter. mpv renders in its own video
     // window. Playback acquires the connection lock; the download queue pauses
     // while the player holds it (handled in DownloadManager via the lock).
-    playerController.attach(makeEmitter(getWindows))
-    playerController.attachProgress(createProgressSink(makeEmitter(getWindows)))
+    // Mirror player state/position ticks to connected phone remotes over SSE.
+    const rawEmit = makeEmitter(getWindows)
+    const playerEmit: typeof rawEmit = (channel, payload) => {
+      rawEmit(channel, payload)
+      if (channel === EventChannels.PLAYER_STATE || channel === EventChannels.PLAYER_POSITION) {
+        remoteServer.notifyPlayerChanged()
+      }
+    }
+    playerController.attach(playerEmit)
+    playerController.attachProgress(createProgressSink(rawEmit))
     playerController.attachRecordingSink(addRecording)
+
+    // Wire the optional LAN phone remote server (opt-in via Réglages).
+    wireRemoteServer(rawEmit)
+    const initialSettings = settingsRepo.getSettings()
+    void remoteServer.configure({
+      enabled: initialSettings.remoteServerEnabled,
+      port: initialSettings.remoteServerPort
+    })
 
     // Wire + start the reminder/recording scheduler: native notifications at
     // start−lead, scheduled headless recordings (padding + ConnectionLock +
@@ -243,6 +261,7 @@ app.on('window-all-closed', () => {
 
 // Graceful shutdown: release the shared connection, tear down IPC + DB.
 app.on('before-quit', () => {
+  void remoteServer.stop()
   reminderScheduler.stop()
   playerController.disposeForShutdown()
   downloadManager.stop()

@@ -1,0 +1,1463 @@
+/**
+ * Local LAN HTTP + SSE server for controlling TV2026 from a phone on the same
+ * Wi-Fi network.
+ *
+ * Security invariants:
+ *  - Opt-in (off by default in AppSettings).
+ *  - Mandatory QR-code pairing: every /api/* and /events request requires a valid
+ *    HttpOnly SameSite=Strict session cookie derived from the active secret token.
+ *  - Rotating the token immediately invalidates all cookies and drops active SSE
+ *    streams.
+ *  - Closed API surface: no settings, no credentials, no file deletion, and no
+ *    raw filesystem paths accepted from clients (media is played strictly by ID).
+ *  - Power actions require `confirm: true` in the request body.
+ */
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
+import type { AddressInfo } from 'net'
+import { scrubSecrets } from '../log/scrub'
+import {
+  displayName,
+  EventChannels,
+  isRelayState,
+  MPV_KEY_FOR_ACTION,
+  REMOTE_SERVER_DEFAULT_PORT,
+  REMOTE_SERVER_MAX_PORT,
+  REMOTE_SERVER_MIN_PORT,
+  resumeStart,
+  type DownloadItem,
+  type EventEmitterFn,
+  type FavoriteItem,
+  type FavoriteKind,
+  type LibraryItem,
+  type LiveCategory,
+  type LiveStream,
+  type Page,
+  type PlayerStatus,
+  type PlayRequest,
+  type RemoteNavAction,
+  type RemoteServerStatus,
+  type SeriesCategory,
+  type SeriesInfo,
+  type SeriesStream,
+  type VodCategory,
+  type VodInfo,
+  type VodStream,
+  type WatchProgress
+} from '@shared/index'
+import { isPowerAction, type PowerAction } from '../app/power'
+import {
+  buildSessionSetCookie,
+  constantTimeEqual,
+  isAuthorizedCookie,
+  PairingTokenStore
+} from './auth'
+import { renderMobileAppHtml, renderUnpairedHtml } from './mobileAppHtml'
+import { pickLanUrls } from './network'
+import { renderQrSvg } from './qrSvg'
+import { cleanRating, sanitizeRemoteImage } from './sanitize'
+
+const MAX_BODY_BYTES = 32 * 1024
+const SSE_HEARTBEAT_MS = 25_000
+const VALID_NAV_ACTIONS = new Set<RemoteNavAction>([
+  'up',
+  'down',
+  'left',
+  'right',
+  'ok',
+  'back',
+  'home'
+])
+
+export type RemoteRefreshTarget = 'all' | 'movie' | 'series' | 'live'
+
+export interface RemoteRefreshState {
+  running: boolean
+  target: RemoteRefreshTarget | null
+  step: string | null
+  summary: string | null
+  error: string | null
+  finishedAt: number | null
+}
+
+export interface RemoteServerDeps {
+  platform: NodeJS.Platform
+  emit: EventEmitterFn
+  /** Optional secrets (e.g. Xtream user/pass) that must never appear in image URLs. */
+  getForbiddenUrlTokens: () => string[]
+  /** Log helper (never passed raw secrets). */
+  log: (level: 'info' | 'warn' | 'error', message: string) => void
+
+  // --- Data access (SQLite repos + on-demand series info) ---
+  listLibrary: () => LibraryItem[]
+  getLibraryItem: (id: number) => LibraryItem | null
+  findLibraryByStream: (streamId: number, kind: 'movie' | 'episode') => LibraryItem | null
+  resolveLibraryFile: (filePath: string) => Promise<string | null>
+  getCompletedDownloadPath: (streamId: number, kind: 'movie' | 'series') => string | null
+  listCompletedMovieIds: () => number[]
+
+  listVodCategories: () => VodCategory[]
+  listVodStreams: (req: {
+    categoryId?: string | null
+    page: number
+    pageSize: number
+    sortBy?: 'name' | 'addedAt' | 'rating' | 'year'
+    sortDir?: 'asc' | 'desc'
+  }) => Page<VodStream>
+  searchVodStreams: (req: {
+    query: string
+    page: number
+    pageSize: number
+    sortBy?: 'name' | 'addedAt' | 'rating' | 'year'
+    sortDir?: 'asc' | 'desc'
+  }) => Page<VodStream>
+  getVodStream: (streamId: number) => VodStream | null
+  getVodInfo: (streamId: number) => Promise<VodInfo | null>
+  catalogCounts: () => { categories: number; streams: number }
+
+  listSeriesCategories: () => SeriesCategory[]
+  listSeries: (req: {
+    categoryId?: string | null
+    page: number
+    pageSize: number
+    sortBy?: 'name' | 'lastModified' | 'rating' | 'year'
+    sortDir?: 'asc' | 'desc'
+  }) => Page<SeriesStream>
+  searchSeries: (req: {
+    query: string
+    page: number
+    pageSize: number
+    sortBy?: 'name' | 'lastModified' | 'rating' | 'year'
+    sortDir?: 'asc' | 'desc'
+  }) => Page<SeriesStream>
+  getSeries: (seriesId: number) => SeriesStream | null
+  getSeriesInfo: (seriesId: number) => Promise<SeriesInfo>
+  seriesCounts: () => { categories: number; series: number }
+
+  listLiveCategories: () => LiveCategory[]
+  listLiveChannels: (req: {
+    categoryId?: string | null
+    page: number
+    pageSize: number
+    sortBy?: 'name' | 'number'
+    sortDir?: 'asc' | 'desc'
+  }) => Page<LiveStream>
+  searchLiveChannels: (req: {
+    query: string
+    page: number
+    pageSize: number
+    sortBy?: 'name' | 'number'
+    sortDir?: 'asc' | 'desc'
+  }) => Page<LiveStream>
+  getLiveChannel: (streamId: number) => LiveStream | null
+  liveCounts: () => { categories: number; channels: number }
+
+  refreshMovies: () => Promise<{ categories: number; streams: number }>
+  refreshSeries: () => Promise<{ categories: number; series: number }>
+  refreshLive: () => Promise<{ categories: number; channels: number }>
+
+  listFavorites: (kind: FavoriteKind) => FavoriteItem[]
+  addFavorite: (req: {
+    kind: FavoriteKind
+    itemId: number
+    name: string
+    image: string | null
+    categoryId: string | null
+    containerExtension: string | null
+  }) => void
+  removeFavorite: (kind: FavoriteKind, itemId: number) => void
+
+  listProgress: () => WatchProgress[]
+  getProgress: (kind: 'movie' | 'series' | 'live', itemId: number) => WatchProgress | null
+
+  // --- Actions ---
+  enqueueDownload: (req: {
+    kind: 'movie' | 'series'
+    streamId: number
+    seriesId?: number
+  }) => Promise<{ ok: true; item: DownloadItem } | { ok: false; message: string }>
+
+  player: {
+    getStatus: () => PlayerStatus
+    pause: () => Promise<PlayerStatus>
+    resume: () => Promise<PlayerStatus>
+    stopFromUser: () => Promise<PlayerStatus>
+    seek: (positionSecs: number) => Promise<PlayerStatus>
+    setVolume: (volume: number, muted?: boolean) => Promise<PlayerStatus>
+    setFullscreen: (fullscreen: boolean) => Promise<PlayerStatus>
+    cycleAudio: () => Promise<PlayerStatus>
+    cycleSubtitle: () => Promise<PlayerStatus>
+    relayKey: (key: (typeof MPV_KEY_FOR_ACTION)[keyof typeof MPV_KEY_FOR_ACTION]) => Promise<void>
+  }
+
+  /** Executes quit / sleep / shutdown. Returns error string when unsupported. */
+  runPowerAction: (action: PowerAction) => { ok: true } | { ok: false; message: string }
+}
+
+interface HttpError {
+  status: number
+  message: string
+}
+
+function isHttpError(e: unknown): e is HttpError {
+  return (
+    typeof e === 'object' &&
+    e !== null &&
+    'status' in e &&
+    typeof (e as HttpError).status === 'number' &&
+    'message' in e &&
+    typeof (e as HttpError).message === 'string'
+  )
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY'
+  })
+  res.end(payload)
+}
+
+function sendHtml(res: ServerResponse, status: number, html: string): void {
+  res.writeHead(status, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY'
+  })
+  res.end(html)
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += buf.length
+    if (total > MAX_BODY_BYTES) {
+      throw { status: 413, message: 'Requête trop volumineuse.' } satisfies HttpError
+    }
+    chunks.push(buf)
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim()
+  if (!raw) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw { status: 400, message: 'JSON invalide.' } satisfies HttpError
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw { status: 400, message: 'Un objet JSON est attendu.' } satisfies HttpError
+  }
+  return parsed as Record<string, unknown>
+}
+
+export class RemoteServer {
+  private server: Server | null = null
+  private deps: RemoteServerDeps | null = null
+  private tokenStore: PairingTokenStore
+  private sseClients = new Set<ServerResponse>()
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+
+  private enabled = false
+  private desiredPort = REMOTE_SERVER_DEFAULT_PORT
+  private boundPort = REMOTE_SERVER_DEFAULT_PORT
+  private bindHost = '0.0.0.0'
+  private lastError: string | null = null
+  private cachedQrForUrl: { url: string; svg: string } | null = null
+  private refreshState: RemoteRefreshState = {
+    running: false,
+    target: null,
+    step: null,
+    summary: null,
+    error: null,
+    finishedAt: null
+  }
+  /** Serializes configure()/stop() transitions so concurrent toggles never leave an orphan server. */
+  private opChain: Promise<void> = Promise.resolve()
+
+  constructor(userDataDir: string | null = null, bindHost = '0.0.0.0') {
+    this.tokenStore = new PairingTokenStore(userDataDir)
+    this.bindHost = bindHost
+  }
+
+  private enqueueOp<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.opChain.then(fn, fn)
+    this.opChain = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
+  }
+
+  /** Re-point token persistence once Electron's app.getPath('userData') is ready. */
+  setUserDataDir(dir: string): void {
+    this.tokenStore = new PairingTokenStore(dir)
+    this.cachedQrForUrl = null
+  }
+
+  attach(deps: RemoteServerDeps): void {
+    this.deps = deps
+  }
+
+  /** Apply `AppSettings` (start, stop, or restart on port change). */
+  configure(opts: { enabled: boolean; port: number }): Promise<RemoteServerStatus> {
+    return this.enqueueOp(async () => {
+      const port =
+        opts.port === 0
+          ? 0
+          : Math.max(REMOTE_SERVER_MIN_PORT, Math.min(REMOTE_SERVER_MAX_PORT, Math.trunc(opts.port)))
+      const sameConfig =
+        this.enabled === opts.enabled &&
+        this.desiredPort === port &&
+        (!opts.enabled || this.server !== null)
+      this.enabled = opts.enabled
+      this.desiredPort = port
+      if (sameConfig) return this.getStatus()
+
+      await this.stopInternal()
+      if (!opts.enabled) {
+        this.lastError = null
+        this.emitStatus()
+        return this.getStatus()
+      }
+
+      await this.startInternal(port)
+      this.emitStatus()
+      return this.getStatus()
+    })
+  }
+
+  /** Rotate pairing secret, immediately revoking all paired phones. */
+  regenerateToken(): RemoteServerStatus {
+    this.tokenStore.regenerate()
+    this.cachedQrForUrl = null
+    this.closeAllSse()
+    this.deps?.log('info', 'Télécommande téléphone : QR code régénéré (appareils déconnectés)')
+    this.emitStatus()
+    return this.getStatus()
+  }
+
+  /** Stop the HTTP server cleanly on app shutdown. */
+  stop(): Promise<void> {
+    return this.enqueueOp(async () => {
+      this.enabled = false
+      await this.stopInternal()
+    })
+  }
+
+  /** Push updated player state/position to all connected phones over SSE. */
+  notifyPlayerChanged(): void {
+    if (this.sseClients.size === 0 || !this.deps) return
+    this.broadcastSse('player', this.deps.player.getStatus())
+  }
+
+  private broadcastSse(event: string, data: unknown): void {
+    if (this.sseClients.size === 0) return
+    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+    for (const client of this.sseClients) {
+      if (client.writableEnded || client.destroyed) {
+        this.sseClients.delete(client)
+        continue
+      }
+      try {
+        client.write(payload)
+      } catch {
+        this.sseClients.delete(client)
+      }
+    }
+  }
+
+  /** Current status snapshot (including offline QR SVG when running). */
+  getStatus(): RemoteServerStatus {
+    const running = this.server !== null
+    if (!running) {
+      return {
+        enabled: this.enabled,
+        running: false,
+        port: this.desiredPort,
+        baseUrl: null,
+        pairUrl: null,
+        altUrls: [],
+        qrSvg: null,
+        connectedClients: 0,
+        error: this.lastError
+      }
+    }
+
+    const token = this.tokenStore.getToken()
+    const { primaryUrl, altUrls } =
+      this.bindHost === '127.0.0.1'
+        ? { primaryUrl: `http://127.0.0.1:${this.boundPort}`, altUrls: [] }
+        : pickLanUrls(this.boundPort)
+    const pairUrl = `${primaryUrl}/pair?t=${encodeURIComponent(token)}`
+    if (!this.cachedQrForUrl || this.cachedQrForUrl.url !== pairUrl) {
+      this.cachedQrForUrl = { url: pairUrl, svg: renderQrSvg(pairUrl) }
+    }
+
+    return {
+      enabled: this.enabled,
+      running: true,
+      port: this.boundPort,
+      baseUrl: primaryUrl,
+      pairUrl,
+      altUrls,
+      qrSvg: this.cachedQrForUrl.svg,
+      connectedClients: this.sseClients.size,
+      error: null
+    }
+  }
+
+  private emitStatus(): void {
+    this.deps?.emit(EventChannels.REMOTE_SERVER_STATUS, this.getStatus())
+  }
+
+  private async startInternal(port: number): Promise<void> {
+    this.lastError = null
+    // Ensure a token exists before accepting requests.
+    this.tokenStore.getToken()
+
+    const srv = createServer((req, res) => {
+      void this.handleRequest(req, res)
+    })
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onError = (err: NodeJS.ErrnoException): void => {
+          srv.off('listening', onListen)
+          reject(err)
+        }
+        const onListen = (): void => {
+          srv.off('error', onError)
+          resolve()
+        }
+        srv.once('error', onError)
+        srv.once('listening', onListen)
+        srv.listen(port, this.bindHost)
+      })
+    } catch (e) {
+      const err = e as NodeJS.ErrnoException
+      this.lastError =
+        err.code === 'EADDRINUSE'
+          ? `Le port ${port} est déjà utilisé par un autre programme. Essayez un autre port.`
+          : err.code === 'EACCES'
+            ? `Accès refusé sur le port ${port}. Choisissez un port supérieur à 1024.`
+            : `Impossible de démarrer le serveur : ${err.message}`
+      this.deps?.log('error', `Télécommande téléphone : ${this.lastError}`)
+      try {
+        srv.close()
+      } catch {
+        // ignore
+      }
+      return
+    }
+
+    const addr = srv.address() as AddressInfo | null
+    this.boundPort = addr?.port ?? port
+    this.server = srv
+    this.heartbeatTimer = setInterval(() => {
+      for (const client of this.sseClients) {
+        if (client.writableEnded || client.destroyed) {
+          this.sseClients.delete(client)
+        } else {
+          try {
+            client.write('event: ping\ndata: {}\n\n')
+          } catch {
+            this.sseClients.delete(client)
+          }
+        }
+      }
+    }, SSE_HEARTBEAT_MS)
+    this.heartbeatTimer.unref?.()
+    this.deps?.log('info', `Télécommande téléphone démarrée sur le port ${this.boundPort}`)
+  }
+
+  private async stopInternal(): Promise<void> {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+    this.closeAllSse()
+    const srv = this.server
+    this.server = null
+    if (!srv) return
+    await new Promise<void>((resolve) => {
+      srv.close(() => resolve())
+      // Ensure keep-alive sockets don't delay shutdown.
+      srv.closeAllConnections?.()
+    })
+    this.deps?.log('info', 'Télécommande téléphone arrêtée')
+  }
+
+  private closeAllSse(): void {
+    const hadClients = this.sseClients.size > 0
+    for (const client of this.sseClients) {
+      try {
+        client.end()
+      } catch {
+        // ignore
+      }
+    }
+    this.sseClients.clear()
+    if (hadClients) this.emitStatus()
+  }
+
+  // ---------------------------------------------------------------- HTTP router
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const deps = this.deps
+    if (!deps) {
+      sendJson(res, 503, { error: 'Serveur non initialisé.' })
+      return
+    }
+
+    const method = req.method ?? 'GET'
+    let url: URL
+    try {
+      url = new URL(req.url ?? '/', 'http://localhost')
+    } catch {
+      sendJson(res, 400, { error: 'URL invalide.' })
+      return
+    }
+
+    const path = url.pathname
+    const token = this.tokenStore.getToken()
+
+    // 1. Public pairing route (validates QR token → sets HttpOnly cookie → redirects to /)
+    if (method === 'GET' && path === '/pair') {
+      const provided = url.searchParams.get('t') ?? ''
+      if (!constantTimeEqual(provided, token)) {
+        sendHtml(
+          res,
+          403,
+          renderUnpairedHtml('QR code expiré ou invalide. Scannez le nouveau QR code dans TV2026.')
+        )
+        return
+      }
+      res.writeHead(302, {
+        Location: '/',
+        'Set-Cookie': buildSessionSetCookie(token),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY'
+      })
+      res.end()
+      return
+    }
+
+    const authed = isAuthorizedCookie(req.headers.cookie, token)
+
+    // 2. Root page: unpaired QR screen or full mobile PWA
+    if (method === 'GET' && path === '/') {
+      sendHtml(res, 200, authed ? renderMobileAppHtml() : renderUnpairedHtml())
+      return
+    }
+
+    // 3. Everything else requires a valid paired session cookie
+    if (!authed) {
+      sendJson(res, 401, { error: 'Appareil non appairé. Scannez le QR code dans TV2026.' })
+      return
+    }
+
+    // 4. SSE stream for real-time player state
+    if (method === 'GET' && path === '/events') {
+      this.handleSse(req, res, deps)
+      return
+    }
+
+    try {
+      await this.handleApi(method, path, url, req, res, deps)
+    } catch (e) {
+      if (isHttpError(e)) {
+        sendJson(res, e.status, { error: e.message })
+      } else {
+        deps.log('warn', `Télécommande API ${path} : ${(e as Error).message}`)
+        sendJson(res, 500, { error: 'Erreur interne.' })
+      }
+    }
+  }
+
+  private handleSse(req: IncomingMessage, res: ServerResponse, deps: RemoteServerDeps): void {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+      'X-Content-Type-Options': 'nosniff'
+    })
+    res.write(`event: player\ndata: ${JSON.stringify(deps.player.getStatus())}\n\n`)
+    res.write(`event: refresh\ndata: ${JSON.stringify(this.refreshState)}\n\n`)
+    this.sseClients.add(res)
+    this.emitStatus()
+
+    const cleanup = (): void => {
+      if (this.sseClients.delete(res)) this.emitStatus()
+    }
+    req.on('close', cleanup)
+    res.on('close', cleanup)
+  }
+
+  private async handleApi(
+    method: string,
+    path: string,
+    url: URL,
+    req: IncomingMessage,
+    res: ServerResponse,
+    deps: RemoteServerDeps
+  ): Promise<void> {
+    const forbidden = deps.getForbiddenUrlTokens()
+    const img = (u: string | null | undefined): string | null => sanitizeRemoteImage(u, forbidden)
+
+    // GET /api/state
+    if (method === 'GET' && path === '/api/state') {
+      sendJson(res, 200, {
+        player: deps.player.getStatus(),
+        refresh: this.refreshState,
+        platform: deps.platform,
+        canPowerOff: deps.platform === 'win32',
+        counts: {
+          movies: deps.catalogCounts().streams,
+          series: deps.seriesCounts().series,
+          live: deps.liveCounts().channels,
+          library: deps.listLibrary().length
+        }
+      })
+      return
+    }
+
+    // GET /api/library
+    if (method === 'GET' && path === '/api/library') {
+      const items = deps.listLibrary()
+      const progressMap = new Map<string, WatchProgress>()
+      for (const p of deps.listProgress()) progressMap.set(`${p.kind}:${p.itemId}`, p)
+
+      const movies = items
+        .filter((i) => i.kind === 'movie')
+        .map((i) => {
+          const p = i.streamId != null ? progressMap.get(`movie:${i.streamId}`) : undefined
+          return {
+            libraryId: i.id,
+            streamId: i.streamId,
+            title: displayName(i.title),
+            image: img(i.image),
+            sizeBytes: i.sizeBytes,
+            progressPct:
+              p && p.durationSecs && p.durationSecs > 0
+                ? Math.min(100, Math.round((p.positionSecs / p.durationSecs) * 100))
+                : p?.watched
+                  ? 100
+                  : 0,
+            resumeSecs: resumeStart(p ?? null) ?? 0
+          }
+        })
+
+      // Group episodes by seriesId or seriesName
+      const seriesGroups = new Map<
+        string,
+        {
+          key: string
+          seriesId: number | null
+          title: string
+          image: string | null
+          totalSizeBytes: number
+          episodes: {
+            libraryId: number
+            streamId: number | null
+            season: number | null
+            episode: number | null
+            title: string
+            sizeBytes: number | null
+            resumeSecs: number
+            watched: boolean
+          }[]
+        }
+      >()
+      for (const i of items.filter((x) => x.kind === 'episode')) {
+        const key = i.seriesId != null ? `id:${i.seriesId}` : `name:${i.seriesName ?? i.title}`
+        let g = seriesGroups.get(key)
+        if (!g) {
+          g = {
+            key,
+            seriesId: i.seriesId,
+            title: displayName(i.seriesName ?? i.title),
+            image: img(i.image),
+            totalSizeBytes: 0,
+            episodes: []
+          }
+          seriesGroups.set(key, g)
+        }
+        g.totalSizeBytes += i.sizeBytes ?? 0
+        if (!g.image && i.image) g.image = img(i.image)
+        const p = i.streamId != null ? progressMap.get(`series:${i.streamId}`) : undefined
+        g.episodes.push({
+          libraryId: i.id,
+          streamId: i.streamId,
+          season: i.season,
+          episode: i.episode,
+          title: displayName(i.title),
+          sizeBytes: i.sizeBytes,
+          resumeSecs: resumeStart(p ?? null) ?? 0,
+          watched: Boolean(p?.watched)
+        })
+      }
+      for (const g of seriesGroups.values()) {
+        g.episodes.sort(
+          (a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0)
+        )
+      }
+
+      const others = items
+        .filter((i) => i.kind === 'recording' || i.kind === 'file')
+        .map((i) => ({
+          libraryId: i.id,
+          kind: i.kind,
+          title: displayName(i.title),
+          sizeBytes: i.sizeBytes
+        }))
+
+      sendJson(res, 200, {
+        movies,
+        series: [...seriesGroups.values()],
+        others
+      })
+      return
+    }
+
+    // GET /api/resume
+    if (method === 'GET' && path === '/api/resume') {
+      const completed = new Set(deps.listCompletedMovieIds())
+      const items = deps
+        .listProgress()
+        .filter((p) => p.kind === 'live' || (!p.watched && p.positionSecs > 0))
+        .slice(0, 40)
+        .map((p) => ({
+          kind: p.kind,
+          id: p.itemId,
+          seriesId: p.seriesId,
+          title: displayName(p.name),
+          image: img(p.image),
+          positionSecs: p.positionSecs,
+          durationSecs: p.durationSecs,
+          local: p.kind === 'movie' && completed.has(p.itemId)
+        }))
+      sendJson(res, 200, { items })
+      return
+    }
+
+    // GET /api/favorites
+    if (method === 'GET' && path === '/api/favorites') {
+      const mapFav = (kind: FavoriteKind) =>
+        deps.listFavorites(kind).map((f) => ({
+          kind,
+          id: f.itemId,
+          title: displayName(f.name),
+          image: img(f.image),
+          available: f.available
+        }))
+      sendJson(res, 200, {
+        movies: mapFav('movie'),
+        series: mapFav('series'),
+        live: mapFav('live')
+      })
+      return
+    }
+
+    // GET /api/browse?kind=movie|series|live&categoryId=&page=1&pageSize=30&sortBy=&sortDir=
+    if (method === 'GET' && path === '/api/browse') {
+      const kind = url.searchParams.get('kind') ?? 'movie'
+      const categoryId = url.searchParams.get('categoryId') || null
+      const page = Math.max(1, Number(url.searchParams.get('page') ?? 1) || 1)
+      const pageSize = Math.max(1, Math.min(60, Number(url.searchParams.get('pageSize') ?? 30) || 30))
+      const rawSortBy = url.searchParams.get('sortBy') ?? ''
+      const rawSortDir = url.searchParams.get('sortDir') ?? ''
+
+      if (kind === 'movie') {
+        const sortBy: 'name' | 'addedAt' | 'rating' | 'year' =
+          rawSortBy === 'name' || rawSortBy === 'addedAt' || rawSortBy === 'rating' || rawSortBy === 'year'
+            ? rawSortBy
+            : 'addedAt'
+        const sortDir: 'asc' | 'desc' =
+          rawSortDir === 'asc' || rawSortDir === 'desc'
+            ? rawSortDir
+            : sortBy === 'name'
+              ? 'asc'
+              : 'desc'
+        const categories = deps.listVodCategories().map((c) => ({
+          id: c.categoryId,
+          name: displayName(c.categoryName),
+          count: c.streamCount ?? null
+        }))
+        const catNames = new Map(categories.map((c) => [c.id, c.name]))
+        const completed = new Set(deps.listCompletedMovieIds())
+        const resPage = deps.listVodStreams({
+          categoryId,
+          page,
+          pageSize,
+          sortBy,
+          sortDir
+        })
+        sendJson(res, 200, {
+          kind: 'movie',
+          sortBy,
+          sortDir,
+          categories,
+          total: resPage.total,
+          page: resPage.page,
+          pageSize: resPage.pageSize,
+          items: resPage.items.map((m) => ({
+            id: m.streamId,
+            title: displayName(m.name),
+            categoryId: m.categoryId,
+            categoryName: catNames.get(m.categoryId) ?? '',
+            image: img(m.streamIcon),
+            rating: cleanRating(m.rating),
+            year: m.year,
+            ext: m.containerExtension,
+            local: completed.has(m.streamId)
+          }))
+        })
+        return
+      }
+
+      if (kind === 'series') {
+        const sortBy: 'name' | 'lastModified' | 'rating' | 'year' =
+          rawSortBy === 'name' ||
+          rawSortBy === 'lastModified' ||
+          rawSortBy === 'rating' ||
+          rawSortBy === 'year'
+            ? rawSortBy
+            : 'lastModified'
+        const sortDir: 'asc' | 'desc' =
+          rawSortDir === 'asc' || rawSortDir === 'desc'
+            ? rawSortDir
+            : sortBy === 'name'
+              ? 'asc'
+              : 'desc'
+        const categories = deps.listSeriesCategories().map((c) => ({
+          id: c.categoryId,
+          name: displayName(c.categoryName),
+          count: c.seriesCount ?? null
+        }))
+        const catNames = new Map(categories.map((c) => [c.id, c.name]))
+        const resPage = deps.listSeries({
+          categoryId,
+          page,
+          pageSize,
+          sortBy,
+          sortDir
+        })
+        sendJson(res, 200, {
+          kind: 'series',
+          sortBy,
+          sortDir,
+          categories,
+          total: resPage.total,
+          page: resPage.page,
+          pageSize: resPage.pageSize,
+          items: resPage.items.map((s) => ({
+            id: s.seriesId,
+            title: displayName(s.name),
+            categoryId: s.categoryId,
+            categoryName: catNames.get(s.categoryId) ?? '',
+            image: img(s.cover),
+            rating: cleanRating(s.rating),
+            year: s.year,
+            plot: s.plot
+          }))
+        })
+        return
+      }
+
+      if (kind === 'live') {
+        const sortBy: 'name' | 'number' =
+          rawSortBy === 'name' || rawSortBy === 'number' ? rawSortBy : 'number'
+        const sortDir: 'asc' | 'desc' =
+          rawSortDir === 'asc' || rawSortDir === 'desc' ? rawSortDir : 'asc'
+        const categories = deps.listLiveCategories().map((c) => ({
+          id: c.categoryId,
+          name: displayName(c.categoryName),
+          count: c.channelCount ?? null
+        }))
+        const catNames = new Map(categories.map((c) => [c.id, c.name]))
+        const resPage = deps.listLiveChannels({
+          categoryId,
+          page,
+          pageSize,
+          sortBy,
+          sortDir
+        })
+        sendJson(res, 200, {
+          kind: 'live',
+          sortBy,
+          sortDir,
+          categories,
+          total: resPage.total,
+          page: resPage.page,
+          pageSize: resPage.pageSize,
+          items: resPage.items.map((c) => ({
+            id: c.streamId,
+            title: displayName(c.name),
+            categoryId: c.categoryId,
+            categoryName: catNames.get(c.categoryId) ?? '',
+            image: img(c.icon),
+            number: c.number
+          }))
+        })
+        return
+      }
+
+      throw { status: 400, message: 'Type invalide (movie, series ou live).' } satisfies HttpError
+    }
+
+    // GET /api/search?q=...
+    if (method === 'GET' && path === '/api/search') {
+      const q = (url.searchParams.get('q') ?? '').trim().slice(0, 120)
+      if (!q) {
+        sendJson(res, 200, { movies: [], series: [], live: [] })
+        return
+      }
+      const completed = new Set(deps.listCompletedMovieIds())
+      const movies = deps
+        .searchVodStreams({ query: q, page: 1, pageSize: 20, sortBy: 'addedAt', sortDir: 'desc' })
+        .items.map((m) => ({
+          id: m.streamId,
+          title: displayName(m.name),
+          image: img(m.streamIcon),
+          rating: cleanRating(m.rating),
+          year: m.year,
+          local: completed.has(m.streamId)
+        }))
+      const series = deps
+        .searchSeries({ query: q, page: 1, pageSize: 20, sortBy: 'lastModified', sortDir: 'desc' })
+        .items.map((s) => ({
+          id: s.seriesId,
+          title: displayName(s.name),
+          image: img(s.cover),
+          rating: cleanRating(s.rating),
+          year: s.year
+        }))
+      const live = deps
+        .searchLiveChannels({ query: q, page: 1, pageSize: 20, sortBy: 'number', sortDir: 'asc' })
+        .items.map((c) => ({
+          id: c.streamId,
+          title: displayName(c.name),
+          image: img(c.icon)
+        }))
+      sendJson(res, 200, { movies, series, live })
+      return
+    }
+
+    // GET /api/movie?id=...
+    if (method === 'GET' && path === '/api/movie') {
+      const id = Number(url.searchParams.get('id'))
+      if (!Number.isInteger(id) || id <= 0) {
+        throw { status: 400, message: 'Identifiant de film invalide.' } satisfies HttpError
+      }
+      const stream = deps.getVodStream(id)
+      if (!stream) throw { status: 404, message: 'Film introuvable dans le catalogue.' } satisfies HttpError
+      let info: VodInfo | null = null
+      try {
+        info = await deps.getVodInfo(id)
+      } catch (e) {
+        deps.log('warn', `Fiche film #${id} (télécommande) : ${(e as Error).message}`)
+      }
+      const prog = deps.getProgress('movie', id)
+      const localPath = await this.resolveLocalForStream(deps, id, 'movie')
+      const isFav = deps.listFavorites('movie').some((f) => f.itemId === id)
+      const imdbId = info?.imdbId && /^tt\d+$/.test(info.imdbId) ? info.imdbId : null
+      sendJson(res, 200, {
+        id: stream.streamId,
+        title: displayName(info?.title ?? stream.name),
+        image: img(info?.posterUrl ?? stream.streamIcon),
+        rating: cleanRating(info?.rating ?? stream.rating),
+        tmdbRating: cleanRating(info?.tmdbRating),
+        tmdbVoteCount: info?.tmdbVoteCount ?? null,
+        imdbId,
+        year: info?.year ?? stream.year,
+        genre: info?.genre ?? null,
+        plot: info?.plot ?? null,
+        director: info?.director ?? null,
+        cast: info?.cast ?? null,
+        durationSecs: info?.durationSecs ?? null,
+        local: localPath !== null,
+        resumeSecs: resumeStart(prog) ?? 0,
+        watched: Boolean(prog?.watched),
+        favorite: isFav
+      })
+      return
+    }
+
+    // GET /api/series?id=...
+    if (method === 'GET' && path === '/api/series') {
+      const id = Number(url.searchParams.get('id'))
+      if (!Number.isInteger(id) || id <= 0) {
+        throw { status: 400, message: 'Identifiant de série invalide.' } satisfies HttpError
+      }
+      const info = await deps.getSeriesInfo(id)
+      const progressMap = new Map<number, WatchProgress>()
+      for (const p of deps.listProgress()) {
+        if (p.kind === 'series') progressMap.set(p.itemId, p)
+      }
+      const isFav = deps.listFavorites('series').some((f) => f.itemId === id)
+      sendJson(res, 200, {
+        id: info.seriesId,
+        title: displayName(info.name),
+        image: img(info.cover),
+        rating: cleanRating(info.rating),
+        year: info.year,
+        genre: info.genre,
+        plot: info.plot,
+        favorite: isFav,
+        seasons: info.seasons.map((s) => ({
+          seasonNumber: s.seasonNumber,
+          name: s.name,
+          episodes: s.episodes.map((ep) => {
+            const p = progressMap.get(ep.episodeId)
+            const isLocal =
+              deps.getCompletedDownloadPath(ep.episodeId, 'series') !== null ||
+              deps.findLibraryByStream(ep.episodeId, 'episode') !== null
+            return {
+              id: ep.episodeId,
+              season: ep.season,
+              episodeNum: ep.episodeNum,
+              title: displayName(ep.title),
+              durationSecs: ep.durationSecs,
+              resumeSecs: resumeStart(p ?? null) ?? 0,
+              watched: Boolean(p?.watched),
+              local: isLocal
+            }
+          })
+        }))
+      })
+      return
+    }
+
+    // POST /api/play
+    if (method === 'POST' && path === '/api/play') {
+      const body = await readJsonBody(req)
+      const playReq = await this.buildPlayRequest(deps, body)
+      deps.emit(EventChannels.REMOTE_WEB_PLAY, playReq)
+      deps.log('info', `Télécommande téléphone : lecture demandée (${playReq.title ?? playReq.mediaKind})`)
+      sendJson(res, 200, { ok: true, title: playReq.title ?? null, kind: playReq.kind })
+      return
+    }
+
+    // POST /api/player
+    if (method === 'POST' && path === '/api/player') {
+      const body = await readJsonBody(req)
+      const action = typeof body.action === 'string' ? body.action : ''
+      const status = await this.handlePlayerAction(deps, action, body.value)
+      sendJson(res, 200, { ok: true, player: status })
+      return
+    }
+
+    // POST /api/nav
+    if (method === 'POST' && path === '/api/nav') {
+      const body = await readJsonBody(req)
+      const action = body.action as RemoteNavAction
+      if (typeof action !== 'string' || !VALID_NAV_ACTIONS.has(action)) {
+        throw { status: 400, message: 'Action de navigation invalide.' } satisfies HttpError
+      }
+      const status = deps.player.getStatus()
+      if (action !== 'home' && status.tvSession && isRelayState(status.state)) {
+        if (action === 'back') await deps.player.stopFromUser()
+        else await deps.player.relayKey(MPV_KEY_FOR_ACTION[action])
+      } else {
+        deps.emit(EventChannels.REMOTE_WEB_NAV, { action })
+      }
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    // POST /api/tv-search
+    if (method === 'POST' && path === '/api/tv-search') {
+      const body = await readJsonBody(req)
+      const query = typeof body.query === 'string' ? body.query.trim().slice(0, 120) : ''
+      if (!query) throw { status: 400, message: 'Requête vide.' } satisfies HttpError
+      deps.emit(EventChannels.REMOTE_WEB_SEARCH, { query })
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    // POST /api/favorite
+    if (method === 'POST' && path === '/api/favorite') {
+      const body = await readJsonBody(req)
+      const kind = body.kind
+      const id = Number(body.id)
+      const favorite = body.favorite === true
+      if ((kind !== 'movie' && kind !== 'series' && kind !== 'live') || !Number.isInteger(id) || id <= 0) {
+        throw { status: 400, message: 'Favori invalide.' } satisfies HttpError
+      }
+      if (!favorite) {
+        deps.removeFavorite(kind, id)
+        sendJson(res, 200, { ok: true, favorite: false })
+        return
+      }
+      if (kind === 'movie') {
+        const m = deps.getVodStream(id)
+        if (!m) throw { status: 404, message: 'Film introuvable.' } satisfies HttpError
+        deps.addFavorite({
+          kind: 'movie',
+          itemId: m.streamId,
+          name: m.name,
+          image: m.streamIcon,
+          categoryId: m.categoryId,
+          containerExtension: m.containerExtension
+        })
+      } else if (kind === 'series') {
+        const s = deps.getSeries(id)
+        if (!s) throw { status: 404, message: 'Série introuvable.' } satisfies HttpError
+        deps.addFavorite({
+          kind: 'series',
+          itemId: s.seriesId,
+          name: s.name,
+          image: s.cover,
+          categoryId: s.categoryId,
+          containerExtension: null
+        })
+      } else {
+        const c = deps.getLiveChannel(id)
+        if (!c) throw { status: 404, message: 'Chaîne introuvable.' } satisfies HttpError
+        deps.addFavorite({
+          kind: 'live',
+          itemId: c.streamId,
+          name: c.name,
+          image: c.icon,
+          categoryId: c.categoryId,
+          containerExtension: 'ts'
+        })
+      }
+      sendJson(res, 200, { ok: true, favorite: true })
+      return
+    }
+
+    // POST /api/download
+    if (method === 'POST' && path === '/api/download') {
+      const body = await readJsonBody(req)
+      const kind = body.kind
+      if (kind === 'season') {
+        const seriesId = typeof body.seriesId === 'number' ? body.seriesId : NaN
+        const seasonNumber = typeof body.seasonNumber === 'number' ? body.seasonNumber : NaN
+        if (!Number.isInteger(seriesId) || seriesId <= 0 || !Number.isInteger(seasonNumber)) {
+          throw { status: 400, message: 'Paramètres de saison invalides.' } satisfies HttpError
+        }
+        const info = await deps.getSeriesInfo(seriesId)
+        const season = info.seasons.find((s) => s.seasonNumber === seasonNumber)
+        if (!season) throw { status: 404, message: 'Saison introuvable.' } satisfies HttpError
+        let added = 0
+        let skipped = 0
+        for (const ep of season.episodes) {
+          const alreadyLocal =
+            deps.getCompletedDownloadPath(ep.episodeId, 'series') !== null ||
+            deps.findLibraryByStream(ep.episodeId, 'episode') !== null
+          if (alreadyLocal) {
+            skipped++
+            continue
+          }
+          const outcome = await deps.enqueueDownload({
+            kind: 'series',
+            streamId: ep.episodeId,
+            seriesId
+          })
+          if (!outcome.ok) throw { status: 400, message: outcome.message } satisfies HttpError
+          added++
+        }
+        sendJson(res, 200, { ok: true, added, skipped })
+        return
+      }
+
+      const id = Number(body.id)
+      const seriesId = body.seriesId != null ? Number(body.seriesId) : undefined
+      if ((kind !== 'movie' && kind !== 'series') || !Number.isInteger(id) || id <= 0) {
+        throw { status: 400, message: 'Paramètres de téléchargement invalides.' } satisfies HttpError
+      }
+      const outcome = await deps.enqueueDownload({ kind, streamId: id, seriesId })
+      if (!outcome.ok) throw { status: 400, message: outcome.message } satisfies HttpError
+      sendJson(res, 200, { ok: true, id: outcome.item.id })
+      return
+    }
+
+    // POST /api/refresh — refresh provider catalogues sequentially (1-connection safe)
+    if (method === 'POST' && path === '/api/refresh') {
+      const body = await readJsonBody(req)
+      const target = body.target
+      if (target !== 'all' && target !== 'movie' && target !== 'series' && target !== 'live') {
+        throw { status: 400, message: 'Cible de mise à jour invalide (all, movie, series, live).' } satisfies HttpError
+      }
+      if (this.refreshState.running) {
+        throw { status: 409, message: 'Une mise à jour des catalogues est déjà en cours.' } satisfies HttpError
+      }
+      this.startRefresh(deps, target)
+      sendJson(res, 202, { ok: true, refresh: this.refreshState })
+      return
+    }
+
+    // POST /api/power
+    if (method === 'POST' && path === '/api/power') {
+      const body = await readJsonBody(req)
+      if (!isPowerAction(body.action)) {
+        throw { status: 400, message: 'Action d’alimentation invalide.' } satisfies HttpError
+      }
+      if (body.confirm !== true) {
+        throw { status: 400, message: 'Confirmation explicite requise.' } satisfies HttpError
+      }
+      const outcome = deps.runPowerAction(body.action)
+      if (!outcome.ok) throw { status: 400, message: outcome.message } satisfies HttpError
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    sendJson(res, 404, { error: 'Route inconnue.' })
+  }
+
+  private startRefresh(deps: RemoteServerDeps, target: RemoteRefreshTarget): void {
+    const tasks: { label: string; run: () => Promise<string> }[] = []
+    if (target === 'all' || target === 'movie') {
+      tasks.push({
+        label: 'films',
+        run: async () => `${(await deps.refreshMovies()).streams} films`
+      })
+    }
+    if (target === 'all' || target === 'series') {
+      tasks.push({
+        label: 'séries',
+        run: async () => `${(await deps.refreshSeries()).series} séries`
+      })
+    }
+    if (target === 'all' || target === 'live') {
+      tasks.push({
+        label: 'chaînes',
+        run: async () => `${(await deps.refreshLive()).channels} chaînes`
+      })
+    }
+
+    this.refreshState = {
+      running: true,
+      target,
+      step: `Mise à jour : ${tasks[0]?.label ?? ''}…`,
+      summary: null,
+      error: null,
+      finishedAt: null
+    }
+    this.broadcastSse('refresh', this.refreshState)
+    deps.log('info', `Télécommande téléphone : mise à jour lancée (${target})`)
+
+    void (async () => {
+      const done: string[] = []
+      const failed: string[] = []
+      for (const task of tasks) {
+        this.refreshState = {
+          ...this.refreshState,
+          step: `Mise à jour des ${task.label}…`
+        }
+        this.broadcastSse('refresh', this.refreshState)
+        try {
+          done.push(await task.run())
+        } catch (e) {
+          const msg = scrubSecrets((e as Error).message || 'erreur')
+          failed.push(`${task.label} (${msg})`)
+        }
+      }
+      if (done.length > 0) {
+        deps.emit(EventChannels.REMOTE_WEB_CATALOG_REFRESHED, {})
+      }
+      this.refreshState = {
+        running: false,
+        target,
+        step: null,
+        summary: done.length > 0 ? `Catalogues à jour : ${done.join(', ')}.` : null,
+        error: failed.length > 0 ? `Échec pour : ${failed.join(' ; ')}.` : null,
+        finishedAt: Date.now()
+      }
+      this.broadcastSse('refresh', this.refreshState)
+    })()
+  }
+
+  private async resolveLocalForStream(
+    deps: RemoteServerDeps,
+    streamId: number,
+    kind: 'movie' | 'series'
+  ): Promise<string | null> {
+    const completed = deps.getCompletedDownloadPath(streamId, kind)
+    if (completed) {
+      const valid = await deps.resolveLibraryFile(completed)
+      if (valid) return valid
+    }
+    const lib = deps.findLibraryByStream(streamId, kind === 'series' ? 'episode' : 'movie')
+    return lib ? await deps.resolveLibraryFile(lib.filePath) : null
+  }
+
+  private async buildPlayRequest(
+    deps: RemoteServerDeps,
+    body: Record<string, unknown>
+  ): Promise<PlayRequest> {
+    const type = body.type
+    const id = Number(body.id)
+    const fromStart = body.fromStart === true
+    if (!Number.isInteger(id) || id <= 0) {
+      throw { status: 400, message: 'Identifiant média invalide.' } satisfies HttpError
+    }
+
+    if (type === 'library') {
+      const entry = deps.getLibraryItem(id)
+      if (!entry) throw { status: 404, message: 'Entrée de bibliothèque introuvable.' } satisfies HttpError
+      const validPath = await deps.resolveLibraryFile(entry.filePath)
+      if (!validPath) {
+        throw { status: 404, message: 'Fichier introuvable sur le disque.' } satisfies HttpError
+      }
+      const progressKind =
+        entry.kind === 'movie' ? 'movie' : entry.kind === 'episode' ? 'series' : null
+      const streamId = progressKind && entry.streamId != null ? entry.streamId : undefined
+      const startSecs =
+        !fromStart && progressKind && streamId !== undefined
+          ? (resumeStart(deps.getProgress(progressKind, streamId)) ?? undefined)
+          : undefined
+      return {
+        kind: 'local',
+        libraryId: entry.id,
+        mediaKind: progressKind ?? 'movie',
+        streamId,
+        containerExtension: entry.containerExtension ?? undefined,
+        title: displayName(entry.title),
+        image: entry.image,
+        seriesId: entry.seriesId ?? undefined,
+        startSecs
+      }
+    }
+
+    if (type === 'movie') {
+      const movie = deps.getVodStream(id)
+      if (!movie) throw { status: 404, message: 'Film introuvable.' } satisfies HttpError
+      const localPath = await this.resolveLocalForStream(deps, id, 'movie')
+      const startSecs = fromStart
+        ? undefined
+        : (resumeStart(deps.getProgress('movie', id)) ?? undefined)
+      return {
+        kind: localPath ? 'local' : 'stream',
+        filePath: localPath ?? undefined,
+        mediaKind: 'movie',
+        streamId: movie.streamId,
+        containerExtension: movie.containerExtension,
+        title: displayName(movie.name),
+        image: movie.streamIcon,
+        startSecs
+      }
+    }
+
+    if (type === 'episode') {
+      const seriesId = Number(body.seriesId)
+      if (!Number.isInteger(seriesId) || seriesId <= 0) {
+        throw { status: 400, message: 'Identifiant de série requis.' } satisfies HttpError
+      }
+      const info = await deps.getSeriesInfo(seriesId)
+      let ep: SeriesInfo['seasons'][number]['episodes'][number] | undefined
+      for (const s of info.seasons) {
+        const hit = s.episodes.find((e) => e.episodeId === id)
+        if (hit) {
+          ep = hit
+          break
+        }
+      }
+      if (!ep) throw { status: 404, message: 'Épisode introuvable.' } satisfies HttpError
+      const localPath = await this.resolveLocalForStream(deps, id, 'series')
+      const startSecs = fromStart
+        ? undefined
+        : (resumeStart(deps.getProgress('series', id)) ?? undefined)
+      const pad = (n: number): string => String(n).padStart(2, '0')
+      return {
+        kind: localPath ? 'local' : 'stream',
+        filePath: localPath ?? undefined,
+        mediaKind: 'series',
+        streamId: ep.episodeId,
+        seriesId,
+        containerExtension: ep.containerExtension,
+        title: `${displayName(info.name)} S${pad(ep.season)}E${pad(ep.episodeNum)}`,
+        image: ep.image ?? info.cover,
+        startSecs
+      }
+    }
+
+    if (type === 'live') {
+      const ch = deps.getLiveChannel(id)
+      if (!ch) throw { status: 404, message: 'Chaîne introuvable.' } satisfies HttpError
+      return {
+        kind: 'stream',
+        mediaKind: 'live',
+        streamId: ch.streamId,
+        containerExtension: 'ts',
+        title: displayName(ch.name),
+        image: ch.icon
+      }
+    }
+
+    throw { status: 400, message: 'Type de média invalide.' } satisfies HttpError
+  }
+
+  private async handlePlayerAction(
+    deps: RemoteServerDeps,
+    action: string,
+    value: unknown
+  ): Promise<PlayerStatus> {
+    const current = deps.player.getStatus()
+    switch (action) {
+      case 'toggle':
+        return current.state === 'playing' ? deps.player.pause() : deps.player.resume()
+      case 'pause':
+        return deps.player.pause()
+      case 'resume':
+        return deps.player.resume()
+      case 'stop':
+        return deps.player.stopFromUser()
+      case 'seek': {
+        const pos = Number(value)
+        if (!Number.isFinite(pos) || pos < 0) {
+          throw { status: 400, message: 'Position invalide.' } satisfies HttpError
+        }
+        return deps.player.seek(pos)
+      }
+      case 'seekDelta': {
+        const delta = Number(value)
+        if (!Number.isFinite(delta)) {
+          throw { status: 400, message: 'Décalage invalide.' } satisfies HttpError
+        }
+        const target = Math.max(0, current.positionSecs + delta)
+        return deps.player.seek(target)
+      }
+      case 'volume': {
+        const vol = Number(value)
+        if (!Number.isFinite(vol)) {
+          throw { status: 400, message: 'Volume invalide.' } satisfies HttpError
+        }
+        return deps.player.setVolume(Math.max(0, Math.min(100, Math.round(vol))), false)
+      }
+      case 'volumeDelta': {
+        const delta = Number(value)
+        if (!Number.isFinite(delta)) {
+          throw { status: 400, message: 'Décalage volume invalide.' } satisfies HttpError
+        }
+        const next = Math.max(0, Math.min(100, Math.round(current.volume + delta)))
+        return deps.player.setVolume(next, false)
+      }
+      case 'mute':
+        return deps.player.setVolume(current.volume, !current.muted)
+      case 'fullscreen':
+        return deps.player.setFullscreen(!current.fullscreen)
+      case 'cycleAudio':
+        return deps.player.cycleAudio()
+      case 'cycleSubtitle':
+        return deps.player.cycleSubtitle()
+      case 'next':
+        deps.emit(EventChannels.PLAYER_REMOTE, { action: 'next' })
+        return current
+      case 'previous':
+        deps.emit(EventChannels.PLAYER_REMOTE, { action: 'previous' })
+        return current
+      default:
+        throw { status: 400, message: 'Action lecteur inconnue.' } satisfies HttpError
+    }
+  }
+}
+
+export const remoteServer = new RemoteServer()

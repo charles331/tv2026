@@ -62,6 +62,46 @@ export function dispatchBack(source: BackSource = 'key'): void {
   }
   backStack.dispatch()
 }
+
+const SYNTHETIC_KEYS: Record<
+  Exclude<RemoteAction, 'back'>,
+  { key: string; code: string; keyCode: number }
+> = {
+  up: { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38 },
+  down: { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 },
+  left: { key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37 },
+  right: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39 },
+  ok: { key: 'Enter', code: 'Enter', keyCode: 13 }
+}
+
+/**
+ * Trigger a remote-control action from an external source (e.g. phone LAN remote).
+ * Dispatches a synthetic keydown with standard key + keyCode so every listener
+ * (RemoteRuntime capture, grids, sliders, dialogs, Norigin) reacts identically.
+ */
+export function dispatchRemoteNav(action: RemoteAction): void {
+  if (action === 'back') {
+    setModality('keys')
+    if (backClearsField(document.activeElement)) {
+      clearField(document.activeElement as HTMLInputElement)
+      return
+    }
+    dispatchBack('command')
+    return
+  }
+  setModality('keys')
+  const spec = SYNTHETIC_KEYS[action]
+  const ev = new KeyboardEvent('keydown', {
+    key: spec.key,
+    code: spec.code,
+    bubbles: true,
+    cancelable: true
+  })
+  Object.defineProperty(ev, 'keyCode', { value: spec.keyCode })
+  Object.defineProperty(ev, 'which', { value: spec.keyCode })
+  const target = document.activeElement instanceof HTMLElement ? document.activeElement : window
+  target.dispatchEvent(ev)
+}
 let tvMode = false
 
 /**

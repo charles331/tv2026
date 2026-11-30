@@ -122,7 +122,11 @@ export const InvokeChannels = {
   /** TV mode: a remote key relayed to mpv while the app has the focus. */
   PLAYER_REMOTE_KEY: 'player:remoteKey',
   /** TV mode: the video goes back in front after an alert was answered. */
-  PLAYER_VIDEO_FRONT: 'player:videoFront'
+  PLAYER_VIDEO_FRONT: 'player:videoFront',
+
+  // --- phone remote-control server (LAN) ---
+  REMOTE_SERVER_STATUS: 'remoteServer:status',
+  REMOTE_SERVER_REGENERATE_TOKEN: 'remoteServer:regenerateToken'
 } as const
 
 /** One-way event channels (main -> renderer). */
@@ -152,7 +156,17 @@ export const EventChannels = {
   /** App-update lifecycle: available / downloading (progress) / downloaded / error. */
   UPDATE_STATUS: 'event:update:status',
   /** The effective TV mode changed (setting toggled, or a launch with --tv). */
-  APP_TV_MODE: 'event:app:tvMode'
+  APP_TV_MODE: 'event:app:tvMode',
+  /** Phone remote server status changed (started, stopped, clients connected, QR rotated). */
+  REMOTE_SERVER_STATUS: 'event:remoteServer:status',
+  /** Phone D-pad navigation key forwarded to the renderer. */
+  REMOTE_WEB_NAV: 'event:remoteWeb:nav',
+  /** Phone sent a text query to open global search on the TV. */
+  REMOTE_WEB_SEARCH: 'event:remoteWeb:search',
+  /** Phone started a media item: renderer syncs playRequest, bar and neighbors. */
+  REMOTE_WEB_PLAY: 'event:remoteWeb:play',
+  /** Phone refreshed one or more catalogues: renderer reloads favorites and grids. */
+  REMOTE_WEB_CATALOG_REFRESHED: 'event:remoteWeb:catalogRefreshed'
 } as const
 
 export type InvokeChannel = (typeof InvokeChannels)[keyof typeof InvokeChannels]

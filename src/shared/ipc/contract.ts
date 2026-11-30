@@ -16,6 +16,11 @@ import type { MpvRemoteKey } from '../mpvRemoteKey'
 import type { Result } from '../types/common'
 import type { LibraryListing, LibraryRefreshResult } from '../types/library'
 import type {
+  RemoteNavEvent,
+  RemoteSearchEvent,
+  RemoteServerStatus
+} from '../types/remoteServer'
+import type {
   AppInfo,
   AppSettings,
   ConnectionTestResult,
@@ -229,6 +234,10 @@ export interface IpcContract {
   [InvokeChannels.PLAYER_STOP_RECORDING]: { request: void; response: PlayerStatus }
   [InvokeChannels.PLAYER_REMOTE_KEY]: { request: { key: MpvRemoteKey }; response: { ok: true } }
   [InvokeChannels.PLAYER_VIDEO_FRONT]: { request: void; response: { ok: true } }
+
+  // phone remote-control server
+  [InvokeChannels.REMOTE_SERVER_STATUS]: { request: void; response: RemoteServerStatus }
+  [InvokeChannels.REMOTE_SERVER_REGENERATE_TOKEN]: { request: void; response: RemoteServerStatus }
 }
 
 /** Map of event channel -> payload pushed from main to renderer. */
@@ -248,6 +257,11 @@ export interface EventContract {
   [EventChannels.PROGRESS_CHANGED]: Record<string, never>
   [EventChannels.APP_TV_MODE]: { tvMode: boolean }
   [EventChannels.UPDATE_STATUS]: UpdateStatusEvent
+  [EventChannels.REMOTE_SERVER_STATUS]: RemoteServerStatus
+  [EventChannels.REMOTE_WEB_NAV]: RemoteNavEvent
+  [EventChannels.REMOTE_WEB_SEARCH]: RemoteSearchEvent
+  [EventChannels.REMOTE_WEB_PLAY]: PlayRequest
+  [EventChannels.REMOTE_WEB_CATALOG_REFRESHED]: Record<string, never>
 }
 
 /**

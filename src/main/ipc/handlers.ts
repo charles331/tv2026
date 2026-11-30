@@ -20,7 +20,15 @@ import { isTvMode, refreshTvMode } from '../app/tvMode'
 import { join as pathJoin } from 'path'
 import { app, dialog, shell } from 'electron'
 import type { IpcHandlers } from '@shared/index'
-import { InvokeChannels, ok, err, episodeNeighbors } from '@shared/index'
+import {
+  InvokeChannels,
+  ok,
+  err,
+  episodeNeighbors,
+  REMOTE_SERVER_MAX_PORT,
+  REMOTE_SERVER_MIN_PORT
+} from '@shared/index'
+import { remoteServer } from '../remoteServer/RemoteServer'
 import type {
   AppSettings,
   ConnectionTestResult,
@@ -281,8 +289,27 @@ export const handlers: IpcHandlers = {
       assert(v !== undefined, 'tvMode must be a boolean')
       patch.tvMode = v
     }
+    if ('remoteServerEnabled' in req) {
+      const v = optionalBoolean(req, 'remoteServerEnabled')
+      assert(v !== undefined, 'remoteServerEnabled must be a boolean')
+      patch.remoteServerEnabled = v
+    }
+    if ('remoteServerPort' in req) {
+      const v = requireInt(req, 'remoteServerPort')
+      assert(
+        v >= REMOTE_SERVER_MIN_PORT && v <= REMOTE_SERVER_MAX_PORT,
+        `remoteServerPort out of range (${REMOTE_SERVER_MIN_PORT}..${REMOTE_SERVER_MAX_PORT})`
+      )
+      patch.remoteServerPort = v
+    }
     const saved = settingsRepo.setSettings(patch)
     refreshTvMode()
+    if ('remoteServerEnabled' in patch || 'remoteServerPort' in patch) {
+      void remoteServer.configure({
+        enabled: saved.remoteServerEnabled,
+        port: saved.remoteServerPort
+      })
+    }
     return ok(saved)
   },
 
@@ -1011,7 +1038,11 @@ export const handlers: IpcHandlers = {
     return ok(await playerController.startRecording(filePath))
   },
 
-  [InvokeChannels.PLAYER_STOP_RECORDING]: async () => ok(await playerController.stopRecording())
+  [InvokeChannels.PLAYER_STOP_RECORDING]: async () => ok(await playerController.stopRecording()),
+
+  // ---------------- phone remote-control server (LAN) ----------------
+  [InvokeChannels.REMOTE_SERVER_STATUS]: () => ok(remoteServer.getStatus()),
+  [InvokeChannels.REMOTE_SERVER_REGENERATE_TOKEN]: () => ok(remoteServer.regenerateToken())
 }
 
 /** Files being played, recorded or downloaded right now (pathKey). */

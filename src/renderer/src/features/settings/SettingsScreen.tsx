@@ -25,6 +25,7 @@ import {
   FocusCheckbox
 } from '../../components/ui'
 import { RemoteTester } from './RemoteTester'
+import { PhoneRemoteCard } from './PhoneRemoteCard'
 import { formatDateFromEpochSecs, formatPercent, formatSpeed } from '../../lib/format'
 
 /**
@@ -1100,6 +1101,9 @@ export function SettingsScreen({
           </Button>
           {testerOpen && <RemoteTester onClose={() => setTesterOpen(false)} />}
         </section>
+      )}
+      {tab === 'application' && (
+        <PhoneRemoteCard settings={settings} onSettingsUpdated={setSettings} />
       )}
       {tab === 'application' && (
       <section className="rounded-xl border border-white/10 bg-surface-raised p-5">
