@@ -620,5 +620,26 @@ describe('RemoteServer HTTP + SSE + QR auth', () => {
       await new Promise((r) => setTimeout(r, 15))
     }
     expect(h.events.some((e) => e.channel === EventChannels.REMOTE_WEB_CATALOG_REFRESHED)).toBe(true)
+
+    // Reject non-numeric seasonNumber (null must not coerce to 0)
+    const badSeason = await fetch(`${base}/api/download`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'season', seriesId: 7, seasonNumber: null })
+    })
+    expect(badSeason.status).toBe(400)
+  })
+
+  it('serializes overlapping configure() calls without leaving an orphan server', async () => {
+    const h = makeHarness()
+    const srv = new RemoteServer(null, '127.0.0.1')
+    servers.push(srv)
+    srv.attach(h.deps)
+
+    const p1 = srv.configure({ enabled: true, port: 0 })
+    const p2 = srv.configure({ enabled: false, port: 0 })
+    const [, finalStatus] = await Promise.all([p1, p2])
+    expect(finalStatus.running).toBe(false)
+    expect(srv.getStatus().running).toBe(false)
   })
 })

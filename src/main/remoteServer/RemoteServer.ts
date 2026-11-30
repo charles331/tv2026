@@ -14,6 +14,7 @@
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import type { AddressInfo } from 'net'
+import { scrubSecrets } from '../log/scrub'
 import {
   displayName,
   EventChannels,
@@ -275,10 +276,21 @@ export class RemoteServer {
     error: null,
     finishedAt: null
   }
+  /** Serializes configure()/stop() transitions so concurrent toggles never leave an orphan server. */
+  private opChain: Promise<void> = Promise.resolve()
 
   constructor(userDataDir: string | null = null, bindHost = '0.0.0.0') {
     this.tokenStore = new PairingTokenStore(userDataDir)
     this.bindHost = bindHost
+  }
+
+  private enqueueOp<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.opChain.then(fn, fn)
+    this.opChain = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
   }
 
   /** Re-point token persistence once Electron's app.getPath('userData') is ready. */
@@ -292,29 +304,31 @@ export class RemoteServer {
   }
 
   /** Apply `AppSettings` (start, stop, or restart on port change). */
-  async configure(opts: { enabled: boolean; port: number }): Promise<RemoteServerStatus> {
-    const port =
-      opts.port === 0
-        ? 0
-        : Math.max(REMOTE_SERVER_MIN_PORT, Math.min(REMOTE_SERVER_MAX_PORT, Math.trunc(opts.port)))
-    const sameConfig =
-      this.enabled === opts.enabled &&
-      this.desiredPort === port &&
-      (!opts.enabled || this.server !== null)
-    this.enabled = opts.enabled
-    this.desiredPort = port
-    if (sameConfig) return this.getStatus()
+  configure(opts: { enabled: boolean; port: number }): Promise<RemoteServerStatus> {
+    return this.enqueueOp(async () => {
+      const port =
+        opts.port === 0
+          ? 0
+          : Math.max(REMOTE_SERVER_MIN_PORT, Math.min(REMOTE_SERVER_MAX_PORT, Math.trunc(opts.port)))
+      const sameConfig =
+        this.enabled === opts.enabled &&
+        this.desiredPort === port &&
+        (!opts.enabled || this.server !== null)
+      this.enabled = opts.enabled
+      this.desiredPort = port
+      if (sameConfig) return this.getStatus()
 
-    await this.stopInternal()
-    if (!opts.enabled) {
-      this.lastError = null
+      await this.stopInternal()
+      if (!opts.enabled) {
+        this.lastError = null
+        this.emitStatus()
+        return this.getStatus()
+      }
+
+      await this.startInternal(port)
       this.emitStatus()
       return this.getStatus()
-    }
-
-    await this.startInternal(port)
-    this.emitStatus()
-    return this.getStatus()
+    })
   }
 
   /** Rotate pairing secret, immediately revoking all paired phones. */
@@ -328,9 +342,11 @@ export class RemoteServer {
   }
 
   /** Stop the HTTP server cleanly on app shutdown. */
-  async stop(): Promise<void> {
-    this.enabled = false
-    await this.stopInternal()
+  stop(): Promise<void> {
+    return this.enqueueOp(async () => {
+      this.enabled = false
+      await this.stopInternal()
+    })
   }
 
   /** Push updated player state/position to all connected phones over SSE. */
@@ -1122,8 +1138,8 @@ export class RemoteServer {
       const body = await readJsonBody(req)
       const kind = body.kind
       if (kind === 'season') {
-        const seriesId = Number(body.seriesId)
-        const seasonNumber = Number(body.seasonNumber)
+        const seriesId = typeof body.seriesId === 'number' ? body.seriesId : NaN
+        const seasonNumber = typeof body.seasonNumber === 'number' ? body.seasonNumber : NaN
         if (!Number.isInteger(seriesId) || seriesId <= 0 || !Number.isInteger(seasonNumber)) {
           throw { status: 400, message: 'Paramètres de saison invalides.' } satisfies HttpError
         }
@@ -1240,7 +1256,8 @@ export class RemoteServer {
         try {
           done.push(await task.run())
         } catch (e) {
-          failed.push(`${task.label} (${(e as Error).message || 'erreur'})`)
+          const msg = scrubSecrets((e as Error).message || 'erreur')
+          failed.push(`${task.label} (${msg})`)
         }
       }
       if (done.length > 0) {

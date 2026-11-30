@@ -171,7 +171,6 @@ export function renderMobileAppHtml(): string {
   }
   .pill.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 
-  .cat-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
   .cat-select {
     flex: 1; height: 36px; border-radius: 10px; padding: 0 10px;
     background: var(--surface); border: 1px solid var(--border); font-size: 12.5px; outline: none;
@@ -550,6 +549,9 @@ function connectSse() {
       S.player = JSON.parse(e.data);
       renderMini();
       if (S.tab === 'player') renderPlayer();
+      else if (S.tab === 'remote' && $('vMute')) {
+        $('vMute').textContent = S.player.muted ? '🔇 Muet' : '🔊 Son';
+      }
     } catch {}
   });
   es.addEventListener('refresh', (e) => {
@@ -1015,46 +1017,105 @@ function renderRemote() {
   $('vMute').onclick = () => void post('/api/player', { action: 'mute' }).catch(() => {});
 }
 
+let dragSeek = false, dragVol = false;
+
 function renderPlayer() {
   const body = $('body'), p = S.player;
   if (!isPlayerActive()) {
-    body.innerHTML = '<div class="empty"><div style="font-size:40px;margin-bottom:10px">🎬</div><strong style="color:var(--text);font-size:15px">Aucune lecture en cours</strong><br/><br/>Sélectionnez un film, une série ou une chaîne dans le Catalogue.<br/><br/><button class="btn-primary" style="max-width:220px" id="goBrowse">Ouvrir le catalogue</button></div>';
-    $('goBrowse').onclick = () => { S.tab = 'browse'; updateTabs(); render(); };
+    dragSeek = false;
+    dragVol = false;
+    if (!$('playerEmptyRoot')) {
+      body.innerHTML = '<div class="empty" id="playerEmptyRoot"><div style="font-size:40px;margin-bottom:10px">🎬</div><strong style="color:var(--text);font-size:15px">Aucune lecture en cours</strong><br/><br/>Sélectionnez un film, une série ou une chaîne dans le Catalogue.<br/><br/><button class="btn-primary" style="max-width:220px" id="goBrowse">Ouvrir le catalogue</button></div>';
+      $('goBrowse').onclick = () => { S.tab = 'browse'; updateTabs(); render(); };
+    }
     return;
   }
-  const hasDur = typeof p.durationSecs === 'number' && p.durationSecs > 0;
-  body.innerHTML = '<div class="player-wrap">' +
-    '<span class="badge">' + (hasDur ? '📺 En lecture sur la TV' : '📡 En direct sur la TV') + '</span>' +
-    '<div class="player-title">' + esc(p.title || 'Lecture en cours') + '</div>' +
-    '<div class="player-meta">' + [p.source === 'local' ? 'Fichier local' : 'Streaming', p.audioTrack].filter(Boolean).map(esc).join(' • ') + '</div>' +
-    (hasDur ? '<div class="seek-wrap"><input type="range" class="range" id="seekBar" min="0" max="' + Math.floor(p.durationSecs) + '" value="' + Math.floor(p.positionSecs) + '" /><div class="time-row"><span>' + fmtTime(p.positionSecs) + '</span><span>' + fmtTime(p.durationSecs) + '</span></div></div>' : '') +
-    '<div class="transport">' +
-      '<button class="tr-sec" id="trPrev">' + (hasDur ? '−10s' : '◀ Préc.') + '</button>' +
-      '<button class="tr-main" id="trToggle">' + (p.state === 'playing' ? '⏸' : '▶') + '</button>' +
-      '<button class="tr-sec" id="trNext">' + (hasDur ? '+30s' : 'Suiv. ▶') + '</button>' +
-    '</div>' +
-    '<div class="vol-row"><span>' + (p.muted ? '🔇' : '🔊') + '</span><input type="range" class="range" id="volBar" min="0" max="100" value="' + Math.round(p.volume) + '" /><span style="width:36px;text-align:right">' + Math.round(p.volume) + '%</span></div>' +
-    '<div class="player-actions">' +
-      '<button class="act-chip" id="pAudio">🎵 Audio</button>' +
-      '<button class="act-chip" id="pSub">💬 Sous-titres</button>' +
-      '<button class="act-chip" id="pPrevCh">⏮ Précédent</button>' +
-      '<button class="act-chip" id="pNextCh">⏭ Suivant</button>' +
-      '<button class="act-chip" id="pFs">⛶ Plein écran</button>' +
-      '<button class="act-chip stop" id="pStop">⏹ Arrêter</button>' +
-    '</div></div>';
 
-  const act = (action, value) => post('/api/player', { action, value }).then((r) => { if (r.player) S.player = r.player; renderPlayer(); renderMini(); }).catch((e) => toast(e.message));
-  if ($('seekBar')) $('seekBar').onchange = (e) => void act('seek', Number(e.target.value));
-  $('volBar').onchange = (e) => void act('volume', Number(e.target.value));
-  $('trToggle').onclick = () => void act('toggle');
-  $('trPrev').onclick = () => void (hasDur ? act('seekDelta', -10) : act('previous'));
-  $('trNext').onclick = () => void (hasDur ? act('seekDelta', 30) : act('next'));
-  $('pAudio').onclick = () => void act('cycleAudio');
-  $('pSub').onclick = () => void act('cycleSubtitle');
-  $('pPrevCh').onclick = () => void act('previous');
-  $('pNextCh').onclick = () => void act('next');
-  $('pFs').onclick = () => void act('fullscreen');
-  $('pStop').onclick = () => void act('stop');
+  const hasDur = typeof p.durationSecs === 'number' && p.durationSecs > 0;
+  const durKey = hasDur ? '1' : '0';
+  const existing = $('playerActiveRoot');
+
+  if (!existing || existing.dataset.hasDur !== durKey) {
+    dragSeek = false;
+    dragVol = false;
+    body.innerHTML = '<div class="player-wrap" id="playerActiveRoot" data-has-dur="' + durKey + '">' +
+      '<span class="badge" id="pBadge"></span>' +
+      '<div class="player-title" id="pTitle"></div>' +
+      '<div class="player-meta" id="pMeta"></div>' +
+      (hasDur ? '<div class="seek-wrap"><input type="range" class="range" id="seekBar" min="0" max="1" value="0" /><div class="time-row"><span id="pPos">0:00</span><span id="pDur">0:00</span></div></div>' : '') +
+      '<div class="transport">' +
+        '<button class="tr-sec" id="trPrev">' + (hasDur ? '−10s' : '◀ Préc.') + '</button>' +
+        '<button class="tr-main" id="trToggle">▶</button>' +
+        '<button class="tr-sec" id="trNext">' + (hasDur ? '+30s' : 'Suiv. ▶') + '</button>' +
+      '</div>' +
+      '<div class="vol-row"><span id="pVolIco">🔊</span><input type="range" class="range" id="volBar" min="0" max="100" value="100" /><span id="pVolPct" style="width:36px;text-align:right">100%</span></div>' +
+      '<div class="player-actions">' +
+        '<button class="act-chip" id="pAudio">🎵 Audio</button>' +
+        '<button class="act-chip" id="pSub">💬 Sous-titres</button>' +
+        '<button class="act-chip" id="pPrevCh">⏮ Précédent</button>' +
+        '<button class="act-chip" id="pNextCh">⏭ Suivant</button>' +
+        '<button class="act-chip" id="pFs">⛶ Plein écran</button>' +
+        '<button class="act-chip stop" id="pStop">⏹ Arrêter</button>' +
+      '</div></div>';
+
+    const act = (action, value) => post('/api/player', { action, value }).then((r) => { if (r.player) S.player = r.player; renderPlayer(); renderMini(); }).catch((e) => toast(e.message));
+    const sb = $('seekBar');
+    if (sb) {
+      const startSeek = () => { dragSeek = true; };
+      const endSeek = () => { dragSeek = false; };
+      sb.addEventListener('pointerdown', startSeek);
+      sb.addEventListener('touchstart', startSeek, { passive: true });
+      sb.addEventListener('pointerup', endSeek);
+      sb.addEventListener('pointercancel', endSeek);
+      sb.addEventListener('touchend', endSeek);
+      sb.addEventListener('touchcancel', endSeek);
+      sb.oninput = (e) => { if ($('pPos')) $('pPos').textContent = fmtTime(Number(e.target.value)); };
+      sb.onchange = (e) => { dragSeek = false; void act('seek', Number(e.target.value)); };
+    }
+    const vb = $('volBar');
+    const startVol = () => { dragVol = true; };
+    const endVol = () => { dragVol = false; };
+    vb.addEventListener('pointerdown', startVol);
+    vb.addEventListener('touchstart', startVol, { passive: true });
+    vb.addEventListener('pointerup', endVol);
+    vb.addEventListener('pointercancel', endVol);
+    vb.addEventListener('touchend', endVol);
+    vb.addEventListener('touchcancel', endVol);
+    vb.oninput = (e) => { if ($('pVolPct')) $('pVolPct').textContent = Math.round(Number(e.target.value)) + '%'; };
+    vb.onchange = (e) => { dragVol = false; void act('volume', Number(e.target.value)); };
+
+    $('trToggle').onclick = () => void act('toggle');
+    $('trPrev').onclick = () => void (hasDur ? act('seekDelta', -10) : act('previous'));
+    $('trNext').onclick = () => void (hasDur ? act('seekDelta', 30) : act('next'));
+    $('pAudio').onclick = () => void act('cycleAudio');
+    $('pSub').onclick = () => void act('cycleSubtitle');
+    $('pPrevCh').onclick = () => void act('previous');
+    $('pNextCh').onclick = () => void act('next');
+    $('pFs').onclick = () => void act('fullscreen');
+    $('pStop').onclick = () => void act('stop');
+  }
+
+  // Update player controls in place on SSE ticks without rebuilding DOM / breaking slider drags.
+  $('pBadge').textContent = hasDur ? '📺 En lecture sur la TV' : '📡 En direct sur la TV';
+  $('pTitle').textContent = p.title || 'Lecture en cours';
+  $('pMeta').textContent = [p.source === 'local' ? 'Fichier local' : 'Streaming', p.audioTrack].filter(Boolean).join(' • ');
+  $('trToggle').textContent = p.state === 'playing' ? '⏸' : '▶';
+  $('pVolIco').textContent = p.muted ? '🔇' : '🔊';
+  if (hasDur && $('seekBar')) {
+    const dur = Math.floor(p.durationSecs);
+    const pos = Math.floor(p.positionSecs || 0);
+    $('seekBar').max = String(dur);
+    $('pDur').textContent = fmtTime(dur);
+    if (!dragSeek) {
+      $('seekBar').value = String(pos);
+      $('pPos').textContent = fmtTime(pos);
+    }
+  }
+  if (!dragVol && $('volBar')) {
+    const vol = Math.round(p.volume ?? 100);
+    $('volBar').value = String(vol);
+    $('pVolPct').textContent = vol + '%';
+  }
 }
 
 function renderMini() {
