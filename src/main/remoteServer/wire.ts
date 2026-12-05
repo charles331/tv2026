@@ -6,6 +6,7 @@ import { execFile } from 'child_process'
 import { join } from 'path'
 import { app } from 'electron'
 import type { EventEmitterFn } from '@shared/index'
+import { requestAppQuit } from '../app/lifecycle'
 import { powerCommand } from '../app/power'
 import { downloadManager } from '../downloads/DownloadManager'
 import { downloadSubfolder, sanitizeFileName } from '../downloads/helpers'
@@ -154,7 +155,7 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
     runPowerAction: (action) => {
       if (action === 'quit') {
         appLog.info('app', 'Alimentation (télécommande téléphone) : quit')
-        setTimeout(() => app.quit(), 150)
+        setTimeout(() => requestAppQuit(), 150)
         return { ok: true }
       }
       const cmd = powerCommand(action, process.platform)

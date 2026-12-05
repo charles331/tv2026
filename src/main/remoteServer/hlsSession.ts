@@ -269,6 +269,7 @@ export interface HlsManagerOptions {
   idleTimeoutMs?: number
   startupTimeoutMs?: number
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
+  onActiveChange?: (active: boolean) => void
 }
 
 export class HlsTranscodeManager {
@@ -280,6 +281,7 @@ export class HlsTranscodeManager {
   private readonly idleTimeoutMs: number
   private readonly startupTimeoutMs: number
   private readonly log?: (level: 'info' | 'warn' | 'error', message: string) => void
+  private readonly onActiveChange?: (active: boolean) => void
 
   constructor(opts: HlsManagerOptions = {}) {
     this.resolveFfmpeg = opts.resolveFfmpeg ?? resolveFfmpegBinary
@@ -287,6 +289,7 @@ export class HlsTranscodeManager {
     this.idleTimeoutMs = opts.idleTimeoutMs ?? HLS_IDLE_TIMEOUT_MS
     this.startupTimeoutMs = opts.startupTimeoutMs ?? HLS_STARTUP_TIMEOUT_MS
     this.log = opts.log
+    this.onActiveChange = opts.onActiveChange
   }
 
   /** True if ffmpeg is available on this machine. */
@@ -440,6 +443,7 @@ export class HlsTranscodeManager {
     })
 
     this.active = session
+    this.onActiveChange?.(true)
     this.ensureReaper()
 
     try {
@@ -448,6 +452,7 @@ export class HlsTranscodeManager {
       if (this.active === session) {
         this.destroySession(session)
         this.active = null
+        this.onActiveChange?.(false)
       } else {
         this.destroySession(session)
       }
@@ -478,7 +483,10 @@ export class HlsTranscodeManager {
     }
     const cur = this.active
     this.active = null
-    if (cur) this.destroySession(cur)
+    if (cur) {
+      this.destroySession(cur)
+      this.onActiveChange?.(false)
+    }
   }
 
   /** Serve `/hls/<sessionId>/<asset>` with strict allowlist, CSP sandbox and idle refresh. */

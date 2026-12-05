@@ -22,7 +22,7 @@ function escapeHtml(text: string): string {
 export function renderUnpairedHtml(message?: string): string {
   const msg = escapeHtml(
     message ??
-      'Pour piloter TV2026 depuis cet appareil, ouvrez Réglages → Application sur votre téléviseur et scannez le QR code.'
+      'Scannez le QR code dans TV2026 (Réglages → Application) ou saisissez le code PIN à 6 chiffres affiché sur le PC.'
   )
   return `<!DOCTYPE html>
 <html lang="fr">
@@ -31,8 +31,12 @@ export function renderUnpairedHtml(message?: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <meta name="theme-color" content="#0b0d12" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<title>TV2026 — Appairage requis</title>
+<meta name="apple-mobile-web-app-title" content="TV2026" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<title>TV2026 — Appairage</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -40,7 +44,7 @@ export function renderUnpairedHtml(message?: string): string {
     margin: 0; min-height: 100dvh; background: #0b0d12; color: #f1f5f9;
     font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
     display: grid; place-items: center;
-    padding: calc(env(safe-area-inset-top) + 24px) 24px calc(env(safe-area-inset-bottom) + 24px);
+    padding: calc(env(safe-area-inset-top) + 24px) 20px calc(env(safe-area-inset-bottom) + 24px);
     background-image:
       radial-gradient(600px 400px at 85% 0%, rgba(99,102,241,0.16), transparent 60%),
       radial-gradient(500px 400px at 0% 100%, rgba(56,189,248,0.1), transparent 60%);
@@ -48,19 +52,68 @@ export function renderUnpairedHtml(message?: string): string {
   .card {
     max-width: 360px; width: 100%; background: #141720;
     border: 1px solid rgba(255,255,255,0.1); border-radius: 20px;
-    padding: 28px 22px; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+    padding: 26px 20px; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,0.5);
   }
-  .icon { font-size: 40px; margin-bottom: 12px; }
-  h1 { margin: 0 0 10px; font-size: 20px; font-weight: 700; }
-  p { margin: 0; font-size: 15px; line-height: 1.5; color: #94a3b8; }
+  .icon { font-size: 38px; margin-bottom: 10px; }
+  h1 { margin: 0 0 8px; font-size: 20px; font-weight: 700; }
+  p { margin: 0 0 18px; font-size: 14.5px; line-height: 1.5; color: #94a3b8; }
+  .pin-form { display: flex; flex-direction: column; gap: 10px; }
+  .pin-input {
+    width: 100%; height: 52px; border-radius: 12px; text-align: center;
+    font-size: 24px; font-weight: 700; letter-spacing: 0.3em; padding: 0 12px;
+    background: #0b0d12; color: #f1f5f9; border: 1px solid rgba(255,255,255,0.16); outline: none;
+  }
+  .pin-input:focus { border-color: #6366f1; box-shadow: 0 0 0 2px rgba(99,102,241,0.3); }
+  .pin-btn {
+    width: 100%; min-height: 48px; border-radius: 12px; border: none;
+    background: #6366f1; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer;
+  }
+  .pin-btn:disabled { opacity: 0.55; }
+  .pin-err { margin: 8px 0 0; font-size: 13px; color: #fca5a5; min-height: 18px; }
 </style>
 </head>
 <body>
   <div class="card">
     <div class="icon">📱</div>
-    <h1>Appairage QR requis</h1>
+    <h1>Appairage TV2026</h1>
     <p>${msg}</p>
+    <form class="pin-form" id="pinForm" autocomplete="off">
+      <input class="pin-input" id="pinInput" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" aria-label="Code PIN à 6 chiffres" required />
+      <button class="pin-btn" id="pinBtn" type="submit">Connecter cet appareil</button>
+    </form>
+    <div class="pin-err" id="pinErr" role="alert"></div>
   </div>
+<script>
+const f = document.getElementById('pinForm');
+const inp = document.getElementById('pinInput');
+const btn = document.getElementById('pinBtn');
+const err = document.getElementById('pinErr');
+inp.oninput = () => { inp.value = inp.value.replace(/[^0-9]/g, '').slice(0, 6); };
+f.onsubmit = async (e) => {
+  e.preventDefault();
+  const pin = inp.value.trim();
+  if (pin.length !== 6) { err.textContent = 'Saisissez les 6 chiffres affichés dans TV2026.'; return; }
+  btn.disabled = true;
+  err.textContent = '';
+  try {
+    const r = await fetch('/pair-pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      err.textContent = data.error || 'Code PIN incorrect.';
+      btn.disabled = false;
+      return;
+    }
+    location.replace('/');
+  } catch {
+    err.textContent = 'PC injoignable — vérifiez le Wi-Fi et que TV2026 est ouvert.';
+    btn.disabled = false;
+  }
+};
+</script>
 </body>
 </html>`
 }
@@ -76,7 +129,10 @@ export function renderMobileAppHtml(): string {
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<title>TV2026 — Télécommande</title>
+<meta name="apple-mobile-web-app-title" content="TV2026" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<title>TV2026</title>
 <style>
   :root {
     color-scheme: dark;
@@ -132,7 +188,22 @@ export function renderMobileAppHtml(): string {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: calc(env(safe-area-inset-top) + 6px) 12px 6px; flex-shrink: 0;
   }
-  .brand { display: flex; align-items: center; gap: 7px; font-weight: 700; font-size: 17px; letter-spacing: -0.02em; min-width: 0; }
+  .brand {
+    display: flex; align-items: center; gap: 7px; font-weight: 700; font-size: 17px;
+    letter-spacing: -0.02em; min-width: 0; min-height: 44px; padding: 0 4px; border-radius: 10px;
+  }
+  .brand:active { background: rgba(255,255,255,0.06); }
+  .a2hs-tip {
+    display: none; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px; margin-bottom: 8px; border-radius: 12px;
+    background: rgba(99,102,241,0.14); border: 1px solid rgba(99,102,241,0.35);
+    font-size: 12px; line-height: 1.35; color: #cbd5e1;
+  }
+  .a2hs-tip.show { display: flex; }
+  .a2hs-tip button {
+    width: 44px; height: 44px; flex-shrink: 0; border-radius: 10px;
+    display: grid; place-items: center; color: var(--muted); font-size: 15px;
+  }
   .dot { width: 8px; height: 8px; border-radius: 999px; background: var(--ok); box-shadow: 0 0 8px var(--ok); flex-shrink: 0; }
   .dot.off { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
   .status-txt { font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap; }
@@ -590,11 +661,11 @@ export function renderMobileAppHtml(): string {
 </head>
 <body>
   <header class="header">
-    <div class="brand">
+    <button type="button" class="brand" id="brandReconnect" aria-label="Reconnecter TV2026">
       <span>TV2026</span>
       <span class="dot" id="connDot"></span>
       <span class="status-txt" id="connTxt">Connecté</span>
-    </div>
+    </button>
     <div class="header-actions">
       <button class="icon-btn" id="openRefresh" aria-label="Mettre à jour les catalogues"><span id="refreshIco">↻</span></button>
       <button class="icon-btn power" id="openPower" aria-label="Alimentation du PC">⏻</button>
@@ -604,6 +675,10 @@ export function renderMobileAppHtml(): string {
   <main class="panels">
     <!-- Tab 1: Catalogue (persistent search + target toggle + pills so iOS keyboard never drops) -->
     <section class="panel active" id="tabBrowse" aria-label="Catalogue">
+      <div class="a2hs-tip" id="a2hsTip">
+        <span>📲 <strong>Créer l’app sur l’iPhone :</strong> touchez <strong>Partager</strong> puis <strong>Sur l’écran d’accueil</strong>.</span>
+        <button type="button" id="a2hsDismiss" aria-label="Masquer l’astuce">✕</button>
+      </div>
       <div class="browse-top">
         <form class="search-wrap" id="searchForm" autocomplete="off">
           <span class="search-ico">🔍</span>
@@ -815,6 +890,14 @@ export function renderMobileAppHtml(): string {
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
+// Clean ephemeral ?pair=... from the URL bar once iOS standalone WebClip has opened.
+if (location.search && location.search.indexOf('pair=') !== -1) {
+  try { history.replaceState(null, '', '/'); } catch {}
+}
+
+const isStandalonePwa = () =>
+  Boolean(window.navigator.standalone === true || window.matchMedia?.('(display-mode: standalone)').matches);
+
 const S = {
   connected: true,
   canPowerOff: false,
@@ -1057,7 +1140,24 @@ function updateTargetUi() {
 function setTarget(next) {
   S.target = next === 'phone' ? 'phone' : 'tv';
   try { localStorage.setItem('tv2026_target', S.target); } catch {}
-  updateTargetUi();
+  $('brandReconnect').onclick = () => {
+  connectSse();
+  void loadState();
+  toast('Reconnexion à TV2026…');
+};
+{
+  const ua = navigator.userAgent || '';
+  const isIosSafari = /iPhone|iPad|iPod/i.test(ua) && !isStandalonePwa();
+  let dismissed = false;
+  try { dismissed = localStorage.getItem('tv2026_a2hs_dismissed') === '1'; } catch {}
+  if (isIosSafari && !dismissed) $('a2hsTip').classList.add('show');
+  $('a2hsDismiss').onclick = () => {
+    $('a2hsTip').classList.remove('show');
+    try { localStorage.setItem('tv2026_a2hs_dismissed', '1'); } catch {}
+  };
+}
+
+updateTargetUi();
   toast(S.target === 'phone' ? 'Mode iPhone : la lecture s’ouvre ici' : 'Mode TV : la lecture se lance sur la TV');
 }
 
@@ -1614,7 +1714,7 @@ async function watchInSafari(payload, opts = {}) {
 
 async function watchInVlc(payload, opts = {}) {
   try {
-    const r = await post('/api/media-link', payload);
+    const r = await post('/api/media-link', { ...payload, standalone: isStandalonePwa() });
     const ua = navigator.userAgent || '';
     const isIos = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const isAndroid = /Android/i.test(ua);
@@ -1778,7 +1878,7 @@ async function openMovieDetail(id) {
     html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">';
     html += m.local ? '<span class="badge badge-ok">Téléchargé • Hors-ligne</span>' : '<span class="badge">Catalogue IPTV</span>';
     if (scoreTxt) html += '<span class="badge" style="color:#fcd34d;border-color:rgba(252,211,77,0.35);background:rgba(252,211,77,0.12)">' + esc(scoreTxt) + '</span>';
-    if (m.imdbId) html += '<a class="imdb-link" href="https://www.imdb.com/title/' + encodeURIComponent(m.imdbId) + '/" target="_blank" rel="noreferrer">IMDb ↗</a>';
+    if (m.imdbId) html += '<a class="imdb-link" href="https://www.imdb.com/title/' + encodeURIComponent(m.imdbId) + '/" target="_blank" rel="noopener noreferrer">IMDb ↗</a>';
     html += '</div></div></div>';
 
     if (S.target === 'phone') {
@@ -2509,6 +2609,23 @@ $('pwrDo').onclick = () => void withBusy($('pwrDo'), async () => {
     closeSheets();
   } catch (e) { toast(e.message); }
 });
+
+$('brandReconnect').onclick = () => {
+  connectSse();
+  void loadState();
+  toast('Reconnexion à TV2026…');
+};
+{
+  const ua = navigator.userAgent || '';
+  const isIosSafari = /iPhone|iPad|iPod/i.test(ua) && !isStandalonePwa();
+  let dismissed = false;
+  try { dismissed = localStorage.getItem('tv2026_a2hs_dismissed') === '1'; } catch {}
+  if (isIosSafari && !dismissed) $('a2hsTip').classList.add('show');
+  $('a2hsDismiss').onclick = () => {
+    $('a2hsTip').classList.remove('show');
+    try { localStorage.setItem('tv2026_a2hs_dismissed', '1'); } catch {}
+  };
+}
 
 updateTargetUi();
 void loadState();

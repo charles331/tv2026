@@ -5,10 +5,16 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   buildSessionSetCookie,
   constantTimeEqual,
+  COOKIE_MAX_AGE_SECS,
+  derivePairingPin,
+  deriveSessionValue,
   generatePairingToken,
+  isAuthorizedBearer,
   isAuthorizedCookie,
+  isValidPairingPin,
   PairingTokenStore,
   parseCookies,
+  PinRateLimiter,
   SESSION_COOKIE_NAME,
   signMediaToken,
   verifyMediaToken
@@ -103,5 +109,34 @@ describe('remoteServer auth', () => {
     // Rotating pairing token immediately revokes all media tokens
     const pairing2 = generatePairingToken()
     expect(verifyMediaToken(pairing2, tok, now + 10)).toBeNull()
+  })
+
+  it('uses a 365-day sliding cookie, derives a 6-digit PIN, supports Bearer auth and rate-limits PIN brute force', () => {
+    const token = generatePairingToken()
+    expect(COOKIE_MAX_AGE_SECS).toBe(60 * 60 * 24 * 365)
+    expect(buildSessionSetCookie(token)).toContain(`Max-Age=${COOKIE_MAX_AGE_SECS}`)
+
+    const pin = derivePairingPin(token)
+    expect(pin).toMatch(/^\d{6}$/)
+    expect(isValidPairingPin(pin, token)).toBe(true)
+    expect(isValidPairingPin(`${pin.slice(0, 3)} ${pin.slice(3)}`, token)).toBe(true)
+    expect(isValidPairingPin('000000' === pin ? '111111' : '000000', token)).toBe(false)
+    expect(isValidPairingPin('12345', token)).toBe(false)
+
+    const sessionVal = deriveSessionValue(token)
+    expect(isAuthorizedBearer(`Bearer ${sessionVal}`, token)).toBe(true)
+    expect(isAuthorizedBearer('Bearer bogus', token)).toBe(false)
+    expect(isAuthorizedBearer(undefined, token)).toBe(false)
+
+    const limiter = new PinRateLimiter(3, 60_000)
+    const t0 = 1_000_000
+    expect(limiter.check('192.168.1.9', t0)).toEqual({ allowed: true })
+    limiter.recordFailure('192.168.1.9', t0)
+    limiter.recordFailure('192.168.1.9', t0 + 1000)
+    limiter.recordFailure('192.168.1.9', t0 + 2000)
+    const blocked = limiter.check('192.168.1.9', t0 + 3000)
+    expect(blocked.allowed).toBe(false)
+    limiter.reset('192.168.1.9')
+    expect(limiter.check('192.168.1.9', t0 + 3000)).toEqual({ allowed: true })
   })
 })

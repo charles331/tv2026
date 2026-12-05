@@ -14,7 +14,9 @@
  */
 
 import { execFile } from 'child_process'
+import { requestAppQuit, syncAppTray } from '../app/lifecycle'
 import { isPowerAction, powerCommand } from '../app/power'
+import { setSystemKeepAwake } from '../player/keepAwake'
 import { isMpvRemoteKey } from '@shared/mpvRemoteKey'
 import { isTvMode, refreshTvMode } from '../app/tvMode'
 import { isAbsolute, join as pathJoin } from 'path'
@@ -140,7 +142,7 @@ export const handlers: IpcHandlers = {
   [InvokeChannels.APP_POWER]: (req) => {
     assert(isObject(req) && isPowerAction(req.action), 'invalid power action')
     if (req.action === 'quit') {
-      app.quit()
+      requestAppQuit()
       return ok({ ok: true as const })
     }
     const cmd = powerCommand(req.action, process.platform)
@@ -152,15 +154,22 @@ export const handlers: IpcHandlers = {
     return ok({ ok: true as const })
   },
 
-  [InvokeChannels.APP_LOGIN_ITEM_GET]: () =>
-    ok({ enabled: app.getLoginItemSettings({ args: ['--tv'] }).openAtLogin }),
+  [InvokeChannels.APP_LOGIN_ITEM_GET]: () => {
+    const enabled =
+      app.getLoginItemSettings({ args: ['--tv'] }).openAtLogin ||
+      app.getLoginItemSettings({ args: ['--background'] }).openAtLogin
+    return ok({ enabled })
+  },
 
   [InvokeChannels.APP_LOGIN_ITEM_SET]: (req) => {
     assert(isObject(req) && typeof req.enabled === 'boolean', 'enabled must be a boolean')
     assert(process.platform === 'win32', 'only on Windows')
-    // Started by Windows: straight into TV mode (the mini PC on the TV).
-    app.setLoginItemSettings({ openAtLogin: req.enabled, args: ['--tv'] })
-    return ok({ enabled: app.getLoginItemSettings({ args: ['--tv'] }).openAtLogin })
+    const bg = settingsRepo.getSettings().startInBackground
+    const activeArgs = [bg ? '--background' : '--tv']
+    const otherArgs = [bg ? '--tv' : '--background']
+    app.setLoginItemSettings({ openAtLogin: false, args: otherArgs })
+    app.setLoginItemSettings({ openAtLogin: req.enabled, args: activeArgs })
+    return ok({ enabled: app.getLoginItemSettings({ args: activeArgs }).openAtLogin })
   },
 
   [InvokeChannels.APP_CHECK_UPDATES]: async () => ok(await checkForUpdatesNow()),
@@ -376,6 +385,21 @@ export const handlers: IpcHandlers = {
       )
       patch.remoteServerPort = v
     }
+    if ('minimizeToTray' in req) {
+      const v = optionalBoolean(req, 'minimizeToTray')
+      assert(v !== undefined, 'minimizeToTray must be a boolean')
+      patch.minimizeToTray = v
+    }
+    if ('remoteServerKeepAwake' in req) {
+      const v = optionalBoolean(req, 'remoteServerKeepAwake')
+      assert(v !== undefined, 'remoteServerKeepAwake must be a boolean')
+      patch.remoteServerKeepAwake = v
+    }
+    if ('startInBackground' in req) {
+      const v = optionalBoolean(req, 'startInBackground')
+      assert(v !== undefined, 'startInBackground must be a boolean')
+      patch.startInBackground = v
+    }
     const prevSourceType = settingsRepo.getSettings().sourceType
     if ('sourceType' in req) {
       const v = requireString(req, 'sourceType', 16)
@@ -392,6 +416,26 @@ export const handlers: IpcHandlers = {
         enabled: saved.remoteServerEnabled,
         port: saved.remoteServerPort
       })
+    }
+    if ('remoteServerEnabled' in patch || 'remoteServerKeepAwake' in patch) {
+      setSystemKeepAwake(
+        'remote-server',
+        saved.remoteServerEnabled && saved.remoteServerKeepAwake
+      )
+    }
+    if ('minimizeToTray' in patch || 'remoteServerEnabled' in patch) {
+      syncAppTray()
+    }
+    if ('startInBackground' in patch && process.platform === 'win32') {
+      const wasEnabled =
+        app.getLoginItemSettings({ args: ['--tv'] }).openAtLogin ||
+        app.getLoginItemSettings({ args: ['--background'] }).openAtLogin
+      if (wasEnabled) {
+        const activeArgs = [saved.startInBackground ? '--background' : '--tv']
+        const otherArgs = [saved.startInBackground ? '--tv' : '--background']
+        app.setLoginItemSettings({ openAtLogin: false, args: otherArgs })
+        app.setLoginItemSettings({ openAtLogin: true, args: activeArgs })
+      }
     }
     return ok(saved)
   },

@@ -156,6 +156,12 @@ export interface AppSettings {
   remoteServerEnabled: boolean
   /** TCP port of the LAN remote server (1024..65535, default 8765). */
   remoteServerPort: number
+  /** Hide the window in the system tray instead of quitting when closed (keeps phone remote alive). */
+  minimizeToTray: boolean
+  /** Keep the PC from sleeping (display may still sleep) while the phone remote server is enabled. */
+  remoteServerKeepAwake: boolean
+  /** When launching with Windows, start hidden in the tray (--background) instead of TV fullscreen (--tv). */
+  startInBackground: boolean
   /** Active IPTV source mode: Xtream Codes panel (default) or M3U playlist. */
   sourceType: SourceType
 }
@@ -179,6 +185,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   tvMode: false,
   remoteServerEnabled: false,
   remoteServerPort: 8765,
+  minimizeToTray: false,
+  remoteServerKeepAwake: false,
+  startInBackground: false,
   sourceType: 'xtream'
 }
 

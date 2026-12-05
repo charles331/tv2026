@@ -405,7 +405,7 @@ describe('RemoteServer HTTP + SSE + QR auth', () => {
     // Unauthenticated: / shows pairing prompt, /api/* returns 401
     const unauthRoot = await fetch(`${base}/`)
     expect(unauthRoot.status).toBe(200)
-    expect(await unauthRoot.text()).toContain('Appairage QR requis')
+    expect(await unauthRoot.text()).toContain('Appairage TV2026')
     expect((await fetch(`${base}/api/state`)).status).toBe(401)
     expect((await fetch(`${base}/pair?t=wrong-token`, { redirect: 'manual' })).status).toBe(403)
 

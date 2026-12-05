@@ -13,7 +13,9 @@ import { dirname, join } from 'path'
 export const SESSION_COOKIE_NAME = 'tv2026_remote'
 const SESSION_PURPOSE = 'tv2026-remote-session-v1'
 const MEDIA_TOKEN_PURPOSE = 'tv2026-remote-media-v1:'
-const COOKIE_MAX_AGE_SECS = 60 * 60 * 24 * 30 // 30 days
+const PIN_PURPOSE = 'tv2026-remote-pin-v1'
+/** 365-day sliding session cookie (refreshed on visits; instantly revoked on token rotation). */
+export const COOKIE_MAX_AGE_SECS = 60 * 60 * 24 * 365
 /** Default validity of a VLC media link (6 hours: covers long movies + pauses). */
 export const MEDIA_TOKEN_TTL_SECS = 6 * 60 * 60
 
@@ -104,6 +106,79 @@ export function generatePairingToken(): string {
 /** Derive the expected session cookie value from the active pairing token. */
 export function deriveSessionValue(token: string): string {
   return createHmac('sha256', token).update(SESSION_PURPOSE).digest('base64url')
+}
+
+/**
+ * Derive a 6-digit numeric pairing PIN from the active pairing token.
+ * Rotates automatically whenever the QR code is regenerated.
+ */
+export function derivePairingPin(token: string): string {
+  const num = createHmac('sha256', token).update(PIN_PURPOSE).digest().readUInt32BE(0) % 1_000_000
+  return String(num).padStart(6, '0')
+}
+
+/** True iff `provided` matches the 6-digit pairing PIN (ignoring spaces/hyphens). */
+export function isValidPairingPin(provided: string, token: string): boolean {
+  if (!token || !provided) return false
+  const clean = provided.replace(/[\s-]+/g, '')
+  if (!/^\d{6}$/.test(clean)) return false
+  return constantTimeEqual(clean, derivePairingPin(token))
+}
+
+/** True iff an `Authorization: Bearer <sessionValue>` header matches `token`. */
+export function isAuthorizedBearer(authHeader: string | undefined, token: string): boolean {
+  if (!token || !authHeader) return false
+  const m = /^Bearer\s+(\S+)$/i.exec(authHeader.trim())
+  if (!m?.[1]) return false
+  return constantTimeEqual(m[1], deriveSessionValue(token))
+}
+
+/** Simple in-memory rate limiter for 6-digit PIN pairing attempts (brute-force guard). */
+export class PinRateLimiter {
+  private readonly failures = new Map<string, number[]>()
+  private readonly maxAttempts: number
+  private readonly windowMs: number
+
+  constructor(maxAttempts = 5, windowMs = 5 * 60 * 1000) {
+    this.maxAttempts = maxAttempts
+    this.windowMs = windowMs
+  }
+
+  check(key: string, now = Date.now()): { allowed: true } | { allowed: false; retryAfterSecs: number } {
+    const recent = this.prune(key, now)
+    if (recent.length >= this.maxAttempts) {
+      const oldest = recent[0]!
+      const retryAfterSecs = Math.max(1, Math.ceil((oldest + this.windowMs - now) / 1000))
+      return { allowed: false, retryAfterSecs }
+    }
+    return { allowed: true }
+  }
+
+  recordFailure(key: string, now = Date.now()): void {
+    const recent = this.prune(key, now)
+    recent.push(now)
+    this.failures.set(key, recent)
+    // Cap tracked keys to avoid unbounded growth
+    if (this.failures.size > 128) {
+      const firstKey = this.failures.keys().next().value
+      if (firstKey !== undefined) this.failures.delete(firstKey)
+    }
+  }
+
+  reset(key?: string): void {
+    if (key) this.failures.delete(key)
+    else this.failures.clear()
+  }
+
+  private prune(key: string, now: number): number[] {
+    const list = this.failures.get(key)
+    if (!list) return []
+    const cutoff = now - this.windowMs
+    const recent = list.filter((ts) => ts > cutoff)
+    if (recent.length === 0) this.failures.delete(key)
+    else this.failures.set(key, recent)
+    return recent
+  }
 }
 
 /** Constant-time string comparison (UTF-8). */

@@ -28,6 +28,8 @@ export interface RemoteServerStatus {
   baseUrl: string | null
   /** Full QR pairing URL including the current secret token. */
   pairUrl: string | null
+  /** 6-digit numeric pairing PIN (fallback for iPhone PWA standalone / TV clients). */
+  pairingPin: string | null
   /** Alternative local URLs (other LAN interfaces + localhost for WSL2 dev). */
   altUrls: string[]
   /** Offline-generated inline SVG of the QR code encoding `pairUrl`. */

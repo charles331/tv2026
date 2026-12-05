@@ -48,16 +48,23 @@ import {
   type WatchProgress
 } from '@shared/index'
 import { isPowerAction, type PowerAction } from '../app/power'
+import { setSystemKeepAwake } from '../player/keepAwake'
 import {
   buildSessionSetCookie,
   constantTimeEqual,
+  derivePairingPin,
+  deriveSessionValue,
+  isAuthorizedBearer,
   isAuthorizedCookie,
+  isValidPairingPin,
   PairingTokenStore,
+  PinRateLimiter,
   signMediaToken,
   verifyMediaToken,
   type RemoteMediaType
 } from './auth'
 import { HlsTranscodeManager } from './hlsSession'
+import { APPLE_TOUCH_ICON_180_PNG, PWA_ICON_512_PNG } from './iconPng'
 import { proxyUpstreamMedia, safeUrlMediaFilename, serveLocalMediaFile } from './mediaStream'
 import { renderMobileAppHtml, renderUnpairedHtml } from './mobileAppHtml'
 import { pickLanUrls } from './network'
@@ -265,12 +272,18 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload)
 }
 
-function sendHtml(res: ServerResponse, status: number, html: string): void {
+function sendHtml(
+  res: ServerResponse,
+  status: number,
+  html: string,
+  extraHeaders?: Record<string, string>
+): void {
   res.writeHead(status, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
-    'X-Frame-Options': 'DENY'
+    'X-Frame-Options': 'DENY',
+    ...extraHeaders
   })
   res.end(html)
 }
@@ -337,6 +350,8 @@ export class RemoteServer {
   private hlsLockToken: LockToken | null = null
   private hlsLockAcquiring = false
   private hlsGeneration = 0
+  private activeMediaRequests = 0
+  private readonly pinLimiter = new PinRateLimiter(5, 5 * 60 * 1000)
 
   constructor(
     userDataDir: string | null = null,
@@ -348,7 +363,8 @@ export class RemoteServer {
     this.hlsManager =
       hlsManager ??
       new HlsTranscodeManager({
-        log: (level, message) => this.deps?.log(level, message)
+        log: (level, message) => this.deps?.log(level, message),
+        onActiveChange: (active) => setSystemKeepAwake('remote-hls', active)
       })
   }
 
@@ -402,6 +418,7 @@ export class RemoteServer {
   /** Rotate pairing secret, immediately revoking all paired phones. */
   regenerateToken(): RemoteServerStatus {
     this.tokenStore.regenerate()
+    this.pinLimiter.reset()
     this.cachedQrForUrl = null
     this.closeAllSse()
     this.abortAllProxies()
@@ -478,6 +495,7 @@ export class RemoteServer {
         port: this.desiredPort,
         baseUrl: null,
         pairUrl: null,
+        pairingPin: null,
         altUrls: [],
         qrSvg: null,
         connectedClients: 0,
@@ -501,6 +519,7 @@ export class RemoteServer {
       port: this.boundPort,
       baseUrl: primaryUrl,
       pairUrl,
+      pairingPin: derivePairingPin(token),
       altUrls,
       qrSvg: this.cachedQrForUrl.svg,
       connectedClients: this.sseClients.size,
@@ -580,6 +599,9 @@ export class RemoteServer {
     this.closeAllSse()
     this.abortAllProxies()
     this.stopAllHls()
+    this.activeMediaRequests = 0
+    setSystemKeepAwake('remote-media', false)
+    setSystemKeepAwake('remote-hls', false)
     const srv = this.server
     this.server = null
     if (!srv) return
@@ -625,7 +647,29 @@ export class RemoteServer {
     const path = url.pathname
     const token = this.tokenStore.getToken()
 
-    // 1. Public pairing route (validates QR token → sets HttpOnly cookie → redirects to /)
+    // 1. Public PWA icons (opaque PNGs for iOS Home Screen & Web App Manifest)
+    if (method === 'GET' && path === '/apple-touch-icon.png') {
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': String(APPLE_TOUCH_ICON_180_PNG.length),
+        'Cache-Control': 'public, max-age=86400',
+        'X-Content-Type-Options': 'nosniff'
+      })
+      res.end(APPLE_TOUCH_ICON_180_PNG)
+      return
+    }
+    if (method === 'GET' && path === '/icon-512.png') {
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': String(PWA_ICON_512_PNG.length),
+        'Cache-Control': 'public, max-age=86400',
+        'X-Content-Type-Options': 'nosniff'
+      })
+      res.end(PWA_ICON_512_PNG)
+      return
+    }
+
+    // 1b. Public pairing route (validates QR token → sets 365-day HttpOnly cookie → redirects to /)
     if (method === 'GET' && path === '/pair') {
       const provided = url.searchParams.get('t') ?? ''
       if (!constantTimeEqual(provided, token)) {
@@ -647,11 +691,103 @@ export class RemoteServer {
       return
     }
 
-    const authed = isAuthorizedCookie(req.headers.cookie, token)
+    // 1c. Public 6-digit PIN pairing route (fallback for iOS standalone PWA & TV clients, rate-limited)
+    if (method === 'POST' && path === '/pair-pin') {
+      const clientKey = req.socket.remoteAddress || 'unknown'
+      const rate = this.pinLimiter.check(clientKey)
+      if (!rate.allowed) {
+        sendJson(res, 429, {
+          error: `Trop de tentatives. Réessayez dans ${rate.retryAfterSecs} s.`
+        })
+        return
+      }
+      let body: Record<string, unknown>
+      try {
+        body = await readJsonBody(req)
+      } catch (e) {
+        if (isHttpError(e)) sendJson(res, e.status, { error: e.message })
+        else sendJson(res, 400, { error: 'Requête invalide.' })
+        return
+      }
+      const pin = typeof body.pin === 'string' ? body.pin : String(body.pin ?? '')
+      if (!isValidPairingPin(pin, token)) {
+        this.pinLimiter.recordFailure(clientKey)
+        sendJson(res, 403, { error: 'Code PIN incorrect. Vérifiez le code à 6 chiffres dans TV2026.' })
+        return
+      }
+      this.pinLimiter.reset(clientKey)
+      const payload = JSON.stringify({
+        ok: true,
+        ...(body.bearer === true ? { sessionToken: deriveSessionValue(token) } : {})
+      })
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Set-Cookie': buildSessionSetCookie(token),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY'
+      })
+      res.end(payload)
+      return
+    }
 
-    // 2. Root page: unpaired QR screen or full mobile PWA
+    const authed =
+      isAuthorizedCookie(req.headers.cookie, token) ||
+      isAuthorizedBearer(req.headers.authorization, token)
+
+    // 1d. Dynamic Web App Manifest: embeds `/?pair=<token>` ONLY for an already-paired Safari
+    //     so iOS "Add to Home Screen" opens authenticated immediately without cookie-isolation loss.
+    if (method === 'GET' && path === '/manifest.webmanifest') {
+      const manifest = {
+        name: 'TV2026',
+        short_name: 'TV2026',
+        description: 'Télécommande & lecteur LAN TV2026',
+        start_url: authed ? `/?pair=${encodeURIComponent(token)}` : '/',
+        scope: '/',
+        display: 'standalone',
+        background_color: '#0b0d12',
+        theme_color: '#0b0d12',
+        icons: [
+          { src: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png', purpose: 'any' },
+          { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }
+        ]
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/manifest+json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff'
+      })
+      res.end(JSON.stringify(manifest))
+      return
+    }
+
+    // 2. Root page: supports direct 200 OK pairing via `/?pair=<token>` (for iOS PWA start_url)
+    //    and refreshes the 365-day sliding cookie on every authenticated visit.
     if (method === 'GET' && path === '/') {
-      sendHtml(res, 200, authed ? renderMobileAppHtml() : renderUnpairedHtml())
+      const pairParam = url.searchParams.get('pair')
+      if (pairParam !== null) {
+        if (constantTimeEqual(pairParam, token)) {
+          sendHtml(res, 200, renderMobileAppHtml(), {
+            'Set-Cookie': buildSessionSetCookie(token)
+          })
+          return
+        }
+        sendHtml(
+          res,
+          200,
+          renderUnpairedHtml(
+            'Le QR code a changé dans TV2026. Saisissez le nouveau code à 6 chiffres affiché dans Réglages → Application.'
+          )
+        )
+        return
+      }
+      if (authed) {
+        sendHtml(res, 200, renderMobileAppHtml(), {
+          'Set-Cookie': buildSessionSetCookie(token)
+        })
+      } else {
+        sendHtml(res, 200, renderUnpairedHtml())
+      }
       return
     }
 
@@ -1215,7 +1351,10 @@ export class RemoteServer {
       const fallbackBase = this.getStatus().baseUrl ?? `http://127.0.0.1:${this.boundPort}`
       const origin = safeRequestOrigin(req, fallbackBase)
       const streamUrl = `${origin}/media/${encodeURIComponent(mediaToken)}/${encodeURIComponent(filename)}`
-      const vlcIosUrl = `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}&x-success=${encodeURIComponent(origin + '/')}`
+      const standalone = body.standalone === true
+      const vlcIosUrl = standalone
+        ? `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}`
+        : `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}&x-success=${encodeURIComponent(origin + '/')}`
       const vlcAndroidUrl = `intent://${streamUrl.replace(/^https?:\/\//i, '')}#Intent;scheme=http;type=video/*;package=org.videolan.vlc;end`
       deps.log(
         'info',
@@ -1319,8 +1458,12 @@ export class RemoteServer {
           audioOrder,
           userAgent,
           referrer,
-          onReleaseLock
+          onReleaseLock: () => {
+            onReleaseLock?.()
+            if (!this.hlsManager.getActiveSession()) setSystemKeepAwake('remote-hls', false)
+          }
         })
+        setSystemKeepAwake('remote-hls', true)
         const fallbackBase = this.getStatus().baseUrl ?? `http://127.0.0.1:${this.boundPort}`
         const origin = safeRequestOrigin(req, fallbackBase)
         sendJson(res, 200, {
@@ -1343,6 +1486,9 @@ export class RemoteServer {
       const body = await readJsonBody(req)
       const sid = typeof body.sessionId === 'string' ? body.sessionId : undefined
       const stopped = sid ? this.hlsManager.stop(sid) : (this.stopAllHls(), true)
+      if (stopped && !this.hlsManager.getActiveSession()) {
+        setSystemKeepAwake('remote-hls', false)
+      }
       if (stopped && this.hlsLockToken && !this.hlsManager.hasActiveRemoteSession()) {
         const tok = this.hlsLockToken
         this.hlsLockToken = null
@@ -1807,6 +1953,7 @@ export class RemoteServer {
     this.hlsGeneration++
     this.hlsLockAcquiring = false
     this.hlsManager.stopAll()
+    setSystemKeepAwake('remote-hls', false)
     const tok = this.hlsLockToken
     this.hlsLockToken = null
     if (tok) {
@@ -2095,7 +2242,14 @@ export class RemoteServer {
     }
 
     if (desc.localPath) {
-      await serveLocalMediaFile(req, res, desc.localPath)
+      this.activeMediaRequests++
+      setSystemKeepAwake('remote-media', true)
+      try {
+        await serveLocalMediaFile(req, res, desc.localPath)
+      } finally {
+        this.activeMediaRequests = Math.max(0, this.activeMediaRequests - 1)
+        if (this.activeMediaRequests === 0) setSystemKeepAwake('remote-media', false)
+      }
       return
     }
 
@@ -2120,6 +2274,8 @@ export class RemoteServer {
 
     const abortController = new AbortController()
     this.activeProxyAborts.add(abortController)
+    this.activeMediaRequests++
+    setSystemKeepAwake('remote-media', true)
     try {
       let target: StreamTarget
       try {
@@ -2140,6 +2296,8 @@ export class RemoteServer {
       })
     } finally {
       this.activeProxyAborts.delete(abortController)
+      this.activeMediaRequests = Math.max(0, this.activeMediaRequests - 1)
+      if (this.activeMediaRequests === 0) setSystemKeepAwake('remote-media', false)
       this.releaseProxyLease(deps, leaseGen)
     }
   }

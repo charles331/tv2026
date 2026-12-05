@@ -6,7 +6,7 @@
 import { settingsRepo } from '../store'
 import { effectiveTvMode, type LaunchFlags } from './launchFlags'
 
-let sessionFlags: LaunchFlags = { tv: false }
+let sessionFlags: LaunchFlags = { tv: false, background: false }
 let last: boolean | null = null
 const listeners = new Set<(on: boolean) => void>()
 

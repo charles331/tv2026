@@ -10,7 +10,7 @@
  */
 
 import { join } from 'path'
-import { app, BrowserWindow, screen, session, shell } from 'electron'
+import { app, BrowserWindow, Menu, nativeImage, screen, session, shell, Tray } from 'electron'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { initDatabase, closeDatabase, downloadsRepo, settingsRepo } from './store'
 import {
@@ -27,14 +27,69 @@ import { addRecording, backfillLibraryOnce } from './library/libraryFeed'
 import { reminderScheduler } from './reminders/ReminderScheduler'
 import { remoteServer } from './remoteServer/RemoteServer'
 import { wireRemoteServer } from './remoteServer/wire'
+import { APPLE_TOUCH_ICON_180_PNG } from './remoteServer/iconPng'
 import { initAutoUpdates } from './updater'
 import { appLog } from './log/logger'
 import { EventChannels } from '@shared/index'
 import { parseLaunchFlags } from './app/launchFlags'
+import {
+  isAppQuitting,
+  markAppQuitting,
+  registerTraySync,
+  requestAppQuit
+} from './app/lifecycle'
+import { releaseAllKeepAwake, setSystemKeepAwake } from './player/keepAwake'
 import { initTvMode, forceTvModeForSession, onTvModeChange, refreshTvMode } from './app/tvMode'
 
 let mainWindow: BrowserWindow | null = null
+let tray: Tray | null = null
 let unwireLock: (() => void) | null = null
+let startedInBackground = false
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function syncTray(): void {
+  const settings = settingsRepo.getSettings()
+  const shouldShowTray = settings.minimizeToTray || startedInBackground
+  if (!shouldShowTray) {
+    if (tray) {
+      tray.destroy()
+      tray = null
+    }
+    return
+  }
+  const status = remoteServer.getStatus()
+  if (!tray) {
+    const icon = nativeImage.createFromBuffer(APPLE_TOUCH_ICON_180_PNG).resize({
+      width: 16,
+      height: 16
+    })
+    tray = new Tray(icon)
+    tray.setToolTip('TV2026')
+    tray.on('click', () => showMainWindow())
+    tray.on('double-click', () => showMainWindow())
+  }
+  const remoteLabel =
+    status.running && status.baseUrl
+      ? `Télécommande active : ${status.baseUrl}`
+      : 'Télécommande téléphone désactivée'
+  tray.setToolTip(
+    status.running && status.baseUrl ? `TV2026 — ${status.baseUrl}` : 'TV2026'
+  )
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Ouvrir TV2026', click: () => showMainWindow() },
+      { label: remoteLabel, enabled: false },
+      { type: 'separator' },
+      { label: 'Quitter TV2026', click: () => requestAppQuit() }
+    ])
+  )
+}
 
 /** Restrictive CSP applied to every renderer response. */
 function installCsp(): void {
@@ -90,7 +145,17 @@ function createWindow(): void {
     }
   })
 
-  mainWindow.on('ready-to-show', () => mainWindow?.show())
+  mainWindow.on('ready-to-show', () => {
+    if (!startedInBackground) mainWindow?.show()
+  })
+
+  mainWindow.on('close', (event) => {
+    if (!isAppQuitting() && settingsRepo.getSettings().minimizeToTray) {
+      event.preventDefault()
+      mainWindow?.hide()
+      syncTray()
+    }
+  })
 
   // Never leave an orphan mpv process when the window goes away.
   mainWindow.on('closed', () => {
@@ -131,11 +196,9 @@ if (!gotLock) {
 } else {
   app.on('second-instance', (_event, argv) => {
     // The mini PC's shortcut (--tv) launched while the app already runs.
-    if (parseLaunchFlags(argv).tv) forceTvModeForSession()
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.focus()
-    }
+    const flags = parseLaunchFlags(argv)
+    if (flags.tv) forceTvModeForSession()
+    if (!flags.background) showMainWindow()
   })
 
   app.whenReady().then(() => {
@@ -194,13 +257,37 @@ if (!gotLock) {
     playerController.attachProgress(createProgressSink(rawEmit))
     playerController.attachRecordingSink(addRecording)
 
+    const launchFlags = parseLaunchFlags(process.argv)
+    startedInBackground = launchFlags.background
+
     // Wire the optional LAN phone remote server (opt-in via Réglages).
-    wireRemoteServer(rawEmit)
+    const remoteEmit: typeof rawEmit = (channel, payload) => {
+      // If the user pilots TV UI (D-pad / TV search) while minimized to tray, reveal the window.
+      if (
+        (channel === EventChannels.REMOTE_WEB_NAV || channel === EventChannels.REMOTE_WEB_SEARCH) &&
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        !mainWindow.isVisible()
+      ) {
+        showMainWindow()
+      }
+      if (channel === EventChannels.REMOTE_SERVER_STATUS) {
+        syncTray()
+      }
+      rawEmit(channel, payload)
+    }
+    wireRemoteServer(remoteEmit)
     const initialSettings = settingsRepo.getSettings()
     void remoteServer.configure({
       enabled: initialSettings.remoteServerEnabled,
       port: initialSettings.remoteServerPort
     })
+    setSystemKeepAwake(
+      'remote-server',
+      initialSettings.remoteServerEnabled && initialSettings.remoteServerKeepAwake
+    )
+    registerTraySync(syncTray)
+    syncTray()
 
     // Wire + start the reminder/recording scheduler: native notifications at
     // start−lead, scheduled headless recordings (padding + ConnectionLock +
@@ -216,7 +303,7 @@ if (!gotLock) {
     createWindow()
 
     // TV mode (setting or --tv): full screen + renderer notified on every change.
-    initTvMode(parseLaunchFlags(process.argv))
+    initTvMode(launchFlags)
     const emitTv = makeEmitter(getWindows)
     playerController.attachTvSupport({
       confDir: app.getPath('userData'),
@@ -248,7 +335,9 @@ if (!gotLock) {
     })
     onTvModeChange((on) => {
       playerController.setTvMode(on)
-      mainWindow?.setFullScreen(on)
+      if (mainWindow && (!startedInBackground || mainWindow.isVisible())) {
+        mainWindow.setFullScreen(on)
+      }
       emitTv(EventChannels.APP_TV_MODE, { tvMode: on })
     })
     refreshTvMode()
@@ -265,11 +354,17 @@ if (!gotLock) {
 }
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
+  if (process.platform !== 'darwin' && (!tray || isAppQuitting())) app.quit()
 })
 
-// Graceful shutdown: release the shared connection, tear down IPC + DB.
+// Graceful shutdown: release the shared connection, tear down IPC + DB + Tray.
 app.on('before-quit', () => {
+  markAppQuitting()
+  if (tray) {
+    tray.destroy()
+    tray = null
+  }
+  releaseAllKeepAwake()
   void remoteServer.stop()
   reminderScheduler.stop()
   playerController.disposeForShutdown()
