@@ -238,7 +238,11 @@ export function validateTizenApp(appDir = APP_DIR) {
 
   for (const entry of entries) {
     if (entry.name === 'js/loader.js') {
-      const stamped = entry.data.toString('utf8').replace('__TV2026_EMBEDDED_HASH__', embeddedHash)
+      const rawLoader = entry.data.toString('utf8')
+      if (!rawLoader.includes('__TV2026_EMBEDDED_HASH__')) {
+        throw new Error('js/loader.js ne contient pas le marqueur __TV2026_EMBEDDED_HASH__.')
+      }
+      const stamped = rawLoader.replace('__TV2026_EMBEDDED_HASH__', embeddedHash)
       entry.data = Buffer.from(stamped, 'utf8')
     }
   }

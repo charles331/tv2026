@@ -632,42 +632,83 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
     expect(bundle.scripts.xtream).toContain('TV2026Xtream')
     expect(bundle.scripts.app).toContain('__TV2026_APP_BOOTED__')
 
-    // 3. Simulate loader.js crash-loop self-healing (booting flag left behind -> wipes OTA & loads embedded)
+    // 3. Simulate full 3-boot cycle against a broken remote OTA bundle (must NEVER infinite-loop)
     const store = new Map<string, string>()
-    store.set('tv2026_tizen_ota_booting', 'badhash12345678')
-    store.set('tv2026_tizen_ota_v1', JSON.stringify({ hash: 'badhash12345678' }))
-    const loadedSrcs: string[] = []
+    store.set(
+      'tv2026_tizen_conn_v1',
+      JSON.stringify({ serverUrl: 'http://192.168.1.54:8765', sessionToken: 'tok123' })
+    )
     const localStorage = {
       getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
       setItem: (k: string, v: string) => void store.set(k, String(v)),
       removeItem: (k: string) => void store.delete(k)
     }
-    const documentMock = {
-      createElement: () => ({ src: '', onload: null as (() => void) | null, onerror: null }),
-      body: {
-        appendChild: (el: { src: string; onload: (() => void) | null }) => {
-          loadedSrcs.push(el.src)
-          if (el.onload) el.onload()
+    const brokenBundle = {
+      hash: 'deadbeef12345678',
+      css: 'body{}',
+      bodyHtml: '<div>broken</div>',
+      scripts: { xtream: '', api: '', avplay: '', app: '/* fails to set __TV2026_APP_BOOTED__ */' }
+    }
+    const loaderSource = fs.readFileSync(path.join(tizenDir, 'js/loader.js'), 'utf8')
+
+    const runLoaderBoot = async () => {
+      const loadedSrcs: string[] = []
+      const reload = vi.fn()
+      const rootEl = { innerHTML: '' }
+      const baseCssEl = { disabled: false }
+      const documentMock = {
+        getElementById: (id: string) =>
+          id === 'tv2026Root' ? rootEl : id === 'tv2026BaseCss' ? baseCssEl : null,
+        head: { appendChild: vi.fn() },
+        createElement: () => ({
+          id: '',
+          src: '',
+          textContent: '',
+          onload: null as (() => void) | null,
+          onerror: null
+        }),
+        body: {
+          appendChild: (el: { src: string; onload: (() => void) | null }) => {
+            if (el.src) {
+              loadedSrcs.push(el.src)
+              if (el.onload) el.onload()
+            }
+          }
         }
       }
+      const win: Record<string, unknown> = { localStorage, location: { reload } }
+      const ctx = vm.createContext({
+        window: win,
+        document: documentMock,
+        localStorage,
+        fetch: async () => ({ ok: true, status: 200, json: async () => brokenBundle }),
+        setTimeout,
+        clearTimeout,
+        Promise,
+        JSON,
+        Boolean,
+        Error
+      })
+      vm.runInContext(loaderSource, ctx)
+      await new Promise((r) => setTimeout(r, 25))
+      return { loadedSrcs, reload }
     }
-    const win: Record<string, unknown> = { localStorage, location: { reload: vi.fn() } }
-    const ctx = vm.createContext({
-      window: win,
-      document: documentMock,
-      localStorage,
-      fetch: vi.fn(),
-      setTimeout,
-      clearTimeout,
-      Promise,
-      JSON,
-      Boolean,
-      Error
-    })
-    vm.runInContext(fs.readFileSync(path.join(tizenDir, 'js/loader.js'), 'utf8'), ctx)
-    await new Promise((r) => setTimeout(r, 20))
-    expect(store.has('tv2026_tizen_ota_v1')).toBe(false)
+
+    // Boot 1: tries broken remote bundle -> detects __TV2026_APP_BOOTED__=false -> marks FAILED+BOOTING & reloads once
+    const b1 = await runLoaderBoot()
+    expect(b1.reload).toHaveBeenCalledTimes(1)
+    expect(store.get('tv2026_tizen_ota_failed_v1')).toBe('deadbeef12345678')
+    expect(store.get('tv2026_tizen_ota_booting')).toBe('deadbeef12345678')
+
+    // Boot 2 (immediate reload): sees BOOTING_KEY -> clears BOOTING_KEY, boots embedded directly, 0 reloads
+    const b2 = await runLoaderBoot()
+    expect(b2.reload).not.toHaveBeenCalled()
     expect(store.has('tv2026_tizen_ota_booting')).toBe(false)
-    expect(loadedSrcs).toEqual(['js/xtream.js', 'js/api.js', 'js/avplay.js', 'js/app.js'])
+    expect(b2.loadedSrcs).toEqual(['js/xtream.js', 'js/api.js', 'js/avplay.js', 'js/app.js'])
+
+    // Boot 3 (later TV relaunch with same broken PC): skips blacklisted hash cleanly, boots embedded, 0 reloads
+    const b3 = await runLoaderBoot()
+    expect(b3.reload).not.toHaveBeenCalled()
+    expect(b3.loadedSrcs).toEqual(['js/xtream.js', 'js/api.js', 'js/avplay.js', 'js/app.js'])
   })
 })
