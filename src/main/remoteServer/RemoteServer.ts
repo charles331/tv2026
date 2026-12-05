@@ -403,8 +403,24 @@ export class RemoteServer {
 
   /** Push updated player state/position to all connected phones over SSE. */
   notifyPlayerChanged(): void {
-    if (this.sseClients.size === 0 || !this.deps) return
-    this.broadcastSse('player', this.deps.player.getStatus())
+    if (!this.deps) return
+    const st = this.deps.player.getStatus()
+    // TV playback takes priority over phone VLC proxy: immediately release the
+    // single provider ConnectionLock (even if Safari is backgrounded / 0 SSE clients).
+    if (
+      st.source === 'stream' &&
+      (st.state === 'loading' ||
+        st.state === 'reconnecting' ||
+        st.state === 'playing' ||
+        st.state === 'paused') &&
+      (this.proxyLockToken !== null ||
+        this.proxyLockAcquiring !== null ||
+        this.activeProxyAborts.size > 0)
+    ) {
+      this.abortAllProxies()
+    }
+    if (this.sseClients.size === 0) return
+    this.broadcastSse('player', st)
   }
 
   private broadcastSse(event: string, data: unknown): void {
@@ -611,7 +627,16 @@ export class RemoteServer {
 
     // 2b. Ephemeral HMAC-signed media route for external phone players (VLC)
     if ((method === 'GET' || method === 'HEAD') && path.startsWith('/media/')) {
-      await this.handleMediaStream(method, path, token, req, res, deps)
+      try {
+        await this.handleMediaStream(method, path, token, req, res, deps)
+      } catch (e) {
+        deps.log('warn', `Télécommande /media : ${scrubSecrets((e as Error).message || 'erreur')}`)
+        if (!res.headersSent && !res.destroyed) {
+          sendJson(res, 500, { error: 'Erreur interne.' })
+        } else if (!res.destroyed && !res.writableEnded) {
+          res.destroy()
+        }
+      }
       return
     }
 
@@ -1506,6 +1531,7 @@ export class RemoteServer {
 
   private abortAllProxies(): void {
     this.proxyGeneration++
+    this.proxyLockAcquiring = null
     if (this.proxyReleaseTimer) {
       clearTimeout(this.proxyReleaseTimer)
       this.proxyReleaseTimer = null
@@ -1591,7 +1617,7 @@ export class RemoteServer {
         }, PROXY_LOCK_ACQUIRE_TIMEOUT_MS)
         timer.unref?.()
       })
-      this.proxyLockAcquiring = Promise.race([rawAcquire, timeoutP])
+      const acquiring = Promise.race([rawAcquire, timeoutP])
         .then((tok) => {
           if (tok && gen === this.proxyGeneration) {
             this.proxyLockToken = tok
@@ -1601,8 +1627,11 @@ export class RemoteServer {
           return null
         })
         .finally(() => {
-          this.proxyLockAcquiring = null
+          if (this.proxyLockAcquiring === acquiring) {
+            this.proxyLockAcquiring = null
+          }
         })
+      this.proxyLockAcquiring = acquiring
     }
 
     const tok = await this.proxyLockAcquiring

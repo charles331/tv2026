@@ -1237,13 +1237,18 @@ $('vlcCopyBtn').onclick = async () => {
   } catch {}
   const ta = document.createElement('textarea');
   ta.value = lastVlcStreamUrl;
+  ta.readOnly = true;
+  ta.setAttribute('contenteditable', 'false');
   ta.style.position = 'fixed';
   ta.style.opacity = '0';
   document.body.appendChild(ta);
+  ta.focus();
   ta.select();
-  try { document.execCommand('copy'); toast('Lien copié dans le presse-papiers'); }
-  catch { toast('Copiez le lien affiché ci-dessous'); }
+  ta.setSelectionRange(0, ta.value.length);
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch {}
   ta.remove();
+  toast(copied ? 'Lien copié dans le presse-papiers' : 'Copiez le lien affiché ci-dessous');
 };
 $('openPower').onclick = () => $('powerSheet').classList.add('open');
 $('closePower').onclick = closeSheets;

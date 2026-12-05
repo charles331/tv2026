@@ -7,7 +7,12 @@ import vm from 'vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PlayerStatus } from '@shared/index'
 import { ConnectionLock } from '@main/lock/ConnectionLock'
-import { parseByteRange, safeUrlMediaFilename, videoMimeType } from '@main/remoteServer/mediaStream'
+import {
+  parseByteRange,
+  safeMediaContentType,
+  safeUrlMediaFilename,
+  videoMimeType
+} from '@main/remoteServer/mediaStream'
 import { renderMobileAppHtml } from '@main/remoteServer/mobileAppHtml'
 import { RemoteServer, type RemoteServerDeps } from '@main/remoteServer/RemoteServer'
 
@@ -39,10 +44,12 @@ async function startUpstreamStub(
   bodyText: string,
   opts: {
     statusOverride?: number
+    contentType?: string
     onRequest?: (req: IncomingMessage) => void
   } = {}
 ): Promise<{ url: string; close: () => Promise<void> }> {
   const buf = Buffer.from(bodyText, 'utf8')
+  const ct = opts.contentType ?? 'video/x-matroska'
   const srv = createServer((req, res) => {
     opts.onRequest?.(req)
     if (opts.statusOverride) {
@@ -61,7 +68,7 @@ async function startUpstreamStub(
       if (parsed) {
         const slice = buf.subarray(parsed.start, parsed.end + 1)
         res.writeHead(206, {
-          'Content-Type': 'video/x-matroska',
+          'Content-Type': ct,
           'Content-Length': String(slice.length),
           'Content-Range': `bytes ${parsed.start}-${parsed.end}/${buf.length}`,
           'Accept-Ranges': 'bytes'
@@ -72,7 +79,7 @@ async function startUpstreamStub(
       }
     }
     res.writeHead(200, {
-      'Content-Type': 'video/x-matroska',
+      'Content-Type': ct,
       'Content-Length': String(buf.length),
       'Accept-Ranges': 'bytes'
     })
@@ -281,6 +288,9 @@ describe('mediaStream pure helpers', () => {
     expect(videoMimeType('unknown')).toBe('application/octet-stream')
     expect(safeUrlMediaFilename('Silo — S01E01 (Été)', '.MKV')).toBe('Silo_S01E01_Ete.mkv')
     expect(safeUrlMediaFilename('///', '')).toBe('video.mkv')
+    expect(safeMediaContentType('text/html; charset=utf-8', 'mkv')).toBe('video/x-matroska')
+    expect(safeMediaContentType('image/svg+xml', 'mp4')).toBe('video/mp4')
+    expect(safeMediaContentType('video/mp4; codecs=avc1', 'mkv')).toBe('video/mp4')
   })
 })
 
@@ -461,6 +471,123 @@ describe('RemoteServer VLC media links & streaming', () => {
     const text = await res.text()
     expect(text).not.toContain('secretUser')
     expect(text).not.toContain('secretPass')
+  })
+
+  it('sanitizes malicious upstream Content-Type and enforces CSP sandbox on /media/*', async () => {
+    const localFile = makeTempFile('local-csp.mkv', 'abcdef')
+    const upstream = await startUpstreamStub('<script>alert(1)</script>', {
+      contentType: 'text/html; charset=utf-8'
+    })
+    const { baseUrl, cookie } = await startPairedServer(
+      makeDeps({
+        localFile,
+        upstreamTarget: () => ({ url: upstream.url })
+      })
+    )
+
+    // Remote proxy response must rewrite text/html → video/x-matroska and set CSP sandbox
+    const remoteLinkRes = await fetch(`${baseUrl}/api/media-link`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'movie', id: 43 })
+    })
+    const { streamUrl: remoteUrl } = (await remoteLinkRes.json()) as { streamUrl: string }
+    const remoteRes = await fetch(remoteUrl)
+    expect(remoteRes.status).toBe(200)
+    expect(remoteRes.headers.get('content-type')).toBe('video/x-matroska')
+    expect(remoteRes.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+
+    // Local file response must also set CSP sandbox
+    const localLinkRes = await fetch(`${baseUrl}/api/media-link`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'library', id: 10 })
+    })
+    const { streamUrl: localUrl } = (await localLinkRes.json()) as { streamUrl: string }
+    const localRes = await fetch(localUrl)
+    expect(localRes.status).toBe(200)
+    expect(localRes.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+  })
+
+  it('releases ConnectionLock immediately when TV starts streaming (no deadlock, even with 0 SSE clients)', async () => {
+    const localFile = makeTempFile('unused3.mkv', 'x')
+    const upstream = await startUpstreamStub('0123456789')
+    const lock = new ConnectionLock()
+    let tvState: PlayerStatus = { ...IDLE_PLAYER }
+    const { srv, baseUrl, cookie } = await startPairedServer(
+      makeDeps({
+        localFile,
+        playerStatus: () => tvState,
+        upstreamTarget: () => ({ url: upstream.url }),
+        lock
+      })
+    )
+
+    const linkRes = await fetch(`${baseUrl}/api/media-link`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'movie', id: 43 })
+    })
+    const { streamUrl } = (await linkRes.json()) as { streamUrl: string }
+
+    // Phone reads stream → RemoteServer now holds ConnectionLock during the 3s grace window
+    const r1 = await fetch(streamUrl)
+    expect(r1.status).toBe(200)
+    expect(await r1.text()).toBe('0123456789')
+    expect(lock.current()).toBe('playback')
+
+    // TV transitions to loading a provider stream and calls notifyPlayerChanged() BEFORE acquire()
+    tvState = { ...IDLE_PLAYER, state: 'loading', source: 'stream' }
+    srv.notifyPlayerChanged()
+
+    // Lock must be free immediately so PlayerController never deadlocks
+    expect(lock.isBusy()).toBe(false)
+    const tvTok = await lock.acquire('playback')
+    lock.release(tvTok)
+  })
+
+  it('does not poison a new VLC lock acquisition after abortAllProxies() cancels an earlier waiter', async () => {
+    const localFile = makeTempFile('unused4.mkv', 'x')
+    const upstream = await startUpstreamStub('hello-vlc')
+    const lock = new ConnectionLock()
+    let tvState: PlayerStatus = { ...IDLE_PLAYER }
+    const { srv, baseUrl, cookie } = await startPairedServer(
+      makeDeps({
+        localFile,
+        playerStatus: () => tvState,
+        upstreamTarget: () => ({ url: upstream.url }),
+        lock
+      })
+    )
+
+    const linkRes = await fetch(`${baseUrl}/api/media-link`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'movie', id: 43 })
+    })
+    const { streamUrl } = (await linkRes.json()) as { streamUrl: string }
+
+    // Hold lock with a download that yields slowly
+    const dlTok = await lock.acquire('download')
+    // Start request 1 which queues on lock.acquire('playback')
+    const req1Promise = fetch(streamUrl)
+    await new Promise((r) => setTimeout(r, 25))
+    expect(lock.waiting).toBe(1)
+
+    // TV briefly interrupts (abortAllProxies clears proxyLockAcquiring), then returns to idle
+    tvState = { ...IDLE_PLAYER, state: 'loading', source: 'stream' }
+    srv.notifyPlayerChanged()
+    tvState = { ...IDLE_PLAYER }
+
+    // Now start request 2 BEFORE download releases dlTok (so req1's stale acquire is still pending)
+    const req2Promise = fetch(streamUrl)
+    await new Promise((r) => setTimeout(r, 25))
+    lock.release(dlTok)
+
+    const [res1, res2] = await Promise.all([req1Promise, req2Promise])
+    expect(res1.status).toBe(409)
+    expect(res2.status).toBe(200)
+    expect(await res2.text()).toBe('hello-vlc')
   })
 
   it('renders syntactically valid mobile app inline JavaScript with VLC controls', () => {
