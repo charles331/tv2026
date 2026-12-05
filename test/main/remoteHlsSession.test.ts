@@ -15,6 +15,7 @@ import {
   HlsTranscodeManager,
   isSafeHlsAssetName,
   pickDefaultAudioTrack,
+  sanitizeFfmpegStderr,
   sanitizeHttpHeaderValue
 } from '@main/remoteServer/hlsSession'
 import { renderMobileAppHtml } from '@main/remoteServer/mobileAppHtml'
@@ -305,9 +306,15 @@ describe('HLS pure helpers', () => {
       referrer: 'https://ref.test/\r\nX: 1'
     })
     expect(remoteLive).not.toContain('-ss')
+    expect(remoteLive).toContain('-protocol_whitelist')
+    expect(remoteLive).toContain('http,https,tcp,tls,crypto')
     expect(remoteLive).toContain('MyUA Bad')
     expect(remoteLive).toContain('Referer: https://ref.test/ X: 1\r\n')
     expect(remoteLive).toContain('delete_segments+independent_segments+temp_file')
+    expect(localH264).not.toContain('-protocol_whitelist')
+    expect(
+      sanitizeFfmpegStderr('Error opening http://provider.test:8080/secretUser/secretPass/123.mkv')
+    ).toBe('Error opening [url]')
   })
 })
 
@@ -467,6 +474,45 @@ describe('RemoteServer Safari HLS integration', () => {
 
       const gone = await fetch(body.playlistUrl)
       expect(gone.status).toBe(404)
+    },
+    20_000
+  )
+
+  runIfFfmpeg(
+    'never leaks upstream URL or M3U credentials in 502 responses or logs when ffmpeg fails',
+    async () => {
+      const dir = makeTempDir()
+      const srv404 = createServer((_req, res) => {
+        res.writeHead(404)
+        res.end('not found')
+      })
+      await new Promise<void>((resolve) => srv404.listen(0, '127.0.0.1', () => resolve()))
+      stubHttpServers.push(srv404)
+      const port = (srv404.address() as AddressInfo).port
+      const secretUrl = `http://127.0.0.1:${port}/secretUser/secretPass/private.mkv`
+
+      const logs: string[] = []
+      const deps = makeDeps({
+        localFile: join(dir, 'none.mkv'),
+        upstreamUrl: () => secretUrl
+      })
+      deps.log = (_lvl, msg) => logs.push(msg)
+
+      const { baseUrl, cookie } = await startPairedServer(deps)
+      const failRes = await fetch(`${baseUrl}/api/hls/start`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'movie', id: 43 })
+      })
+      expect(failRes.status).toBe(502)
+      const errText = await failRes.text()
+      expect(errText).not.toContain('secretUser')
+      expect(errText).not.toContain('secretPass')
+      expect(errText).not.toContain(`127.0.0.1:${port}`)
+      for (const line of logs) {
+        expect(line).not.toContain('secretUser')
+        expect(line).not.toContain('secretPass')
+      }
     },
     20_000
   )

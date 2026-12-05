@@ -117,6 +117,11 @@ export function chooseHlsVideoMode(videoCodec: string | null, local: boolean): H
   return 'transcode-h264'
 }
 
+/** Scrub both known credentials and any raw HTTP(S) URLs from ffmpeg stderr lines. */
+export function sanitizeFfmpegStderr(text: string): string {
+  return scrubSecrets(text).replace(/\bhttps?:\/\/\S+/gi, '[url]')
+}
+
 /** Build the argv list passed directly to `spawn(ffmpeg, args)` (never through a shell). */
 export function buildFfmpegHlsArgs(opts: {
   source: string
@@ -132,6 +137,7 @@ export function buildFfmpegHlsArgs(opts: {
   const args: string[] = ['-hide_banner', '-loglevel', 'warning', '-nostdin']
 
   if (!opts.local) {
+    args.push('-protocol_whitelist', 'http,https,tcp,tls,crypto')
     args.push('-user_agent', sanitizeHttpHeaderValue(opts.userAgent || 'tv2026'))
     if (opts.referrer) {
       const ref = sanitizeHttpHeaderValue(opts.referrer)
@@ -218,7 +224,7 @@ export async function probeLocalMedia(
       execFile(
         ffprobeBin,
         ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
-        { timeout: FFPROBE_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 },
+        { timeout: FFPROBE_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
         (err, out) => {
           if (err) reject(err)
           else resolve(out)
@@ -364,13 +370,31 @@ export class HlsTranscodeManager {
       referrer: input.referrer
     })
 
-    const proc = spawn(ffmpegBin, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+    const proc = spawn(ffmpegBin, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
     const stderrLines: string[] = []
-    proc.stderr?.on('data', (chunk: Buffer) => {
-      const txt = scrubSecrets(chunk.toString('utf8')).trim()
-      if (!txt) return
-      stderrLines.push(txt)
+    let stderrBuf = ''
+    const pushStderrLine = (raw: string): void => {
+      const clean = sanitizeFfmpegStderr(raw).trim()
+      if (!clean) return
+      stderrLines.push(clean)
       if (stderrLines.length > 8) stderrLines.shift()
+    }
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      stderrBuf += chunk.toString('utf8')
+      const parts = stderrBuf.split(/\r?\n/)
+      stderrBuf = parts.pop() ?? ''
+      for (const line of parts) pushStderrLine(line)
+      // Cap unbounded single-line buffers safely
+      if (stderrBuf.length > 4096) {
+        pushStderrLine(stderrBuf)
+        stderrBuf = ''
+      }
+    })
+    proc.stderr?.on('end', () => {
+      if (stderrBuf) {
+        pushStderrLine(stderrBuf)
+        stderrBuf = ''
+      }
     })
 
     const info: HlsSessionInfo = {
@@ -561,7 +585,7 @@ export class HlsTranscodeManager {
   ): Promise<void> {
     const manifestPath = join(session.dir, 'index.m3u8')
     const expectedSegRe =
-      session.info.videoMode === 'copy-fmp4' ? /seg_00000\.m4s/ : /seg_00000\.ts/
+      session.info.videoMode === 'copy-fmp4' ? /seg_\d{5}\.m4s/ : /seg_\d{5}\.ts/
     const deadline = Date.now() + this.startupTimeoutMs
 
     while (Date.now() < deadline) {
@@ -578,11 +602,13 @@ export class HlsTranscodeManager {
       }
       if (session.exited) {
         const detail = stderrLines.slice(-2).join(' ').slice(0, 180)
-        throw new Error(
-          detail
-            ? `Échec de la préparation vidéo (ffmpeg) : ${detail}`
-            : 'Échec de la préparation vidéo (ffmpeg).'
-        )
+        if (detail) {
+          this.log?.('warn', `Télécommande Safari HLS (ffmpeg) : ${detail}`)
+        }
+        if (!session.info.local) {
+          throw new Error('Flux indisponible auprès du fournisseur.')
+        }
+        throw new Error('Échec de la préparation vidéo (ffmpeg).')
       }
       await new Promise<void>((resolve) => setTimeout(resolve, 150))
     }

@@ -2025,8 +2025,8 @@ export class RemoteServer {
       return
     }
 
-    // If an older phone remote HLS session holds the lock, release it so VLC can take over.
-    if (this.hlsManager.hasActiveRemoteSession() || this.hlsLockToken) {
+    // If an older phone remote HLS session holds or is acquiring the lock, release it so VLC can take over.
+    if (this.hlsManager.hasActiveRemoteSession() || this.hlsLockToken || this.hlsLockAcquiring) {
       this.stopAllHls()
     }
 

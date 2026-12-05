@@ -35,7 +35,7 @@ function bundledCandidates(base: 'ffmpeg' | 'ffprobe'): string[] {
 function probePath(base: 'ffmpeg' | 'ffprobe'): string | null {
   const exe = exeName(base)
   try {
-    execFileSync(exe, ['-version'], { stdio: 'ignore', timeout: 4000 })
+    execFileSync(exe, ['-version'], { stdio: 'ignore', timeout: 4000, windowsHide: true })
     return exe
   } catch {
     return null

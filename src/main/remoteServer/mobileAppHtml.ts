@@ -918,13 +918,14 @@ function stopHlsPlayback(notifyServer = true) {
     v.removeAttribute('src');
     try { v.load(); } catch {}
   }
-  const sid = S.hls?.sessionId;
+  const hadStarted = Boolean(S.hls?.started);
+  const sid = S.hls?.sessionId || null;
   S.hls = null;
-  if (notifyServer && sid) {
+  if (notifyServer && hadStarted) {
     void fetch('/api/hls/stop', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionId: sid }),
+      body: JSON.stringify(sid ? { sessionId: sid } : {}),
       keepalive: true
     }).catch(() => {});
   }
@@ -934,19 +935,32 @@ async function watchInSafari(payload, opts = {}) {
   const mySeq = ++hlsReqSeq;
   const keepOpen = opts.keepOpen === true;
   if (!keepOpen) closeSheets();
-  $('hlsTitle').textContent = opts.titleHint || 'Préparation…';
-  $('hlsBadge').textContent = 'Préparation vidéo (ffmpeg)…';
-  $('hlsBadge').className = 'badge';
-  $('hlsStatus').style.display = 'block';
-  $('hlsStatus').className = 'hls-note';
-  $('hlsStatus').textContent = 'Préparation du flux Safari sur le PC (1 à 3 secondes)…';
+  $('hlsTitle').textContent = opts.titleHint || 'Lecture sur le téléphone';
   $('hlsSeekWrap').style.display = 'none';
   $('hlsAudioWrap').style.display = 'none';
   const v = $('hlsVideo');
   try { v.pause(); } catch {}
   v.removeAttribute('src');
   try { v.load(); } catch {}
-  S.hls = { payload, sessionId: null, startSecs: opts.startSecs || 0, durationSecs: null, audioTracks: [], selectedAudio: 0, live: payload.type === 'live', local: false };
+
+  const canNativeHls = Boolean(v.canPlayType('application/vnd.apple.mpegurl') || v.canPlayType('application/x-mpegURL'));
+  if (!canNativeHls) {
+    S.hls = { payload, sessionId: null, started: false, startSecs: 0, durationSecs: null, audioTracks: [], selectedAudio: 0, live: payload.type === 'live', local: false };
+    $('hlsBadge').textContent = 'Safari iOS / Mac requis';
+    $('hlsBadge').className = 'badge';
+    $('hlsStatus').style.display = 'block';
+    $('hlsStatus').className = 'hls-note';
+    $('hlsStatus').textContent = 'Ce navigateur ne lit pas le HLS nativement (Safari iPhone/iPad/Mac requis). Touchez « Ouvrir dans VLC » ci-dessous.';
+    $('hlsSheet').classList.add('open');
+    return;
+  }
+
+  $('hlsBadge').textContent = 'Préparation vidéo (ffmpeg)…';
+  $('hlsBadge').className = 'badge';
+  $('hlsStatus').style.display = 'block';
+  $('hlsStatus').className = 'hls-note';
+  $('hlsStatus').textContent = 'Préparation du flux Safari sur le PC (1 à 3 secondes)…';
+  S.hls = { payload, sessionId: null, started: true, startSecs: opts.startSecs || 0, durationSecs: null, audioTracks: [], selectedAudio: 0, live: payload.type === 'live', local: false };
   $('hlsSheet').classList.add('open');
 
   try {
@@ -954,11 +968,22 @@ async function watchInSafari(payload, opts = {}) {
     if (typeof opts.startSecs === 'number' && opts.startSecs > 0) reqBody.startSecs = Math.floor(opts.startSecs);
     if (typeof opts.audioOrder === 'number' && opts.audioOrder >= 0) reqBody.audioOrder = opts.audioOrder;
     const r = await post('/api/hls/start', reqBody);
-    if (mySeq !== hlsReqSeq) return;
+    if (mySeq !== hlsReqSeq) {
+      if (r.sessionId) {
+        void fetch('/api/hls/stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: r.sessionId }),
+          keepalive: true
+        }).catch(() => {});
+      }
+      return;
+    }
 
     S.hls = {
       payload,
       sessionId: r.sessionId,
+      started: true,
       startSecs: r.startSecs || 0,
       durationSecs: r.durationSecs || null,
       audioTracks: Array.isArray(r.audioTracks) ? r.audioTracks : [],
@@ -1002,20 +1027,13 @@ async function watchInSafari(payload, opts = {}) {
     const validPlaylist = typeof r.playlistUrl === 'string' && (r.playlistUrl.startsWith('http://') || r.playlistUrl.startsWith('https://'));
     if (!validPlaylist) throw new Error('URL de playlist HLS invalide.');
 
-    const canNativeHls = Boolean(v.canPlayType('application/vnd.apple.mpegurl') || v.canPlayType('application/x-mpegURL'));
-    if (canNativeHls) {
-      $('hlsStatus').style.display = 'none';
-      v.src = r.playlistUrl;
-      v.play().catch(() => {
-        $('hlsStatus').style.display = 'block';
-        $('hlsStatus').className = 'hls-note';
-        $('hlsStatus').textContent = 'Touchez ▶ sur la vidéo pour démarrer la lecture.';
-      });
-    } else {
+    $('hlsStatus').style.display = 'none';
+    v.src = r.playlistUrl;
+    v.play().catch(() => {
       $('hlsStatus').style.display = 'block';
       $('hlsStatus').className = 'hls-note';
-      $('hlsStatus').textContent = 'Ce navigateur ne lit pas le HLS nativement (Safari iPhone/iPad/Mac requis). Touchez « Ouvrir dans VLC » ci-dessous.';
-    }
+      $('hlsStatus').textContent = 'Touchez ▶ sur la vidéo pour démarrer la lecture.';
+    });
   } catch (e) {
     if (mySeq !== hlsReqSeq) return;
     $('hlsBadge').textContent = 'Indisponible';
