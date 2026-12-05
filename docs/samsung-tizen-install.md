@@ -133,9 +133,9 @@ npm run tizen:package
 | **Retour / Stop** | Quitter le lecteur (la position est sauvegardée sur le PC !) |
 
 ### Direct Play vs Audio DTS automatique
-- **Films H.264 / HEVC 4K HDR avec audio AC3 / E-AC3 / AAC** : lus en **Direct Play natif** (`webapis.avplay`) directement depuis le disque du PC → **0 % CPU sur le PC**, qualité d’image 100 % originale.
-- **Films avec piste audio DTS / DTS-HD / TrueHD** : détectés automatiquement par le PC, qui convertit **uniquement l’audio** en Dolby Digital 5.1 (AC3) ou AAC à la volée tout en conservant la **vidéo 4K intacte sans ré-encodage** (~2 % CPU).
-- **Synchronisation automatique** : la progression de lecture est partagée entre la TV Samsung, le PC et l’iPhone (section **Reprendre**).
+- **Direct Play 4K HDR** : 0 % CPU sur le PC pour tous les fichiers H.264 / HEVC + AC3 / E-AC3 / AAC.
+- **Conversion DTS automatique** : détectée par le PC qui convertit uniquement l’audio en Dolby Digital 5.1 (AC3) ou AAC tout en gardant la vidéo 4K intacte (~2 % CPU).
+- **Mises à jour automatiques (OTA)** : une fois le `.wgt` installé sur votre TV, chaque fois que vous mettez à jour TV2026 sur le PC, la TV télécharge et applique **automatiquement** la nouvelle interface TV au lancement (avec cache local pour le mode PC éteint et retour automatique à la version embarquée en cas d’erreur). *(Seul le certificat développeur Samsung est à renouveler une fois par an dans Tizen Studio.)*
 
 ---
 

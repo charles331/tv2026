@@ -64,6 +64,7 @@ import {
   type RemoteMediaType
 } from './auth'
 import { HlsTranscodeManager, needsTizenAudioTranscode, probeLocalMedia } from './hlsSession'
+import { loadTizenOtaBundle } from './tizenBundle'
 import { APPLE_TOUCH_ICON_180_PNG, PWA_ICON_512_PNG } from './iconPng'
 import { proxyUpstreamMedia, safeUrlMediaFilename, serveLocalMediaFile } from './mediaStream'
 import { renderMobileAppHtml, renderUnpairedHtml } from './mobileAppHtml'
@@ -934,6 +935,17 @@ export class RemoteServer {
           library: deps.listLibrary().length
         }
       })
+      return
+    }
+
+    // GET /api/tizen/bundle — atomic OTA update bundle for the Samsung Tizen TV client
+    if (method === 'GET' && path === '/api/tizen/bundle') {
+      const bundle = loadTizenOtaBundle()
+      if (!bundle) {
+        sendJson(res, 404, { error: 'Client TV Samsung indisponible sur ce serveur.' })
+        return
+      }
+      sendJson(res, 200, bundle)
       return
     }
 

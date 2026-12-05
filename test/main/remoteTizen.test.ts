@@ -11,6 +11,7 @@ import {
   needsTizenAudioTranscode
 } from '@main/remoteServer/hlsSession'
 import { RemoteServer, type RemoteServerDeps } from '@main/remoteServer/RemoteServer'
+import { loadTizenOtaBundle } from '@main/remoteServer/tizenBundle'
 // @ts-expect-error ESM build script without .d.ts
 import { buildWgt, validateTizenApp } from '../../tizen-app/build-wgt.mjs'
 
@@ -337,11 +338,18 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
       'icon.png',
       'index.html',
       'css/app.css',
+      'js/loader.js',
       'js/xtream.js',
       'js/api.js',
       'js/avplay.js',
       'js/app.js'
     ])
+
+    // Embedded hash stamped in js/loader.js must match PC's loadTizenOtaBundle().hash
+    const otaBundle = loadTizenOtaBundle(tizenDir)
+    expect(otaBundle).not.toBeNull()
+    const loaderEntry = entries.find((e) => e.name === 'js/loader.js')
+    expect(loaderEntry?.data.toString('utf8')).toContain(`'${otaBundle!.hash}'`)
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-wgt-'))
     tmpDirs.push(tmp)
@@ -351,7 +359,7 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
       sizeBytes: number
       fileCount: number
     }
-    expect(built.fileCount).toBe(8)
+    expect(built.fileCount).toBe(9)
     expect(built.sizeBytes).toBeGreaterThan(20_000)
 
     const buf = fs.readFileSync(outPath)
@@ -587,5 +595,79 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
     const bestOnline = await api.detectBestMode()
     expect(bestOnline).toEqual({ mode: 'pc' })
     expect(api.isDirectMode()).toBe(false)
+  })
+
+  it('serves authenticated /api/tizen/bundle and self-heals OTA loader on crash', async () => {
+    const srv = new RemoteServer(null, '127.0.0.1')
+    servers.push(srv)
+    srv.attach(makeDeps())
+    const st = await srv.configure({ enabled: true, port: 0 })
+
+    // 1. Unauthenticated request rejected with 401
+    const unauth = await fetch(`${st.baseUrl}/api/tizen/bundle`, { headers: { Origin: 'file://' } })
+    expect(unauth.status).toBe(401)
+
+    // 2. Pair via PIN -> Bearer token fetches full atomic OTA bundle
+    const pairRes = await fetch(`${st.baseUrl}/pair-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'file://' },
+      body: JSON.stringify({ pin: st.pairingPin, bearer: true })
+    })
+    const { sessionToken } = (await pairRes.json()) as { sessionToken: string }
+
+    const bundleRes = await fetch(`${st.baseUrl}/api/tizen/bundle`, {
+      headers: { Authorization: `Bearer ${sessionToken}`, Origin: 'file://' }
+    })
+    expect(bundleRes.status).toBe(200)
+    expect(bundleRes.headers.get('access-control-allow-origin')).toBe('*')
+    const bundle = (await bundleRes.json()) as {
+      hash: string
+      css: string
+      bodyHtml: string
+      scripts: { xtream: string; api: string; avplay: string; app: string }
+    }
+    expect(bundle.hash).toMatch(/^[0-9a-f]{16}$/)
+    expect(bundle.css.length).toBeGreaterThan(500)
+    expect(bundle.bodyHtml).toContain('id="appShell"')
+    expect(bundle.scripts.xtream).toContain('TV2026Xtream')
+    expect(bundle.scripts.app).toContain('__TV2026_APP_BOOTED__')
+
+    // 3. Simulate loader.js crash-loop self-healing (booting flag left behind -> wipes OTA & loads embedded)
+    const store = new Map<string, string>()
+    store.set('tv2026_tizen_ota_booting', 'badhash12345678')
+    store.set('tv2026_tizen_ota_v1', JSON.stringify({ hash: 'badhash12345678' }))
+    const loadedSrcs: string[] = []
+    const localStorage = {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k)
+    }
+    const documentMock = {
+      createElement: () => ({ src: '', onload: null as (() => void) | null, onerror: null }),
+      body: {
+        appendChild: (el: { src: string; onload: (() => void) | null }) => {
+          loadedSrcs.push(el.src)
+          if (el.onload) el.onload()
+        }
+      }
+    }
+    const win: Record<string, unknown> = { localStorage, location: { reload: vi.fn() } }
+    const ctx = vm.createContext({
+      window: win,
+      document: documentMock,
+      localStorage,
+      fetch: vi.fn(),
+      setTimeout,
+      clearTimeout,
+      Promise,
+      JSON,
+      Boolean,
+      Error
+    })
+    vm.runInContext(fs.readFileSync(path.join(tizenDir, 'js/loader.js'), 'utf8'), ctx)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(store.has('tv2026_tizen_ota_v1')).toBe(false)
+    expect(store.has('tv2026_tizen_ota_booting')).toBe(false)
+    expect(loadedSrcs).toEqual(['js/xtream.js', 'js/api.js', 'js/avplay.js', 'js/app.js'])
   })
 })

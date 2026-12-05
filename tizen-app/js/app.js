@@ -941,6 +941,9 @@
     }
   });
 
+  window.__TV2026_APP_BOOTED__ = true;
+  try { localStorage.removeItem('tv2026_tizen_ota_booting'); } catch (_e) {}
+
   registerSamsungKeys();
   (async function boot() {
     var best = await window.TV2026Api.detectBestMode();
@@ -958,5 +961,8 @@
       return;
     }
     showAppShell('library');
+    if (window.__TV2026_OTA_UPDATED__) {
+      toast('Interface TV mise à jour automatiquement depuis le PC !');
+    }
   })();
 })();

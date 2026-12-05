@@ -8,6 +8,7 @@
  *
  * Zero external npm dependencies — uses Node's built-in zlib.
  */
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
@@ -26,11 +27,15 @@ const REQUIRED_FILES = [
   'icon.png',
   'index.html',
   'css/app.css',
+  'js/loader.js',
   'js/xtream.js',
   'js/api.js',
   'js/avplay.js',
   'js/app.js'
 ]
+
+const ROOT_START = '<!-- TV2026_ROOT_START -->'
+const ROOT_END = '<!-- TV2026_ROOT_END -->'
 
 // Precomputed IEEE 802.3 CRC-32 lookup table
 const CRC_TABLE = new Uint32Array(256)
@@ -204,6 +209,38 @@ export function validateTizenApp(appDir = APP_DIR) {
     }
 
     entries.push({ name: rel, data, mtime: stat.mtime })
+  }
+
+  // Compute deterministic OTA content hash matching src/main/remoteServer/tizenBundle.ts
+  const byName = new Map(entries.map((e) => [e.name, e.data.toString('utf8')]))
+  const idxHtml = byName.get('index.html') || ''
+  const sIdx = idxHtml.indexOf(ROOT_START)
+  const eIdx = idxHtml.indexOf(ROOT_END)
+  if (sIdx === -1 || eIdx === -1 || eIdx <= sIdx) {
+    throw new Error('index.html ne contient pas les marqueurs TV2026_ROOT_START / TV2026_ROOT_END.')
+  }
+  const bodyHtml = idxHtml.slice(sIdx + ROOT_START.length, eIdx).trim()
+  const embeddedHash = crypto
+    .createHash('sha256')
+    .update(bodyHtml)
+    .update('\0')
+    .update(byName.get('css/app.css') || '')
+    .update('\0')
+    .update(byName.get('js/xtream.js') || '')
+    .update('\0')
+    .update(byName.get('js/api.js') || '')
+    .update('\0')
+    .update(byName.get('js/avplay.js') || '')
+    .update('\0')
+    .update(byName.get('js/app.js') || '')
+    .digest('hex')
+    .slice(0, 16)
+
+  for (const entry of entries) {
+    if (entry.name === 'js/loader.js') {
+      const stamped = entry.data.toString('utf8').replace('__TV2026_EMBEDDED_HASH__', embeddedHash)
+      entry.data = Buffer.from(stamped, 'utf8')
+    }
   }
 
   return entries
