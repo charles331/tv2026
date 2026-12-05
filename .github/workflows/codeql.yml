@@ -47,6 +47,7 @@ jobs:
         uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
+          queries: +security-extended
           build-mode: none
 
       - name: Exécuter l'analyse CodeQL

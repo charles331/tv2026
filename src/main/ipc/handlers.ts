@@ -14,7 +14,9 @@
  */
 
 import { execFile } from 'child_process'
+import { requestAppQuit, syncAppTray } from '../app/lifecycle'
 import { isPowerAction, powerCommand } from '../app/power'
+import { setSystemKeepAwake } from '../player/keepAwake'
 import { isMpvRemoteKey } from '@shared/mpvRemoteKey'
 import { isTvMode, refreshTvMode } from '../app/tvMode'
 import { isAbsolute, join as pathJoin } from 'path'
@@ -131,6 +133,9 @@ function joinPath(dir: string, fileName: string): string {
  * The complete handler map. Implemented domains return real data; not-yet-built
  * domains return a NOT_IMPLEMENTED Result so the renderer can show a clear state.
  */
+const ALLOWED_VIDEO_EXT_RE = /^(?:mkv|mp4|avi|ts|m4v|mov|webm|flv|mpg|mpeg|wmv)$/i
+const pickedDownloadDirs = new Set<string>()
+
 export const handlers: IpcHandlers = {
   // ---------------- app (real) ----------------
   [InvokeChannels.APP_INFO]: () => ok({ version: app.getVersion(), platform: process.platform }),
@@ -140,7 +145,7 @@ export const handlers: IpcHandlers = {
   [InvokeChannels.APP_POWER]: (req) => {
     assert(isObject(req) && isPowerAction(req.action), 'invalid power action')
     if (req.action === 'quit') {
-      app.quit()
+      requestAppQuit()
       return ok({ ok: true as const })
     }
     const cmd = powerCommand(req.action, process.platform)
@@ -152,15 +157,22 @@ export const handlers: IpcHandlers = {
     return ok({ ok: true as const })
   },
 
-  [InvokeChannels.APP_LOGIN_ITEM_GET]: () =>
-    ok({ enabled: app.getLoginItemSettings({ args: ['--tv'] }).openAtLogin }),
+  [InvokeChannels.APP_LOGIN_ITEM_GET]: () => {
+    const enabled =
+      app.getLoginItemSettings({ args: ['--tv'] }).openAtLogin ||
+      app.getLoginItemSettings({ args: ['--background'] }).openAtLogin
+    return ok({ enabled })
+  },
 
   [InvokeChannels.APP_LOGIN_ITEM_SET]: (req) => {
     assert(isObject(req) && typeof req.enabled === 'boolean', 'enabled must be a boolean')
     assert(process.platform === 'win32', 'only on Windows')
-    // Started by Windows: straight into TV mode (the mini PC on the TV).
-    app.setLoginItemSettings({ openAtLogin: req.enabled, args: ['--tv'] })
-    return ok({ enabled: app.getLoginItemSettings({ args: ['--tv'] }).openAtLogin })
+    const bg = settingsRepo.getSettings().startInBackground
+    const activeArgs = [bg ? '--background' : '--tv']
+    const otherArgs = [bg ? '--tv' : '--background']
+    app.setLoginItemSettings({ openAtLogin: false, args: otherArgs })
+    app.setLoginItemSettings({ openAtLogin: req.enabled, args: activeArgs })
+    return ok({ enabled: app.getLoginItemSettings({ args: activeArgs }).openAtLogin })
   },
 
   [InvokeChannels.APP_CHECK_UPDATES]: async () => ok(await checkForUpdatesNow()),
@@ -300,7 +312,21 @@ export const handlers: IpcHandlers = {
     assert(isObject(req), 'request must be an object')
     // Whitelist patchable keys; ignore unknown / constraint-locked fields.
     const patch: Partial<AppSettings> = {}
-    if ('downloadDir' in req) patch.downloadDir = optionalString(req, 'downloadDir') ?? null
+    if ('downloadDir' in req) {
+      const nextDir = optionalString(req, 'downloadDir') ?? null
+      if (nextDir !== null) {
+        const curDir = settingsRepo.getSettings().downloadDir
+        assert(
+          isAbsolute(nextDir) && !nextDir.includes('\0'),
+          'downloadDir must be a valid absolute path'
+        )
+        assert(
+          nextDir === curDir || pickedDownloadDirs.has(nextDir),
+          'downloadDir must be selected via the system folder picker'
+        )
+      }
+      patch.downloadDir = nextDir
+    }
     if ('filenameTemplate' in req)
       patch.filenameTemplate = requireString(req, 'filenameTemplate', 256)
     if ('theme' in req) {
@@ -308,8 +334,11 @@ export const handlers: IpcHandlers = {
       assert(['dark', 'light', 'system'].includes(t), 'invalid theme')
       patch.theme = t as AppSettings['theme']
     }
-    if ('diskSpaceWarningBytes' in req)
-      patch.diskSpaceWarningBytes = requireInt(req, 'diskSpaceWarningBytes')
+    if ('diskSpaceWarningBytes' in req) {
+      const v = requireInt(req, 'diskSpaceWarningBytes')
+      assert(v >= 0, 'diskSpaceWarningBytes must be >= 0')
+      patch.diskSpaceWarningBytes = v
+    }
     if ('lastSeenVersion' in req)
       patch.lastSeenVersion = optionalString(req, 'lastSeenVersion', 32) ?? null
     // Reminder lead / recording padding (seconds). Clamp to sane bounds so a
@@ -376,6 +405,21 @@ export const handlers: IpcHandlers = {
       )
       patch.remoteServerPort = v
     }
+    if ('minimizeToTray' in req) {
+      const v = optionalBoolean(req, 'minimizeToTray')
+      assert(v !== undefined, 'minimizeToTray must be a boolean')
+      patch.minimizeToTray = v
+    }
+    if ('remoteServerKeepAwake' in req) {
+      const v = optionalBoolean(req, 'remoteServerKeepAwake')
+      assert(v !== undefined, 'remoteServerKeepAwake must be a boolean')
+      patch.remoteServerKeepAwake = v
+    }
+    if ('startInBackground' in req) {
+      const v = optionalBoolean(req, 'startInBackground')
+      assert(v !== undefined, 'startInBackground must be a boolean')
+      patch.startInBackground = v
+    }
     const prevSourceType = settingsRepo.getSettings().sourceType
     if ('sourceType' in req) {
       const v = requireString(req, 'sourceType', 16)
@@ -393,13 +437,35 @@ export const handlers: IpcHandlers = {
         port: saved.remoteServerPort
       })
     }
+    if ('remoteServerEnabled' in patch || 'remoteServerKeepAwake' in patch) {
+      setSystemKeepAwake(
+        'remote-server',
+        saved.remoteServerEnabled && saved.remoteServerKeepAwake
+      )
+    }
+    if ('minimizeToTray' in patch || 'remoteServerEnabled' in patch) {
+      syncAppTray()
+    }
+    if ('startInBackground' in patch && process.platform === 'win32') {
+      const wasEnabled =
+        app.getLoginItemSettings({ args: ['--tv'] }).openAtLogin ||
+        app.getLoginItemSettings({ args: ['--background'] }).openAtLogin
+      if (wasEnabled) {
+        const activeArgs = [saved.startInBackground ? '--background' : '--tv']
+        const otherArgs = [saved.startInBackground ? '--tv' : '--background']
+        app.setLoginItemSettings({ openAtLogin: false, args: otherArgs })
+        app.setLoginItemSettings({ openAtLogin: true, args: activeArgs })
+      }
+    }
     return ok(saved)
   },
 
   [InvokeChannels.PICK_DOWNLOAD_DIR]: async () => {
     const res = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
     if (res.canceled || res.filePaths.length === 0) return ok({ path: null })
-    return ok({ path: res.filePaths[0]! })
+    const chosen = res.filePaths[0]!
+    pickedDownloadDirs.add(chosen)
+    return ok({ path: chosen })
   },
 
   // ---------------- TMDB API key (encrypted secret) ----------------
@@ -811,8 +877,13 @@ export const handlers: IpcHandlers = {
     const name = requireString(req, 'name', 512)
     const ext = requireString(req, 'containerExtension', 16)
     const kind: 'movie' | 'series' = optionalString(req, 'kind') === 'series' ? 'series' : 'movie'
-    const cleanExt = ext.replace(/^\.+/, '').trim() || 'mkv'
-    const fileName = optionalString(req, 'fileName') ?? `${name}.${cleanExt}`
+    const rawExt = ext.replace(/[^a-z0-9]/gi, '').toLowerCase()
+    const cleanExt = ALLOWED_VIDEO_EXT_RE.test(rawExt) ? rawExt : 'mkv'
+    const rawFileName = optionalString(req, 'fileName')
+    const fileName =
+      rawFileName && new RegExp(`\\.${cleanExt}$`, 'i').test(rawFileName)
+        ? rawFileName
+        : `${name}.${cleanExt}`
     const safeName = sanitizeFileName(fileName)
     // Organize the library into per-kind subfolders (Films / Séries). The
     // DownloadManager mkdir's the destination directory recursively before the

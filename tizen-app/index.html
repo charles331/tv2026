@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=1920, height=1080, initial-scale=1.0" />
+  <title>TV2026 — Samsung TV</title>
+  <link id="tv2026BaseCss" rel="stylesheet" href="css/app.css" />
+  <!-- Samsung Tizen WebAPIs (present on Tizen TV; harmlessly absent in desktop browser tests) -->
+  <script type="text/javascript" src="$WEBAPIS/webapis/webapis.js"></script>
+</head>
+<body>
+  <div id="tv2026Root"><!-- TV2026_ROOT_START -->
+  <!-- First-run / re-pairing screen -->
+  <section id="pairScreen" class="screen pair-screen hidden" aria-label="Connexion au PC TV2026">
+    <div class="pair-card">
+      <div class="pair-brand">
+        <img src="icon.png" alt="TV2026" class="pair-logo" />
+        <div>
+          <h1>TV2026 sur Samsung TV</h1>
+          <p class="muted">Connectez votre TV au serveur TV2026 allumé sur votre PC (même réseau).</p>
+        </div>
+      </div>
+
+      <div class="pair-tabs" id="pairTabs">
+        <button type="button" class="pair-tab focusable active" id="tabPc" data-pair-tab="pc">🖥 Serveur PC TV2026 (recommandé)</button>
+        <button type="button" class="pair-tab focusable" id="tabDirect" data-pair-tab="direct">⚡ Mode Autonome (PC éteint)</button>
+      </div>
+
+      <div class="pair-grid" id="pairPcPane">
+        <div class="pair-fields">
+          <label class="field-lbl" for="pairHost">Adresse IP du PC</label>
+          <input id="pairHost" class="tv-input focusable" type="text" value="" placeholder="192.168.1.50" data-pair-field="host" />
+
+          <label class="field-lbl" for="pairPort">Port réseau</label>
+          <input id="pairPort" class="tv-input focusable" type="text" value="8765" placeholder="8765" data-pair-field="port" />
+
+          <label class="field-lbl" for="pairPin">Code PIN à 6 chiffres (TV2026 → Réglages → Application → Télécommande sur téléphone)</label>
+          <input id="pairPin" class="tv-input pin-input focusable" type="text" maxlength="6" placeholder="000000" data-pair-field="pin" />
+
+          <button id="pairSubmit" class="tv-btn primary focusable" type="button">Connecter au PC</button>
+          <p id="pairErr" class="pair-err"></p>
+        </div>
+
+        <div class="numpad" aria-label="Pavé numérique télécommande">
+          <div class="numpad-hint">Saisie rapide à la télécommande :</div>
+          <div class="numpad-grid" id="numpadGrid">
+            <button type="button" class="num-key focusable" data-key="1">1</button>
+            <button type="button" class="num-key focusable" data-key="2">2</button>
+            <button type="button" class="num-key focusable" data-key="3">3</button>
+            <button type="button" class="num-key focusable" data-key="4">4</button>
+            <button type="button" class="num-key focusable" data-key="5">5</button>
+            <button type="button" class="num-key focusable" data-key="6">6</button>
+            <button type="button" class="num-key focusable" data-key="7">7</button>
+            <button type="button" class="num-key focusable" data-key="8">8</button>
+            <button type="button" class="num-key focusable" data-key="9">9</button>
+            <button type="button" class="num-key focusable" data-key=".">.</button>
+            <button type="button" class="num-key focusable" data-key="0">0</button>
+            <button type="button" class="num-key focusable" data-key="BS">⌫</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="pair-direct-pane hidden" id="pairDirectPane">
+        <div class="direct-note">
+          Permet de regarder <strong>Films, Séries et Direct IPTV</strong> même quand le PC est éteint.
+          Les identifiants Xtream sont stockés localement sur cette TV (effaçables en 1 clic). Si le PC est allumé, la TV bascule automatiquement vers le PC (Bibliothèque locale, synchro et audio DTS).
+        </div>
+        <div class="pair-fields" style="margin-right:0">
+          <label class="field-lbl" for="directUrl">Adresse serveur Xtream (ex. http://serveur.com:8080)</label>
+          <input id="directUrl" class="tv-input focusable" type="text" placeholder="http://serveur.com:8080" />
+
+          <label class="field-lbl" for="directUser">Identifiant Xtream</label>
+          <input id="directUser" class="tv-input focusable" type="text" placeholder="votre_identifiant" />
+
+          <label class="field-lbl" for="directPass">Mot de passe Xtream</label>
+          <input id="directPass" class="tv-input focusable" type="password" placeholder="votre_mot_de_passe" />
+
+          <div class="detail-actions" style="margin-top:22px">
+            <button id="directSubmit" class="tv-btn primary focusable" type="button">Tester &amp; Activer le mode autonome</button>
+            <button id="directClear" class="tv-btn focusable hidden" type="button">Effacer les accès</button>
+          </div>
+          <p id="directErr" class="pair-err"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main 10-foot TV UI -->
+  <div id="appShell" class="app-shell hidden">
+    <aside class="sidebar" id="sidebar" aria-label="Navigation principale">
+      <div class="side-brand">
+        <img src="icon.png" alt="TV2026" class="side-logo" />
+        <div>
+          <div class="side-title">TV2026</div>
+          <div class="side-sub" id="serverBadge">Connecté</div>
+        </div>
+      </div>
+      <nav class="side-nav" id="sideNav">
+        <button type="button" class="nav-btn focusable active" data-sec="library">📁 Bibliothèque</button>
+        <button type="button" class="nav-btn focusable" data-sec="resume">▶ Reprendre</button>
+        <button type="button" class="nav-btn focusable" data-sec="movies">🎬 Films</button>
+        <button type="button" class="nav-btn focusable" data-sec="series">📺 Séries</button>
+        <button type="button" class="nav-btn focusable" data-sec="live">📡 Direct</button>
+        <button type="button" class="nav-btn focusable" data-sec="favorites">★ Favoris</button>
+        <button type="button" class="nav-btn focusable" data-sec="search">🔍 Recherche</button>
+        <button type="button" class="nav-btn focusable" data-sec="settings">⚙ Connexion</button>
+      </nav>
+      <button type="button" class="mode-switch-btn focusable hidden" id="modeSwitchBtn">🔄 Reconnecter au PC</button>
+      <div class="side-help">
+        Flèches : naviguer<br />
+        OK : choisir · Retour : revenir
+      </div>
+    </aside>
+
+    <main class="main-area" id="mainArea">
+      <header class="main-header">
+        <h2 id="sectionTitle">Bibliothèque</h2>
+        <div class="header-filters" id="headerFilters"></div>
+      </header>
+      <div class="content-scroll" id="contentScroll"></div>
+    </main>
+  </div>
+
+  <!-- Detail Overlay (Movie or Series) -->
+  <section id="detailOverlay" class="overlay hidden" aria-label="Fiche média">
+    <div class="detail-panel" id="detailPanel"></div>
+  </section>
+
+  <!-- Fullscreen Video Player Overlay (Samsung AVPlay + HTML5 fallback) -->
+  <section id="playerOverlay" class="player-overlay hidden" aria-label="Lecteur vidéo">
+    <object id="av-player" type="application/avplayer" class="av-object"></object>
+    <video id="fallbackVideo" class="fallback-video hidden" playsinline></video>
+    <div id="subBox" class="sub-box hidden"></div>
+
+    <div id="playerSpinner" class="player-spinner hidden">
+      <div class="spinner-ring"></div>
+      <div id="playerSpinnerTxt">Chargement…</div>
+    </div>
+
+    <div id="playerOsd" class="player-osd">
+      <div class="osd-top">
+        <div>
+          <div id="osdTitle" class="osd-title">Lecture</div>
+          <div id="osdMode" class="osd-badge">Direct Play</div>
+        </div>
+        <div class="osd-hint">Retour : arrêter · ◀/▶ : boutons · Rouge : audio · Vert : sous-titres</div>
+      </div>
+
+      <div class="osd-bottom">
+        <div class="osd-progress-row" id="osdProgressRow">
+          <span id="osdPos">00:00</span>
+          <div class="osd-bar-track"><div id="osdBarFill" class="osd-bar-fill"></div></div>
+          <span id="osdDur">00:00</span>
+        </div>
+        <div class="osd-controls" id="osdControls">
+          <button type="button" class="osd-btn focusable" id="osdBack60">−1m</button>
+          <button type="button" class="osd-btn focusable" id="osdBack10">−10s</button>
+          <button type="button" class="osd-btn primary focusable" id="osdToggle">⏸ Pause</button>
+          <button type="button" class="osd-btn focusable" id="osdFwd30">+30s</button>
+          <button type="button" class="osd-btn focusable" id="osdFwd60">+1m</button>
+          <button type="button" class="osd-btn focusable" id="osdAudio">🎵 Audio</button>
+          <button type="button" class="osd-btn focusable" id="osdSub">💬 Sous-titres</button>
+          <button type="button" class="osd-btn focusable hidden" id="osdNextEp">⏭ Épisode suivant</button>
+          <button type="button" class="osd-btn danger focusable" id="osdStop">⏹ Arrêter</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <!-- TV2026_ROOT_END --></div>
+
+  <script src="js/loader.js"></script>
+</body>
+</html>

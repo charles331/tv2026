@@ -1357,17 +1357,38 @@ export function SettingsScreen({
             </span>
           </label>
           {loginItem !== null && (
-            <label className="mt-3 flex cursor-pointer items-start gap-3">
-              <FocusCheckbox
-                className="mt-0.5 h-4 w-4 accent-accent"
-                checked={loginItem}
-                onChange={(e) => void handleToggleLoginItem(e.target.checked)}
-              />
-              <span className="text-sm text-gray-300">
-                Lancer TV2026 au démarrage de Windows, directement en mode TV (pour le mini PC
-                branché sur la télévision).
-              </span>
-            </label>
+            <>
+              <label className="mt-3 flex cursor-pointer items-start gap-3">
+                <FocusCheckbox
+                  className="mt-0.5 h-4 w-4 accent-accent"
+                  checked={loginItem}
+                  onChange={(e) => void handleToggleLoginItem(e.target.checked)}
+                />
+                <span className="text-sm text-gray-300">
+                  Lancer TV2026 automatiquement au démarrage de Windows.
+                </span>
+              </label>
+              {loginItem && (
+                <label className="mt-2 ml-7 flex cursor-pointer items-start gap-3">
+                  <FocusCheckbox
+                    className="mt-0.5 h-4 w-4 accent-accent"
+                    checked={settings?.startInBackground ?? false}
+                    onChange={(e) =>
+                      void api()
+                        .settings.set({ startInBackground: e.target.checked })
+                        .then((r) => {
+                          if (r.ok) setSettings(r.data)
+                        })
+                    }
+                  />
+                  <span className="text-xs text-gray-400">
+                    Démarrer discrètement en arrière-plan (zone de notification,{' '}
+                    <code>--background</code>) au lieu d’ouvrir en plein écran TV (<code>--tv</code>
+                    ).
+                  </span>
+                </label>
+              )}
+            </>
           )}
           <Button className="mt-4" onClick={() => setTesterOpen(true)}>
             Tester la télécommande

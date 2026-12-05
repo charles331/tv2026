@@ -6,14 +6,18 @@ import { execFile } from 'child_process'
 import { join } from 'path'
 import { app } from 'electron'
 import type { EventEmitterFn } from '@shared/index'
+import { requestAppQuit } from '../app/lifecycle'
 import { powerCommand } from '../app/power'
 import { downloadManager } from '../downloads/DownloadManager'
 import { downloadSubfolder, sanitizeFileName } from '../downloads/helpers'
 import { assertPathWithin } from '../ipc/validate'
 import { resolveLibraryFile } from '../library/scanLibrary'
+import { connectionLock } from '../lock/ConnectionLock'
 import { appLog } from '../log/logger'
+import { resolveStreamTarget } from '../m3u/m3uService'
 import { playerController } from '../player/PlayerController'
 import * as credentials from '../secrets/credentials'
+import * as m3uConfig from '../secrets/m3uConfig'
 import {
   catalogRepo,
   downloadsRepo,
@@ -35,9 +39,28 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
     platform: process.platform,
     emit,
     getForbiddenUrlTokens: () => {
+      const tokens: string[] = []
       const creds = credentials.getCredentials()
-      if (!creds) return []
-      return [creds.username, creds.password].filter(Boolean)
+      if (creds) {
+        if (creds.username) tokens.push(creds.username)
+        if (creds.password) tokens.push(creds.password)
+      }
+      const m3u = m3uConfig.getM3uConfig()
+      if (m3u && m3u.inputKind === 'url') {
+        try {
+          const u = new URL(m3u.location)
+          if (u.username) tokens.push(u.username)
+          if (u.password) tokens.push(u.password)
+          for (const [k, v] of u.searchParams.entries()) {
+            if (/^(?:username|user|password|pass|token|key|auth|secret)$/i.test(k) && v.length >= 3) {
+              tokens.push(v)
+            }
+          }
+        } catch {
+          // ignore unparseable URL
+        }
+      }
+      return tokens
     },
     log: (level, message) => appLog[level]('remote', message),
 
@@ -78,6 +101,7 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
 
     listProgress: progressRepo.listProgress,
     getProgress: progressRepo.getProgress,
+    saveProgress: progressRepo.saveProgress,
 
     enqueueDownload: async ({ kind, streamId, seriesId }) => {
       const settings = settingsRepo.getSettings()
@@ -93,7 +117,8 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
       if (kind === 'movie') {
         const movie = catalogRepo.getStream(streamId)
         if (!movie) return { ok: false, message: 'Film introuvable dans le catalogue.' }
-        const ext = movie.containerExtension.replace(/^\.+/, '').trim() || 'mkv'
+        const rawExt = movie.containerExtension.replace(/[^a-z0-9]/gi, '').toLowerCase()
+        const ext = /^(?:mkv|mp4|avi|ts|m4v|mov|webm|flv|mpg|mpeg|wmv)$/.test(rawExt) ? rawExt : 'mkv'
         const safeName = sanitizeFileName(`${movie.name}.${ext}`)
         const destDir = join(settings.downloadDir, downloadSubfolder('movie'))
         const destPath = assertPathWithin(join(destDir, safeName), settings.downloadDir)
@@ -113,7 +138,8 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
       const info = await getSeriesInfo(seriesId)
       const ep = info.seasons.flatMap((s) => s.episodes).find((e) => e.episodeId === streamId)
       if (!ep) return { ok: false, message: 'Épisode introuvable.' }
-      const ext = ep.containerExtension.replace(/^\.+/, '').trim() || 'mkv'
+      const rawExt = ep.containerExtension.replace(/[^a-z0-9]/gi, '').toLowerCase()
+      const ext = /^(?:mkv|mp4|avi|ts|m4v|mov|webm|flv|mpg|mpeg|wmv)$/.test(rawExt) ? rawExt : 'mkv'
       const pad = (n: number): string => String(n).padStart(2, '0')
       const name = `${info.name} S${pad(ep.season)}E${pad(ep.episodeNum)}`
       const safeName = sanitizeFileName(`${name}.${ext}`)
@@ -151,7 +177,7 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
     runPowerAction: (action) => {
       if (action === 'quit') {
         appLog.info('app', 'Alimentation (télécommande téléphone) : quit')
-        setTimeout(() => app.quit(), 150)
+        setTimeout(() => requestAppQuit(), 150)
         return { ok: true }
       }
       const cmd = powerCommand(action, process.platform)
@@ -168,6 +194,14 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
         })
       }, 150)
       return { ok: true }
+    },
+
+    resolveMediaStream: (req) => resolveStreamTarget(req),
+
+    streamLock: {
+      current: () => connectionLock.current(),
+      acquire: () => connectionLock.acquire('playback'),
+      release: (token) => connectionLock.release(token)
     }
   })
 }

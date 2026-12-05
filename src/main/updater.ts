@@ -23,6 +23,7 @@
 
 import { app } from 'electron'
 import { autoUpdater } from 'electron-updater'
+import { markAppQuitting } from './app/lifecycle'
 import type { EventEmitterFn, UpdateCheckOutcome, UpdateStatusEvent } from '@shared/index'
 import { EventChannels, isVersionNewer } from '@shared/index'
 import { appLog } from './log/logger'
@@ -141,6 +142,7 @@ export function installUpdateNow(): void {
   }
   // isSilent=false → the classic installer window shows; isForceRunAfter=true →
   // the app restarts once the installer finishes.
+  markAppQuitting()
   autoUpdater.quitAndInstall(false, true)
 }
 

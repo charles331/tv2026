@@ -12,9 +12,13 @@
  *    raw filesystem paths accepted from clients (media is played strictly by ID).
  *  - Power actions require `confirm: true` in the request body.
  */
+import { randomBytes } from 'crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import type { AddressInfo } from 'net'
+import { extname } from 'path'
+import type { LockHolder, LockToken } from '../lock/ConnectionLock'
 import { scrubSecrets } from '../log/scrub'
+import type { StreamTarget } from '../m3u/m3uService'
 import {
   displayName,
   EventChannels,
@@ -45,12 +49,28 @@ import {
   type WatchProgress
 } from '@shared/index'
 import { isPowerAction, type PowerAction } from '../app/power'
+import { setSystemKeepAwake } from '../player/keepAwake'
 import {
   buildSessionSetCookie,
   constantTimeEqual,
+  derivePairingPin,
+  derivePwaLaunchToken,
+  deriveSessionValue,
+  deriveTizenOtaKey,
+  isAuthorizedBearer,
   isAuthorizedCookie,
-  PairingTokenStore
+  isValidLaunchToken,
+  isValidPairingPin,
+  PairingTokenStore,
+  PinRateLimiter,
+  signMediaToken,
+  verifyMediaToken,
+  type RemoteMediaType
 } from './auth'
+import { HlsTranscodeManager, needsTizenAudioTranscode, probeLocalMedia } from './hlsSession'
+import { loadTizenOtaBundle, signTizenOtaBundle } from './tizenBundle'
+import { APPLE_TOUCH_ICON_180_PNG, PWA_ICON_512_PNG } from './iconPng'
+import { proxyUpstreamMedia, safeUrlMediaFilename, serveLocalMediaFile } from './mediaStream'
 import { renderMobileAppHtml, renderUnpairedHtml } from './mobileAppHtml'
 import { pickLanUrls } from './network'
 import { renderQrSvg } from './qrSvg'
@@ -58,6 +78,12 @@ import { cleanRating, sanitizeRemoteImage } from './sanitize'
 
 const MAX_BODY_BYTES = 32 * 1024
 const SSE_HEARTBEAT_MS = 25_000
+const MAX_SSE_CLIENTS = 16
+const MAX_MEDIA_STREAMS = 8
+const PROXY_LOCK_GRACE_MS = 3_000
+const PROXY_LOCK_ACQUIRE_TIMEOUT_MS = 8_000
+const TV_BUSY_MSG =
+  'La TV utilise déjà la connexion IPTV. Arrêtez la lecture sur la TV ou téléchargez le contenu (⬇) pour regarder à deux en même temps.'
 const VALID_NAV_ACTIONS = new Set<RemoteNavAction>([
   'up',
   'down',
@@ -168,6 +194,7 @@ export interface RemoteServerDeps {
 
   listProgress: () => WatchProgress[]
   getProgress: (kind: 'movie' | 'series' | 'live', itemId: number) => WatchProgress | null
+  saveProgress?: (entry: Omit<WatchProgress, 'updatedAt'>) => void
 
   // --- Actions ---
   enqueueDownload: (req: {
@@ -191,6 +218,77 @@ export interface RemoteServerDeps {
 
   /** Executes quit / sleep / shutdown. Returns error string when unsupported. */
   runPowerAction: (action: PowerAction) => { ok: true } | { ok: false; message: string }
+
+  /** Resolve upstream provider stream URL + optional M3U headers for VLC phone proxy. */
+  resolveMediaStream?: (req: {
+    kind: 'live' | 'movie' | 'series'
+    streamId: number
+    containerExtension?: string
+  }) => StreamTarget
+
+  /** Optional connection-lock hooks enforcing the single simultaneous provider connection. */
+  streamLock?: {
+    current: () => LockHolder | null
+    acquire: () => Promise<LockToken>
+    release: (token: LockToken) => void
+  }
+}
+
+interface ResolvedMediaDescriptor {
+  title: string
+  ext: string
+  localPath: string | null
+  remote?: { kind: 'live' | 'movie' | 'series'; streamId: number; containerExtension?: string }
+}
+
+function isPrivateLanIpv4(host: string): boolean {
+  const parts = host.split('.')
+  if (parts.length !== 4) return false
+  const nums = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : -1))
+  if (nums.some((n) => n < 0 || n > 255)) return false
+  const a = nums[0] ?? -1
+  const b = nums[1] ?? -1
+  return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || a === 127
+}
+
+function isAllowedCorsOrigin(origin: string | undefined): boolean {
+  if (!origin) return false
+  if (origin === 'file://') return true
+  const m = /^https?:\/\/([^:/]+)(?::\d{1,5})?$/i.exec(origin)
+  const rawHost = m?.[1]
+  if (!rawHost) return false
+  const host = rawHost.toLowerCase()
+  return host === 'localhost' || isPrivateLanIpv4(host)
+}
+
+function isAllowedHostHeader(rawHost: string | undefined, boundPort: number): boolean {
+  if (!rawHost) return true
+  const trimmed = rawHost.trim()
+  let host: string
+  let portStr: string | undefined
+  if (trimmed.startsWith('[')) {
+    const m = /^\[([0-9a-fA-F:]+)\](?::(\d{1,5}))?$/.exec(trimmed)
+    if (!m?.[1]) return false
+    host = m[1].toLowerCase()
+    portStr = m[2]
+  } else {
+    const m = /^([^:/\s]+)(?::(\d{1,5}))?$/.exec(trimmed)
+    if (!m?.[1]) return false
+    host = m[1].toLowerCase()
+    portStr = m[2]
+  }
+  if (portStr !== undefined && boundPort > 0 && Number(portStr) !== boundPort) {
+    return false
+  }
+  return host === 'localhost' || host === '::1' || isPrivateLanIpv4(host)
+}
+
+function safeRequestOrigin(req: IncomingMessage, fallbackBaseUrl: string, boundPort: number): string {
+  const rawHost = req.headers.host?.trim()
+  if (rawHost && isAllowedHostHeader(rawHost, boundPort)) {
+    return `http://${rawHost}`
+  }
+  return fallbackBaseUrl
 }
 
 interface HttpError {
@@ -210,6 +308,7 @@ function isHttpError(e: unknown): e is HttpError {
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  if (res.headersSent || res.destroyed || res.writableEnded) return
   const payload = JSON.stringify(body)
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -220,12 +319,36 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload)
 }
 
-function sendHtml(res: ServerResponse, status: number, html: string): void {
+function buildHtmlCsp(nonce: string): string {
+  return [
+    "default-src 'self'",
+    `script-src 'nonce-${nonce}'`,
+    "style-src 'unsafe-inline'",
+    "img-src 'self' http: https: data:",
+    "media-src 'self'",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'self'"
+  ].join('; ')
+}
+
+function sendHtml(
+  res: ServerResponse,
+  status: number,
+  html: string,
+  extraHeaders?: Record<string, string>,
+  cspNonce?: string
+): void {
+  if (res.headersSent || res.destroyed || res.writableEnded) return
   res.writeHead(status, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
-    'X-Frame-Options': 'DENY'
+    'X-Frame-Options': 'DENY',
+    ...(cspNonce ? { 'Content-Security-Policy': buildHtmlCsp(cspNonce) } : {}),
+    ...extraHeaders
   })
   res.end(html)
 }
@@ -279,9 +402,37 @@ export class RemoteServer {
   /** Serializes configure()/stop() transitions so concurrent toggles never leave an orphan server. */
   private opChain: Promise<void> = Promise.resolve()
 
-  constructor(userDataDir: string | null = null, bindHost = '0.0.0.0') {
+  /** Ref-counted ConnectionLock lease & abort handles for VLC remote stream proxying. */
+  private proxyLockToken: LockToken | null = null
+  private proxyLockAcquiring: Promise<LockToken | null> | null = null
+  private proxyActiveStreams = 0
+  private proxyReleaseTimer: ReturnType<typeof setTimeout> | null = null
+  private proxyGeneration = 0
+  private activeProxyAborts = new Set<AbortController>()
+
+  /** On-demand ffmpeg HLS session manager (built-in iPhone Safari player). */
+  private hlsManager: HlsTranscodeManager
+  private hlsLockToken: LockToken | null = null
+  private hlsLockAcquiring = false
+  private hlsLockCancel: (() => void) | null = null
+  private proxyLockCancel: (() => void) | null = null
+  private hlsGeneration = 0
+  private readonly activeMediaRequests = new Set<symbol>()
+  private readonly pinLimiter = new PinRateLimiter(5, 5 * 60 * 1000)
+
+  constructor(
+    userDataDir: string | null = null,
+    bindHost = '0.0.0.0',
+    hlsManager?: HlsTranscodeManager
+  ) {
     this.tokenStore = new PairingTokenStore(userDataDir)
     this.bindHost = bindHost
+    this.hlsManager =
+      hlsManager ??
+      new HlsTranscodeManager({
+        log: (level, message) => this.deps?.log(level, message),
+        onActiveChange: (active) => setSystemKeepAwake('remote-hls', active)
+      })
   }
 
   private enqueueOp<T>(fn: () => Promise<T>): Promise<T> {
@@ -334,8 +485,11 @@ export class RemoteServer {
   /** Rotate pairing secret, immediately revoking all paired phones. */
   regenerateToken(): RemoteServerStatus {
     this.tokenStore.regenerate()
+    this.pinLimiter.reset()
     this.cachedQrForUrl = null
     this.closeAllSse()
+    this.abortAllProxies()
+    this.stopAllHls()
     this.deps?.log('info', 'Télécommande téléphone : QR code régénéré (appareils déconnectés)')
     this.emitStatus()
     return this.getStatus()
@@ -351,8 +505,35 @@ export class RemoteServer {
 
   /** Push updated player state/position to all connected phones over SSE. */
   notifyPlayerChanged(): void {
-    if (this.sseClients.size === 0 || !this.deps) return
-    this.broadcastSse('player', this.deps.player.getStatus())
+    if (!this.deps) return
+    const st = this.deps.player.getStatus()
+    // TV playback takes priority over phone VLC proxy: immediately release the
+    // single provider ConnectionLock (even if Safari is backgrounded / 0 SSE clients).
+    if (
+      st.source === 'stream' &&
+      (st.state === 'loading' ||
+        st.state === 'reconnecting' ||
+        st.state === 'playing' ||
+        st.state === 'paused')
+    ) {
+      if (
+        this.proxyLockToken !== null ||
+        this.proxyLockAcquiring !== null ||
+        this.activeProxyAborts.size > 0
+      ) {
+        this.abortAllProxies()
+      }
+      // Only stop remote HLS sessions on TV stream start — local Bibliothèque HLS uses 0 provider connection!
+      if (
+        this.hlsManager.hasActiveRemoteSession() ||
+        this.hlsLockToken !== null ||
+        this.hlsLockAcquiring
+      ) {
+        this.stopAllHls()
+      }
+    }
+    if (this.sseClients.size === 0) return
+    this.broadcastSse('player', st)
   }
 
   private broadcastSse(event: string, data: unknown): void {
@@ -381,6 +562,7 @@ export class RemoteServer {
         port: this.desiredPort,
         baseUrl: null,
         pairUrl: null,
+        pairingPin: null,
         altUrls: [],
         qrSvg: null,
         connectedClients: 0,
@@ -404,6 +586,7 @@ export class RemoteServer {
       port: this.boundPort,
       baseUrl: primaryUrl,
       pairUrl,
+      pairingPin: derivePairingPin(token),
       altUrls,
       qrSvg: this.cachedQrForUrl.svg,
       connectedClients: this.sseClients.size,
@@ -458,7 +641,12 @@ export class RemoteServer {
     const addr = srv.address() as AddressInfo | null
     this.boundPort = addr?.port ?? port
     this.server = srv
+    srv.headersTimeout = 15_000
+    srv.on('error', (err) => {
+      this.deps?.log('warn', `Télécommande téléphone (socket) : ${err.message}`)
+    })
     this.heartbeatTimer = setInterval(() => {
+      const before = this.sseClients.size
       for (const client of this.sseClients) {
         if (client.writableEnded || client.destroyed) {
           this.sseClients.delete(client)
@@ -470,9 +658,41 @@ export class RemoteServer {
           }
         }
       }
+      if (this.sseClients.size !== before) this.emitStatus()
     }, SSE_HEARTBEAT_MS)
     this.heartbeatTimer.unref?.()
     this.deps?.log('info', `Télécommande téléphone démarrée sur le port ${this.boundPort}`)
+  }
+
+  /** Synchronous shutdown hook for Electron `before-quit` (SIGKILL ffmpeg + close sockets). */
+  disposeForShutdown(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+    this.closeAllSse()
+    this.abortAllProxies()
+    this.hlsGeneration++
+    this.hlsLockAcquiring = false
+    this.hlsLockCancel?.()
+    this.hlsLockCancel = null
+    this.hlsManager.disposeForShutdown()
+    const tok = this.hlsLockToken
+    this.hlsLockToken = null
+    if (tok) this.deps?.streamLock?.release(tok)
+    this.activeMediaRequests.clear()
+    setSystemKeepAwake('remote-media', false)
+    setSystemKeepAwake('remote-hls', false)
+    const srv = this.server
+    this.server = null
+    if (srv) {
+      try {
+        srv.close()
+        srv.closeAllConnections?.()
+      } catch {
+        // ignore
+      }
+    }
   }
 
   private async stopInternal(): Promise<void> {
@@ -481,6 +701,11 @@ export class RemoteServer {
       this.heartbeatTimer = null
     }
     this.closeAllSse()
+    this.abortAllProxies()
+    this.stopAllHls()
+    this.activeMediaRequests.clear()
+    setSystemKeepAwake('remote-media', false)
+    setSystemKeepAwake('remote-hls', false)
     const srv = this.server
     this.server = null
     if (!srv) return
@@ -515,6 +740,25 @@ export class RemoteServer {
     }
 
     const method = req.method ?? 'GET'
+    if (!isAllowedHostHeader(req.headers.host, this.boundPort)) {
+      sendJson(res, 403, { error: 'Hôte non autorisé.' })
+      return
+    }
+    const originHeader = req.headers.origin
+    if (originHeader && isAllowedCorsOrigin(originHeader)) {
+      // Never set Access-Control-Allow-Credentials and never allow `Origin: null`:
+      // reflect only explicitly allowed local/LAN origins for Bearer-authenticated clients.
+      res.setHeader('Vary', 'Origin')
+      res.setHeader('Access-Control-Allow-Origin', originHeader)
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS')
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range')
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges')
+      if (method === 'OPTIONS') {
+        res.writeHead(204, { 'Cache-Control': 'no-store' })
+        res.end()
+        return
+      }
+    }
     let url: URL
     try {
       url = new URL(req.url ?? '/', 'http://localhost')
@@ -526,14 +770,40 @@ export class RemoteServer {
     const path = url.pathname
     const token = this.tokenStore.getToken()
 
-    // 1. Public pairing route (validates QR token → sets HttpOnly cookie → redirects to /)
+    // 1. Public PWA icons (opaque PNGs for iOS Home Screen & Web App Manifest)
+    if (method === 'GET' && path === '/apple-touch-icon.png') {
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': String(APPLE_TOUCH_ICON_180_PNG.length),
+        'Cache-Control': 'public, max-age=86400',
+        'X-Content-Type-Options': 'nosniff'
+      })
+      res.end(APPLE_TOUCH_ICON_180_PNG)
+      return
+    }
+    if (method === 'GET' && path === '/icon-512.png') {
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': String(PWA_ICON_512_PNG.length),
+        'Cache-Control': 'public, max-age=86400',
+        'X-Content-Type-Options': 'nosniff'
+      })
+      res.end(PWA_ICON_512_PNG)
+      return
+    }
+
+    // 1b. Public pairing route (validates QR token → sets 365-day HttpOnly cookie → redirects to /)
     if (method === 'GET' && path === '/pair') {
       const provided = url.searchParams.get('t') ?? ''
       if (!constantTimeEqual(provided, token)) {
+        deps.log('warn', `Télécommande /pair : jeton QR invalide (${req.socket.remoteAddress ?? 'inconnu'})`)
+        const nonce = randomBytes(16).toString('base64url')
         sendHtml(
           res,
           403,
-          renderUnpairedHtml('QR code expiré ou invalide. Scannez le nouveau QR code dans TV2026.')
+          renderUnpairedHtml('QR code expiré ou invalide. Scannez le nouveau QR code dans TV2026.', nonce),
+          undefined,
+          nonce
         )
         return
       }
@@ -548,11 +818,157 @@ export class RemoteServer {
       return
     }
 
-    const authed = isAuthorizedCookie(req.headers.cookie, token)
+    // 1c. Public 6-digit PIN pairing route (fallback for iOS standalone PWA & TV clients, rate-limited)
+    if (method === 'POST' && path === '/pair-pin') {
+      const clientKey = req.socket.remoteAddress || 'unknown'
+      const rate = this.pinLimiter.check(clientKey)
+      if (!rate.allowed) {
+        sendJson(res, 429, {
+          error: `Trop de tentatives. Réessayez dans ${rate.retryAfterSecs} s.`
+        })
+        return
+      }
+      let body: Record<string, unknown>
+      try {
+        body = await readJsonBody(req)
+      } catch (e) {
+        if (isHttpError(e)) sendJson(res, e.status, { error: e.message })
+        else sendJson(res, 400, { error: 'Requête invalide.' })
+        return
+      }
+      const pin = typeof body.pin === 'string' ? body.pin : String(body.pin ?? '')
+      if (!isValidPairingPin(pin, token)) {
+        this.pinLimiter.recordFailure(clientKey)
+        deps.log('warn', `Télécommande /pair-pin : code PIN incorrect (${clientKey})`)
+        sendJson(res, 403, { error: 'Code PIN incorrect. Vérifiez le code à 6 chiffres dans TV2026.' })
+        return
+      }
+      this.pinLimiter.reset(clientKey)
+      const payload = JSON.stringify({
+        ok: true,
+        ...(body.bearer === true
+          ? {
+              sessionToken: deriveSessionValue(token),
+              otaKey: deriveTizenOtaKey(token)
+            }
+          : {})
+      })
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Set-Cookie': buildSessionSetCookie(token),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY'
+      })
+      res.end(payload)
+      return
+    }
 
-    // 2. Root page: unpaired QR screen or full mobile PWA
+    const cookieAuthed = isAuthorizedCookie(req.headers.cookie, token)
+    const authed = cookieAuthed || isAuthorizedBearer(req.headers.authorization, token)
+
+    // 1d. Dynamic Web App Manifest: embeds a dedicated derived PWA launch token (NEVER the master
+    //     pairingToken) ONLY for cookie-authenticated Safari sessions (never Bearer clients).
+    if (method === 'GET' && path === '/manifest.webmanifest') {
+      const manifest = {
+        name: 'TV2026',
+        short_name: 'TV2026',
+        description: 'Télécommande & lecteur LAN TV2026',
+        start_url: cookieAuthed ? `/?pair=${encodeURIComponent(derivePwaLaunchToken(token))}` : '/',
+        scope: '/',
+        display: 'standalone',
+        background_color: '#0b0d12',
+        theme_color: '#0b0d12',
+        icons: [
+          { src: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png', purpose: 'any' },
+          { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }
+        ]
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/manifest+json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff'
+      })
+      res.end(JSON.stringify(manifest))
+      return
+    }
+
+    // 2. Root page: supports direct 200 OK pairing via `/?pair=<launchToken>` (for iOS PWA start_url)
+    //    and refreshes the 365-day sliding cookie on every authenticated visit.
     if (method === 'GET' && path === '/') {
-      sendHtml(res, 200, authed ? renderMobileAppHtml() : renderUnpairedHtml())
+      const nonce = randomBytes(16).toString('base64url')
+      const pairParam = url.searchParams.get('pair')
+      if (pairParam !== null) {
+        if (isValidLaunchToken(pairParam, token) || authed) {
+          sendHtml(
+            res,
+            200,
+            renderMobileAppHtml(nonce),
+            { 'Set-Cookie': buildSessionSetCookie(token) },
+            nonce
+          )
+          return
+        }
+        sendHtml(
+          res,
+          200,
+          renderUnpairedHtml(
+            'Le QR code a changé dans TV2026. Saisissez le nouveau code à 6 chiffres affiché dans Réglages → Application.',
+            nonce
+          ),
+          undefined,
+          nonce
+        )
+        return
+      }
+      if (authed) {
+        sendHtml(
+          res,
+          200,
+          renderMobileAppHtml(nonce),
+          { 'Set-Cookie': buildSessionSetCookie(token) },
+          nonce
+        )
+      } else {
+        sendHtml(res, 200, renderUnpairedHtml(undefined, nonce), undefined, nonce)
+      }
+      return
+    }
+
+    // 2b. Ephemeral HMAC-signed media route for external phone players (VLC)
+    if ((method === 'GET' || method === 'HEAD') && path.startsWith('/media/')) {
+      try {
+        await this.handleMediaStream(method, path, token, req, res, deps)
+      } catch (e) {
+        deps.log('warn', `Télécommande /media : ${scrubSecrets((e as Error).message || 'erreur')}`)
+        if (!res.headersSent && !res.destroyed) {
+          sendJson(res, 500, { error: 'Erreur interne.' })
+        } else if (!res.destroyed && !res.writableEnded) {
+          res.destroy()
+        }
+      }
+      return
+    }
+
+    // 2c. Active HLS manifest & segments for built-in Safari <video> (CoreMedia/AVFoundation
+    //     may omit SameSite=Strict cookies on HLS fetches, so routes authenticate via the
+    //     144-bit unguessable active sessionId, immediately invalidated on stop/rotation).
+    if ((method === 'GET' || method === 'HEAD') && path.startsWith('/hls/')) {
+      try {
+        const m = /^\/hls\/([^/]+)\/([^/]+)$/.exec(path)
+        if (!m?.[1] || !m[2]) {
+          sendJson(res, 404, { error: 'Flux HLS introuvable.' })
+          return
+        }
+        await this.hlsManager.serveAsset(m[1], m[2], req, res)
+      } catch (e) {
+        deps.log('warn', `Télécommande /hls : ${scrubSecrets((e as Error).message || 'erreur')}`)
+        if (!res.headersSent && !res.destroyed) {
+          sendJson(res, 500, { error: 'Erreur interne.' })
+        } else if (!res.destroyed && !res.writableEnded) {
+          res.destroy()
+        }
+      }
       return
     }
 
@@ -569,7 +985,7 @@ export class RemoteServer {
     }
 
     try {
-      await this.handleApi(method, path, url, req, res, deps)
+      await this.handleApi(method, path, url, token, req, res, deps)
     } catch (e) {
       if (isHttpError(e)) {
         sendJson(res, e.status, { error: e.message })
@@ -581,12 +997,17 @@ export class RemoteServer {
   }
 
   private handleSse(req: IncomingMessage, res: ServerResponse, deps: RemoteServerDeps): void {
+    if (this.sseClients.size >= MAX_SSE_CLIENTS) {
+      sendJson(res, 503, { error: 'Trop de télécommandes connectées simultanément.' })
+      return
+    }
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-store',
       Connection: 'keep-alive',
       'X-Content-Type-Options': 'nosniff'
     })
+    res.write('retry: 2000\n\n')
     res.write(`event: player\ndata: ${JSON.stringify(deps.player.getStatus())}\n\n`)
     res.write(`event: refresh\ndata: ${JSON.stringify(this.refreshState)}\n\n`)
     this.sseClients.add(res)
@@ -597,12 +1018,14 @@ export class RemoteServer {
     }
     req.on('close', cleanup)
     res.on('close', cleanup)
+    res.on('error', cleanup)
   }
 
   private async handleApi(
     method: string,
     path: string,
     url: URL,
+    pairingToken: string,
     req: IncomingMessage,
     res: ServerResponse,
     deps: RemoteServerDeps
@@ -617,6 +1040,7 @@ export class RemoteServer {
         refresh: this.refreshState,
         platform: deps.platform,
         canPowerOff: deps.platform === 'win32',
+        hlsAvailable: this.hlsManager.isAvailable(),
         counts: {
           movies: deps.catalogCounts().streams,
           series: deps.seriesCounts().series,
@@ -624,6 +1048,18 @@ export class RemoteServer {
           library: deps.listLibrary().length
         }
       })
+      return
+    }
+
+    // GET /api/tizen/bundle — HMAC-authenticated atomic OTA update bundle for the Samsung TV client
+    if (method === 'GET' && path === '/api/tizen/bundle') {
+      const bundle = loadTizenOtaBundle()
+      if (!bundle) {
+        sendJson(res, 404, { error: 'Client TV Samsung indisponible sur ce serveur.' })
+        return
+      }
+      const mac = signTizenOtaBundle(bundle, deriveTizenOtaKey(pairingToken))
+      sendJson(res, 200, { ...bundle, mac })
       return
     }
 
@@ -1044,6 +1480,301 @@ export class RemoteServer {
       return
     }
 
+    // POST /api/media-link — mint a signed VLC playback link (local file preferred, proxy fallback)
+    if (method === 'POST' && path === '/api/media-link') {
+      const body = await readJsonBody(req)
+      const type = body.type
+      const id = Number(body.id)
+      const seriesId = body.seriesId != null ? Number(body.seriesId) : undefined
+      if (
+        (type !== 'library' && type !== 'movie' && type !== 'episode' && type !== 'live') ||
+        !Number.isInteger(id) ||
+        id <= 0
+      ) {
+        throw { status: 400, message: 'Identifiant média invalide.' } satisfies HttpError
+      }
+      const desc = await this.resolveMediaDescriptor(deps, { type, id, seriesId })
+      const local = desc.localPath !== null
+      if (!local) {
+        if (!deps.resolveMediaStream) {
+          throw { status: 503, message: 'Lecture sur téléphone non disponible.' } satisfies HttpError
+        }
+        if (this.isExternalPlaybackBusy(deps)) {
+          throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
+        }
+      }
+      const mediaToken = signMediaToken(pairingToken, {
+        type,
+        id,
+        ...(type === 'episode' && seriesId ? { seriesId } : {})
+      })
+      const filename = safeUrlMediaFilename(desc.title, desc.ext)
+      const fallbackBase = this.getStatus().baseUrl ?? `http://127.0.0.1:${this.boundPort}`
+      const origin = safeRequestOrigin(req, fallbackBase, this.boundPort)
+      const streamUrl = `${origin}/media/${encodeURIComponent(mediaToken)}/${encodeURIComponent(filename)}`
+      const standalone = body.standalone === true
+      const isTizen = body.client === 'tizen'
+      const vlcIosUrl = standalone
+        ? `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}`
+        : `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}&x-success=${encodeURIComponent(origin + '/')}`
+      const vlcAndroidUrl = `intent://${streamUrl.replace(/^https?:\/\//i, '')}#Intent;scheme=http;type=video/*;package=org.videolan.vlc;end`
+
+      let tizenMeta: Record<string, unknown> = {}
+      if (isTizen) {
+        let resumeSecs = 0
+        if (type === 'movie') resumeSecs = resumeStart(deps.getProgress('movie', id)) ?? 0
+        else if (type === 'episode') resumeSecs = resumeStart(deps.getProgress('series', id)) ?? 0
+        else if (type === 'library') {
+          const libEntry = deps.getLibraryItem(id)
+          if (libEntry?.streamId != null) {
+            const pk = libEntry.kind === 'episode' ? 'series' : libEntry.kind === 'movie' ? 'movie' : null
+            if (pk) resumeSecs = resumeStart(deps.getProgress(pk, libEntry.streamId)) ?? 0
+          }
+        }
+        const probe = local && desc.localPath ? await probeLocalMedia(desc.localPath) : null
+        tizenMeta = {
+          resumeSecs,
+          needsAudioTranscode: probe ? needsTizenAudioTranscode(probe.audioTracks) : false,
+          durationSecs: probe?.durationSecs ?? null,
+          videoCodec: probe?.videoCodec ?? null,
+          audioTracks: probe?.audioTracks ?? []
+        }
+      }
+
+      deps.log(
+        'info',
+        `Télécommande ${isTizen ? 'Samsung Tizen' : 'téléphone'} : lien média généré (${local ? 'local' : 'proxy'} — ${desc.title})`
+      )
+      sendJson(res, 200, {
+        ok: true,
+        streamUrl,
+        vlcIosUrl,
+        vlcAndroidUrl,
+        title: desc.title,
+        local,
+        ...tizenMeta
+      })
+      return
+    }
+
+    // POST /api/hls/start — start (or seek/switch audio on) built-in Safari HLS playback
+    if (method === 'POST' && path === '/api/hls/start') {
+      if (!this.hlsManager.isAvailable()) {
+        throw {
+          status: 503,
+          message:
+            'ffmpeg introuvable sur ce PC. Installez ffmpeg ou utilisez « Ouvrir dans VLC ».'
+        } satisfies HttpError
+      }
+      const body = await readJsonBody(req)
+      const type = body.type
+      const id = Number(body.id)
+      const seriesId = body.seriesId != null ? Number(body.seriesId) : undefined
+      const startSecs =
+        typeof body.startSecs === 'number' && Number.isFinite(body.startSecs) && body.startSecs >= 0
+          ? Math.floor(body.startSecs)
+          : 0
+      const audioOrder =
+        typeof body.audioOrder === 'number' &&
+        Number.isInteger(body.audioOrder) &&
+        body.audioOrder >= 0
+          ? body.audioOrder
+          : undefined
+
+      if (
+        (type !== 'library' && type !== 'movie' && type !== 'episode' && type !== 'live') ||
+        !Number.isInteger(id) ||
+        id <= 0
+      ) {
+        throw { status: 400, message: 'Identifiant média invalide.' } satisfies HttpError
+      }
+
+      const desc = await this.resolveMediaDescriptor(deps, { type, id, seriesId })
+      const local = desc.localPath !== null
+      const live = type === 'live'
+
+      let source: string
+      let userAgent: string | undefined
+      let referrer: string | undefined
+      let onReleaseLock: (() => void) | undefined
+
+      if (local && desc.localPath) {
+        source = desc.localPath
+        // Local HLS uses 0 provider connection, so only stop any previous HLS session.
+        this.stopAllHls()
+      } else {
+        if (!desc.remote || !deps.resolveMediaStream) {
+          throw { status: 503, message: 'Lecture sur téléphone non disponible.' } satisfies HttpError
+        }
+        if (this.isExternalPlaybackBusy(deps)) {
+          throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
+        }
+        // Release any previous phone remote playback (HLS or VLC proxy) before acquiring for the new stream.
+        this.stopAllHls()
+        this.abortAllProxies()
+
+        const lockTok = await this.acquireHlsLock(deps)
+        if (lockTok) {
+          onReleaseLock = () => {
+            if (this.hlsLockToken === lockTok) {
+              this.hlsLockToken = null
+              deps.streamLock?.release(lockTok)
+            }
+          }
+        }
+        try {
+          const target = deps.resolveMediaStream(desc.remote)
+          source = target.url
+          userAgent = target.userAgent
+          referrer = target.referrer
+        } catch (e) {
+          onReleaseLock?.()
+          deps.log('warn', `Télécommande /api/hls/start : ${scrubSecrets((e as Error).message)}`)
+          throw { status: 502, message: 'Flux indisponible auprès du fournisseur.' } satisfies HttpError
+        }
+      }
+
+      try {
+        const client = body.client === 'tizen' ? 'tizen' : 'safari'
+        const session = await this.hlsManager.start({
+          source,
+          local,
+          live,
+          title: desc.title,
+          client,
+          startSecs,
+          audioOrder,
+          userAgent,
+          referrer,
+          onReleaseLock: () => {
+            onReleaseLock?.()
+            if (!this.hlsManager.getActiveSession()) setSystemKeepAwake('remote-hls', false)
+          }
+        })
+        const fallbackBase = this.getStatus().baseUrl ?? `http://127.0.0.1:${this.boundPort}`
+        const origin = safeRequestOrigin(req, fallbackBase, this.boundPort)
+        let durationSecs = session.durationSecs
+        if (!durationSecs && !live) {
+          if (type === 'movie') {
+            const prog = deps.getProgress('movie', id)
+            const vodInfo = prog?.durationSecs ? null : await deps.getVodInfo(id).catch(() => null)
+            durationSecs = prog?.durationSecs ?? vodInfo?.durationSecs ?? null
+          } else if (type === 'episode') {
+            const prog = deps.getProgress('series', id)
+            durationSecs = prog?.durationSecs ?? null
+          }
+        }
+        sendJson(res, 200, {
+          ok: true,
+          ...session,
+          durationSecs,
+          playlistUrl: `${origin}${session.playlistPath}`
+        })
+      } catch (e) {
+        onReleaseLock?.()
+        throw {
+          status: 502,
+          message: scrubSecrets((e as Error).message || 'Impossible de préparer la lecture Safari.')
+        } satisfies HttpError
+      }
+      return
+    }
+
+    // POST /api/hls/stop — stop active Safari HLS session and release ffmpeg/lock immediately
+    if (method === 'POST' && path === '/api/hls/stop') {
+      const body = await readJsonBody(req)
+      const sid = typeof body.sessionId === 'string' ? body.sessionId : undefined
+      const stopped = sid ? this.hlsManager.stop(sid) : (this.stopAllHls(), true)
+      if (stopped && !this.hlsManager.getActiveSession()) {
+        setSystemKeepAwake('remote-hls', false)
+      }
+      if (stopped && this.hlsLockToken && !this.hlsManager.hasActiveRemoteSession()) {
+        const tok = this.hlsLockToken
+        this.hlsLockToken = null
+        deps.streamLock?.release(tok)
+      }
+      sendJson(res, 200, { ok: true, stopped })
+      return
+    }
+
+    // POST /api/progress — sync phone HLS watch progress into TV2026's Resume/Watched DB
+    if (method === 'POST' && path === '/api/progress') {
+      const body = await readJsonBody(req)
+      const type = body.type
+      const id = Number(body.id)
+      const positionSecs = Number(body.positionSecs)
+      const durationSecs =
+        body.durationSecs != null && Number.isFinite(Number(body.durationSecs)) && Number(body.durationSecs) > 0
+          ? Number(body.durationSecs)
+          : null
+      if (
+        (type !== 'library' && type !== 'movie' && type !== 'episode') ||
+        !Number.isInteger(id) ||
+        id <= 0 ||
+        !Number.isFinite(positionSecs) ||
+        positionSecs < 0
+      ) {
+        throw { status: 400, message: 'Progression invalide.' } satisfies HttpError
+      }
+      if (deps.saveProgress) {
+        const watched = durationSecs !== null && durationSecs > 60 && positionSecs / durationSecs >= 0.92
+        if (type === 'library') {
+          const entry = deps.getLibraryItem(id)
+          if (entry && entry.streamId != null && (entry.kind === 'movie' || entry.kind === 'episode')) {
+            deps.saveProgress({
+              kind: entry.kind === 'episode' ? 'series' : 'movie',
+              itemId: entry.streamId,
+              seriesId: entry.seriesId,
+              name: entry.title,
+              image: entry.image,
+              containerExtension: entry.containerExtension,
+              positionSecs: Math.floor(positionSecs),
+              durationSecs,
+              watched
+            })
+          }
+        } else if (type === 'movie') {
+          const m = deps.getVodStream(id)
+          if (m) {
+            deps.saveProgress({
+              kind: 'movie',
+              itemId: m.streamId,
+              seriesId: null,
+              name: m.name,
+              image: m.streamIcon,
+              containerExtension: m.containerExtension,
+              positionSecs: Math.floor(positionSecs),
+              durationSecs,
+              watched
+            })
+          }
+        } else {
+          const seriesId = Number(body.seriesId)
+          const series = Number.isInteger(seriesId) && seriesId > 0 ? deps.getSeries(seriesId) : null
+          if (series) {
+            const title =
+              typeof body.title === 'string' && body.title.trim()
+                ? body.title.trim().slice(0, 180)
+                : `Épisode ${id}`
+            const existing = deps.getProgress('series', id)
+            deps.saveProgress({
+              kind: 'series',
+              itemId: id,
+              seriesId,
+              name: title,
+              image: existing?.image ?? series.cover ?? null,
+              containerExtension: existing?.containerExtension ?? 'mkv',
+              positionSecs: Math.floor(positionSecs),
+              durationSecs,
+              watched
+            })
+          }
+        }
+      }
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
     // POST /api/player
     if (method === 'POST' && path === '/api/player') {
       const body = await readJsonBody(req)
@@ -1393,6 +2124,417 @@ export class RemoteServer {
     }
 
     throw { status: 400, message: 'Type de média invalide.' } satisfies HttpError
+  }
+
+  private abortAllProxies(): void {
+    this.proxyGeneration++
+    this.proxyLockAcquiring = null
+    this.proxyLockCancel?.()
+    this.proxyLockCancel = null
+    if (this.proxyReleaseTimer) {
+      clearTimeout(this.proxyReleaseTimer)
+      this.proxyReleaseTimer = null
+    }
+    for (const ctrl of this.activeProxyAborts) {
+      try {
+        ctrl.abort()
+      } catch {
+        // ignore
+      }
+    }
+    this.activeProxyAborts.clear()
+    this.proxyActiveStreams = 0
+    const tok = this.proxyLockToken
+    this.proxyLockToken = null
+    if (tok) {
+      this.deps?.streamLock?.release(tok)
+    }
+  }
+
+  private stopAllHls(): void {
+    this.hlsGeneration++
+    this.hlsLockAcquiring = false
+    this.hlsLockCancel?.()
+    this.hlsLockCancel = null
+    this.hlsManager.stopAll()
+    setSystemKeepAwake('remote-hls', false)
+    const tok = this.hlsLockToken
+    this.hlsLockToken = null
+    if (tok) {
+      this.deps?.streamLock?.release(tok)
+    }
+  }
+
+  private async acquireHlsLock(deps: RemoteServerDeps): Promise<LockToken | null> {
+    if (!deps.streamLock) return null
+    if (this.isExternalPlaybackBusy(deps)) {
+      throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
+    }
+    const gen = this.hlsGeneration
+    const lock = deps.streamLock
+    this.hlsLockAcquiring = true
+    let timedOut = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let resolveWait: ((v: null) => void) | null = null
+    this.hlsLockCancel = () => {
+      timedOut = true
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      resolveWait?.(null)
+    }
+    try {
+      const rawAcquire = lock
+        .acquire()
+        .then(
+          (tok) => {
+            if (timedOut || gen !== this.hlsGeneration) {
+              lock.release(tok)
+              return null
+            }
+            return tok
+          },
+          () => null
+        )
+        .finally(() => {
+          if (timer) {
+            clearTimeout(timer)
+            timer = null
+          }
+        })
+      const timeoutP = new Promise<null>((resolve) => {
+        resolveWait = resolve
+        timer = setTimeout(() => {
+          timedOut = true
+          resolve(null)
+        }, PROXY_LOCK_ACQUIRE_TIMEOUT_MS)
+        timer.unref?.()
+      })
+      const tok = await Promise.race([rawAcquire, timeoutP])
+      if (!tok || gen !== this.hlsGeneration) {
+        if (tok) lock.release(tok)
+        throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
+      }
+      this.hlsLockToken = tok
+      return tok
+    } finally {
+      if (gen === this.hlsGeneration) {
+        this.hlsLockAcquiring = false
+        this.hlsLockCancel = null
+      }
+    }
+  }
+
+  private isExternalPlaybackBusy(deps: RemoteServerDeps): boolean {
+    const st = deps.player.getStatus()
+    if (
+      st.source === 'stream' &&
+      (st.state === 'loading' ||
+        st.state === 'reconnecting' ||
+        st.state === 'playing' ||
+        st.state === 'paused')
+    ) {
+      return true
+    }
+    if (
+      deps.streamLock &&
+      !this.proxyLockToken &&
+      !this.proxyLockAcquiring &&
+      !this.hlsLockToken &&
+      !this.hlsLockAcquiring &&
+      deps.streamLock.current() === 'playback'
+    ) {
+      return true
+    }
+    return false
+  }
+
+  private async acquireProxyLease(deps: RemoteServerDeps): Promise<number> {
+    if (this.isExternalPlaybackBusy(deps)) {
+      throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
+    }
+    if (this.proxyReleaseTimer) {
+      clearTimeout(this.proxyReleaseTimer)
+      this.proxyReleaseTimer = null
+    }
+    const gen = this.proxyGeneration
+    if (!deps.streamLock || this.proxyLockToken) {
+      this.proxyActiveStreams++
+      return gen
+    }
+
+    if (!this.proxyLockAcquiring) {
+      const lock = deps.streamLock
+      let timedOut = false
+      let timer: ReturnType<typeof setTimeout> | null = null
+      let resolveWait: ((v: null) => void) | null = null
+      this.proxyLockCancel = () => {
+        timedOut = true
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
+        resolveWait?.(null)
+      }
+      const rawAcquire = lock
+        .acquire()
+        .then(
+          (tok) => {
+            if (timedOut || gen !== this.proxyGeneration) {
+              lock.release(tok)
+              return null
+            }
+            return tok
+          },
+          () => null
+        )
+        .finally(() => {
+          if (timer) {
+            clearTimeout(timer)
+            timer = null
+          }
+        })
+      const timeoutP = new Promise<null>((resolve) => {
+        resolveWait = resolve
+        timer = setTimeout(() => {
+          timedOut = true
+          resolve(null)
+        }, PROXY_LOCK_ACQUIRE_TIMEOUT_MS)
+        timer.unref?.()
+      })
+      const acquiring = Promise.race([rawAcquire, timeoutP])
+        .then((tok) => {
+          if (tok && gen === this.proxyGeneration) {
+            this.proxyLockToken = tok
+            return tok
+          }
+          if (tok) lock.release(tok)
+          return null
+        })
+        .finally(() => {
+          if (this.proxyLockAcquiring === acquiring) {
+            this.proxyLockAcquiring = null
+            this.proxyLockCancel = null
+          }
+        })
+      this.proxyLockAcquiring = acquiring
+    }
+
+    const tok = await this.proxyLockAcquiring
+    if (!tok || gen !== this.proxyGeneration) {
+      throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
+    }
+    if (this.proxyReleaseTimer) {
+      clearTimeout(this.proxyReleaseTimer)
+      this.proxyReleaseTimer = null
+    }
+    this.proxyActiveStreams++
+    return gen
+  }
+
+  private releaseProxyLease(deps: RemoteServerDeps, leaseGen: number): void {
+    if (leaseGen !== this.proxyGeneration) return
+    this.proxyActiveStreams = Math.max(0, this.proxyActiveStreams - 1)
+    if (this.proxyActiveStreams > 0 || !this.proxyLockToken) return
+    if (this.proxyReleaseTimer) clearTimeout(this.proxyReleaseTimer)
+    this.proxyReleaseTimer = setTimeout(() => {
+      this.proxyReleaseTimer = null
+      if (this.proxyActiveStreams > 0 || leaseGen !== this.proxyGeneration) return
+      const tok = this.proxyLockToken
+      this.proxyLockToken = null
+      if (tok) deps.streamLock?.release(tok)
+    }, PROXY_LOCK_GRACE_MS)
+    this.proxyReleaseTimer.unref?.()
+  }
+
+  private async resolveMediaDescriptor(
+    deps: RemoteServerDeps,
+    input: { type: RemoteMediaType; id: number; seriesId?: number }
+  ): Promise<ResolvedMediaDescriptor> {
+    if (input.type === 'library') {
+      const entry = deps.getLibraryItem(input.id)
+      if (!entry) throw { status: 404, message: 'Entrée de bibliothèque introuvable.' } satisfies HttpError
+      const validPath = await deps.resolveLibraryFile(entry.filePath)
+      if (!validPath) {
+        throw { status: 404, message: 'Fichier introuvable sur le disque.' } satisfies HttpError
+      }
+      const ext = extname(validPath).replace(/^\.+/, '') || entry.containerExtension || 'mkv'
+      return { title: displayName(entry.title), ext, localPath: validPath }
+    }
+
+    if (input.type === 'movie') {
+      const movie = deps.getVodStream(input.id)
+      if (!movie) throw { status: 404, message: 'Film introuvable.' } satisfies HttpError
+      const localPath = await this.resolveLocalForStream(deps, input.id, 'movie')
+      const ext =
+        (localPath ? extname(localPath).replace(/^\.+/, '') : '') ||
+        movie.containerExtension ||
+        'mkv'
+      return {
+        title: displayName(movie.name),
+        ext,
+        localPath,
+        remote: {
+          kind: 'movie',
+          streamId: movie.streamId,
+          containerExtension: movie.containerExtension
+        }
+      }
+    }
+
+    if (input.type === 'episode') {
+      const seriesId = input.seriesId
+      if (!seriesId || !Number.isInteger(seriesId) || seriesId <= 0) {
+        throw { status: 400, message: 'Identifiant de série requis.' } satisfies HttpError
+      }
+      const info = await deps.getSeriesInfo(seriesId)
+      let ep: SeriesInfo['seasons'][number]['episodes'][number] | undefined
+      for (const s of info.seasons) {
+        const hit = s.episodes.find((e) => e.episodeId === input.id)
+        if (hit) {
+          ep = hit
+          break
+        }
+      }
+      if (!ep) throw { status: 404, message: 'Épisode introuvable.' } satisfies HttpError
+      const localPath = await this.resolveLocalForStream(deps, input.id, 'series')
+      const pad = (n: number): string => String(n).padStart(2, '0')
+      const title = `${displayName(info.name)} S${pad(ep.season)}E${pad(ep.episodeNum)}`
+      const ext =
+        (localPath ? extname(localPath).replace(/^\.+/, '') : '') || ep.containerExtension || 'mkv'
+      return {
+        title,
+        ext,
+        localPath,
+        remote: {
+          kind: 'series',
+          streamId: ep.episodeId,
+          containerExtension: ep.containerExtension
+        }
+      }
+    }
+
+    const ch = deps.getLiveChannel(input.id)
+    if (!ch) throw { status: 404, message: 'Chaîne introuvable.' } satisfies HttpError
+    return {
+      title: displayName(ch.name),
+      ext: 'ts',
+      localPath: null,
+      remote: { kind: 'live', streamId: ch.streamId, containerExtension: 'ts' }
+    }
+  }
+
+  private async handleMediaStream(
+    _method: string,
+    path: string,
+    pairingToken: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+    deps: RemoteServerDeps
+  ): Promise<void> {
+    const match = /^\/media\/([^/]+)(?:\/[^/]*)?$/.exec(path)
+    const encodedToken = match?.[1]
+    if (!encodedToken) {
+      sendJson(res, 404, { error: 'Flux introuvable.' })
+      return
+    }
+    let rawToken: string
+    try {
+      rawToken = decodeURIComponent(encodedToken)
+    } catch {
+      sendJson(res, 400, { error: 'Jeton média malformé.' })
+      return
+    }
+
+    const payload = verifyMediaToken(pairingToken, rawToken)
+    if (!payload) {
+      sendJson(res, 401, { error: 'Lien de lecture expiré ou invalide.' })
+      return
+    }
+
+    let desc: ResolvedMediaDescriptor
+    try {
+      desc = await this.resolveMediaDescriptor(deps, {
+        type: payload.type,
+        id: payload.id,
+        seriesId: payload.seriesId
+      })
+    } catch (e) {
+      if (isHttpError(e)) sendJson(res, e.status, { error: e.message })
+      else {
+        deps.log('warn', `Télécommande /media : ${scrubSecrets((e as Error).message)}`)
+        sendJson(res, 500, { error: 'Erreur interne.' })
+      }
+      return
+    }
+
+    if (this.activeMediaRequests.size >= MAX_MEDIA_STREAMS) {
+      sendJson(res, 503, { error: 'Trop de flux média actifs simultanément.' })
+      return
+    }
+
+    if (desc.localPath) {
+      const reqTag = Symbol('local-media')
+      this.activeMediaRequests.add(reqTag)
+      setSystemKeepAwake('remote-media', true)
+      try {
+        await serveLocalMediaFile(req, res, desc.localPath)
+      } finally {
+        this.activeMediaRequests.delete(reqTag)
+        if (this.activeMediaRequests.size === 0) setSystemKeepAwake('remote-media', false)
+      }
+      return
+    }
+
+    if (!desc.remote || !deps.resolveMediaStream) {
+      sendJson(res, 503, { error: 'Streaming vers le téléphone indisponible.' })
+      return
+    }
+
+    // If an older phone remote HLS session holds or is acquiring the lock, release it so VLC can take over.
+    if (this.hlsManager.hasActiveRemoteSession() || this.hlsLockToken || this.hlsLockAcquiring) {
+      this.stopAllHls()
+    }
+
+    let leaseGen: number
+    try {
+      leaseGen = await this.acquireProxyLease(deps)
+    } catch (e) {
+      if (isHttpError(e)) sendJson(res, e.status, { error: e.message })
+      else sendJson(res, 409, { error: TV_BUSY_MSG })
+      return
+    }
+
+    const abortController = new AbortController()
+    const reqTag = Symbol('proxy-media')
+    this.activeProxyAborts.add(abortController)
+    this.activeMediaRequests.add(reqTag)
+    setSystemKeepAwake('remote-media', true)
+    try {
+      let target: StreamTarget
+      try {
+        target = deps.resolveMediaStream(desc.remote)
+      } catch (e) {
+        deps.log('warn', `Télécommande /media : ${scrubSecrets((e as Error).message)}`)
+        sendJson(res, 502, { error: 'Flux indisponible auprès du fournisseur.' })
+        return
+      }
+      await proxyUpstreamMedia(req, res, {
+        url: target.url,
+        userAgent: target.userAgent,
+        referrer: target.referrer,
+        fallbackExt: desc.ext,
+        allowRange: desc.remote.kind !== 'live',
+        abortController,
+        onErrorLog: (msg) => deps.log('warn', `Télécommande /media proxy : ${msg}`)
+      })
+    } finally {
+      this.activeProxyAborts.delete(abortController)
+      this.activeMediaRequests.delete(reqTag)
+      if (this.activeMediaRequests.size === 0) setSystemKeepAwake('remote-media', false)
+      this.releaseProxyLease(deps, leaseGen)
+    }
   }
 
   private async handlePlayerAction(

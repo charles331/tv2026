@@ -8,6 +8,14 @@ describe('scrubSecrets', () => {
     )
     expect(scrubSecrets('GET /movie/user/pass/9.mkv 404')).toBe('GET /movie/***/***/9.mkv 404')
     expect(scrubSecrets('/series/u/p/7.mkv')).toBe('/series/***/***/7.mkv')
+    expect(scrubSecrets('http://host:8080/timeshift/alice/s3cret/60/2026-12-05/42.ts')).toBe(
+      'http://host:8080/timeshift/***/***/60/2026-12-05/42.ts'
+    )
+    expect(scrubSecrets('Authorization: Bearer superSecretToken')).toBe('Authorization: Bearer ***')
+    expect(scrubSecrets('GET /media/signedTok.sig/movie.mkv and /hls/sid123/index.m3u8')).toBe(
+      'GET /media/***/movie.mkv and /hls/***/index.m3u8'
+    )
+    expect(scrubSecrets('GET /?pair=launchTok&t=qrTok')).toBe('GET /?pair=***&t=***')
   })
 
   it('masks URL userinfo', () => {

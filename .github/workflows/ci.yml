@@ -63,3 +63,8 @@ jobs:
       # plugin-react version mismatch that lint/typecheck/test would NOT surface.
       - name: Build (electron-vite bundle)
         run: pnpm run build
+
+      - name: Vérifier paquet TV Samsung Tizen (.wgt) & script déploiement
+        run: |
+          pnpm run tizen:package
+          bash -n scripts/tizen-deploy.sh

@@ -1,0 +1,759 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import vm from 'node:vm'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { PlayerStatus, WatchProgress } from '@shared/index'
+import {
+  buildFfmpegHlsArgs,
+  chooseHlsVideoMode,
+  isSamsungUnsupportedAudioCodec,
+  needsTizenAudioTranscode
+} from '@main/remoteServer/hlsSession'
+import { RemoteServer, type RemoteServerDeps } from '@main/remoteServer/RemoteServer'
+import {
+  computeTizenBundleHash,
+  loadTizenOtaBundle,
+  signTizenOtaBundle
+} from '@main/remoteServer/tizenBundle'
+// @ts-expect-error ESM build script without .d.ts
+import { buildWgt, validateTizenApp } from '../../tizen-app/build-wgt.mjs'
+
+const IDLE_PLAYER: PlayerStatus = {
+  state: 'idle',
+  positionSecs: 0,
+  durationSecs: null,
+  volume: 80,
+  muted: false,
+  fullscreen: false,
+  source: null,
+  title: null,
+  recording: false
+}
+
+const servers: RemoteServer[] = []
+const tmpDirs: string[] = []
+
+function makeDeps(overrides?: Partial<RemoteServerDeps>): RemoteServerDeps {
+  const savedProgress: Array<Omit<WatchProgress, 'updatedAt'>> = []
+  return {
+    platform: 'win32',
+    emit: vi.fn() as unknown as RemoteServerDeps['emit'],
+    getForbiddenUrlTokens: () => [],
+    log: vi.fn(),
+    listLibrary: () => [],
+    getLibraryItem: (id) =>
+      id === 10
+        ? {
+            id: 10,
+            kind: 'movie',
+            source: 'download',
+            streamId: 42,
+            seriesId: null,
+            seriesName: null,
+            season: null,
+            episode: null,
+            title: 'Blade Runner 2049',
+            image: null,
+            filePath: '/dl/br2049.mkv',
+            sizeBytes: 1000,
+            addedAt: 1,
+            containerExtension: 'mkv'
+          }
+        : null,
+    findLibraryByStream: () => null,
+    resolveLibraryFile: async (p) => (p === '/dl/br2049.mkv' ? p : null),
+    getCompletedDownloadPath: () => null,
+    listCompletedMovieIds: () => [],
+    listVodCategories: () => [],
+    listVodStreams: () => ({ total: 0, page: 1, pageSize: 30, items: [] }),
+    searchVodStreams: () => ({ total: 0, page: 1, pageSize: 20, items: [] }),
+    getVodStream: () => null,
+    getVodInfo: async () => null,
+    catalogCounts: () => ({ categories: 0, streams: 0 }),
+    listSeriesCategories: () => [],
+    listSeries: () => ({ total: 0, page: 1, pageSize: 30, items: [] }),
+    searchSeries: () => ({ total: 0, page: 1, pageSize: 20, items: [] }),
+    getSeries: (seriesId) =>
+      seriesId === 99
+        ? {
+            seriesId: 99,
+            name: 'Andor',
+            cover: 'https://img.example/andor.jpg',
+            categoryId: '1',
+            rating: 8.5,
+            year: '2022',
+            plot: null,
+            genre: null,
+            lastModified: 0
+          }
+        : null,
+    getSeriesInfo: async () => ({
+      seriesId: 99,
+      name: 'Andor',
+      cover: 'https://img.example/andor.jpg',
+      plot: null,
+      rating: 8.5,
+      year: '2022',
+      genre: null,
+      seasons: []
+    }),
+    seriesCounts: () => ({ categories: 0, series: 0 }),
+    listLiveCategories: () => [],
+    listLiveChannels: () => ({ total: 0, page: 1, pageSize: 30, items: [] }),
+    searchLiveChannels: () => ({ total: 0, page: 1, pageSize: 20, items: [] }),
+    getLiveChannel: () => null,
+    liveCounts: () => ({ categories: 0, channels: 0 }),
+    refreshMovies: async () => ({ categories: 0, streams: 0 }),
+    refreshSeries: async () => ({ categories: 0, series: 0 }),
+    refreshLive: async () => ({ categories: 0, channels: 0 }),
+    listFavorites: () => [],
+    addFavorite: vi.fn(),
+    removeFavorite: vi.fn(),
+    listProgress: () => [],
+    getProgress: (kind, itemId) =>
+      kind === 'movie' && itemId === 42
+        ? {
+            kind: 'movie',
+            itemId: 42,
+            seriesId: null,
+            title: 'Blade Runner 2049',
+            image: null,
+            positionSecs: 1420,
+            durationSecs: 9800,
+            updatedAt: 100
+          }
+        : null,
+    saveProgress: vi.fn((entry) => {
+      savedProgress.push(entry)
+    }),
+    enqueueDownload: vi.fn(async () => ({ ok: false as const, message: 'unused' })),
+    player: {
+      getStatus: () => IDLE_PLAYER,
+      pause: async () => IDLE_PLAYER,
+      resume: async () => IDLE_PLAYER,
+      stopFromUser: async () => IDLE_PLAYER,
+      seek: async () => IDLE_PLAYER,
+      setVolume: async () => IDLE_PLAYER,
+      setFullscreen: async () => IDLE_PLAYER,
+      cycleAudio: async () => IDLE_PLAYER,
+      cycleSubtitle: async () => IDLE_PLAYER,
+      relayKey: async () => undefined
+    },
+    runPowerAction: () => ({ ok: true }),
+    ...overrides
+  }
+}
+
+afterEach(async () => {
+  for (const s of servers.splice(0)) await s.stop()
+  for (const d of tmpDirs.splice(0)) {
+    fs.rmSync(d, { recursive: true, force: true })
+  }
+})
+
+describe('Samsung Tizen 5.5 audio & HLS compatibility', () => {
+  it('flags DTS, DTS-HD and TrueHD as unsupported on Samsung 2020 TVs', () => {
+    expect(isSamsungUnsupportedAudioCodec('dts')).toBe(true)
+    expect(isSamsungUnsupportedAudioCodec('dca')).toBe(true)
+    expect(isSamsungUnsupportedAudioCodec('dts_hd')).toBe(true)
+    expect(isSamsungUnsupportedAudioCodec('truehd')).toBe(true)
+    expect(isSamsungUnsupportedAudioCodec('mlp')).toBe(true)
+    expect(isSamsungUnsupportedAudioCodec('ac3')).toBe(false)
+    expect(isSamsungUnsupportedAudioCodec('eac3')).toBe(false)
+    expect(isSamsungUnsupportedAudioCodec('aac')).toBe(false)
+    expect(isSamsungUnsupportedAudioCodec(null)).toBe(false)
+  })
+
+  it('detects when the default/French audio track requires Tizen audio transcoding', () => {
+    // French DTS + English AC3 -> preferred French track is DTS => needs transcode
+    expect(
+      needsTizenAudioTranscode([
+        { audioOrder: 0, codec: 'ac3', language: 'eng', title: null, channels: 6 },
+        { audioOrder: 1, codec: 'dts', language: 'fre', title: 'VFF', channels: 6 }
+      ])
+    ).toBe(true)
+
+    // French EAC3 + English DTS -> preferred French track is EAC3 => Direct Play OK!
+    expect(
+      needsTizenAudioTranscode([
+        { audioOrder: 0, codec: 'dts', language: 'eng', title: null, channels: 6 },
+        { audioOrder: 1, codec: 'eac3', language: 'fra', title: 'VF', channels: 6 }
+      ])
+    ).toBe(false)
+
+    // Single TrueHD track -> needs transcode
+    expect(
+      needsTizenAudioTranscode([
+        { audioOrder: 0, codec: 'truehd', language: 'eng', title: null, channels: 8 }
+      ])
+    ).toBe(true)
+
+    // Empty track list -> do not force transcode
+    expect(needsTizenAudioTranscode([])).toBe(false)
+  })
+
+  it('uses MPEG-TS video copy for HEVC on Tizen and preserves 5.1 AC3 audio when requested', () => {
+    expect(chooseHlsVideoMode('hevc', true, 'tizen')).toBe('copy-ts')
+    expect(chooseHlsVideoMode('h264', true, 'tizen')).toBe('copy-ts')
+    expect(chooseHlsVideoMode('hevc', true, 'safari')).toBe('copy-fmp4')
+    expect(chooseHlsVideoMode('vp9', true, 'tizen')).toBe('transcode-h264')
+
+    const args = buildFfmpegHlsArgs({
+      source: '/dl/br2049.mkv',
+      local: true,
+      live: false,
+      outDir: '/tmp/hls-tizen',
+      videoMode: 'copy-ts',
+      audioOrder: 1,
+      audioCodec: 'ac3',
+      startSecs: 120
+    })
+    expect(args).toContain('-c:v')
+    expect(args).toContain('copy')
+    expect(args).toContain('-c:a')
+    expect(args).toContain('ac3')
+    expect(args).toContain('384k')
+    expect(args.some((a) => a.endsWith('seg_%05d.ts'))).toBe(true)
+  })
+})
+
+describe('RemoteServer Samsung Tizen LAN CORS & endpoints', () => {
+  it('emits Bearer-safe LAN CORS headers for Tizen/private origins and rejects untrusted web origins', async () => {
+    const srv = new RemoteServer(null, '127.0.0.1')
+    servers.push(srv)
+    srv.attach(makeDeps())
+    const st = await srv.configure({ enabled: true, port: 0 })
+
+    // Allowed origins: Tizen file:// + RFC1918 LAN (reflected origin, NEVER wildcard or null)
+    for (const origin of [
+      'file://',
+      'http://192.168.1.42',
+      'http://10.0.0.12:8080',
+      'http://172.16.4.8',
+      'http://localhost:3000'
+    ]) {
+      const opt = await fetch(`${st.baseUrl}/api/library`, {
+        method: 'OPTIONS',
+        headers: { Origin: origin }
+      })
+      expect(opt.status).toBe(204)
+      expect(opt.headers.get('access-control-allow-origin')).toBe(origin)
+      expect(opt.headers.get('access-control-allow-credentials')).toBeNull()
+      expect(opt.headers.get('vary')).toContain('Origin')
+    }
+
+    // Untrusted, sandboxed-iframe (`null`) or malformed origins must NOT get CORS headers
+    for (const badOrigin of [
+      'null',
+      'https://evil.example',
+      'http://192.168.999.1',
+      'http://172.32.0.1',
+      'http://192.168.1.5.evil.com'
+    ]) {
+      const res = await fetch(`${st.baseUrl}/api/library`, {
+        method: 'OPTIONS',
+        headers: { Origin: badOrigin }
+      })
+      expect(res.headers.get('access-control-allow-origin')).toBeNull()
+    }
+  })
+
+  it('pairs via PIN with Bearer token, returns Tizen metadata on /api/media-link, and resolves episode cover on /api/progress', async () => {
+    const saveProgress = vi.fn()
+    const srv = new RemoteServer(null, '127.0.0.1')
+    servers.push(srv)
+    srv.attach(makeDeps({ saveProgress }))
+    const st = await srv.configure({ enabled: true, port: 0 })
+
+    // Pair with PIN (like the Samsung TV app does)
+    const pairRes = await fetch(`${st.baseUrl}/pair-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'file://' },
+      body: JSON.stringify({ pin: st.pairingPin, bearer: true })
+    })
+    expect(pairRes.status).toBe(200)
+    expect(pairRes.headers.get('access-control-allow-origin')).toBe('file://')
+    const pairData = (await pairRes.json()) as { sessionToken: string; otaKey: string }
+    expect(pairData.sessionToken).toBeTruthy()
+    expect(pairData.otaKey).toMatch(/^[0-9a-f]{64}$/)
+
+    // Request media-link with client: 'tizen'
+    const linkRes = await fetch(`${st.baseUrl}/api/media-link`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${pairData.sessionToken}`,
+        Origin: 'file://'
+      },
+      body: JSON.stringify({ type: 'library', id: 10, client: 'tizen' })
+    })
+    expect(linkRes.status).toBe(200)
+    const link = (await linkRes.json()) as {
+      title: string
+      local: boolean
+      streamUrl: string
+      resumeSecs: number
+      needsAudioTranscode: boolean
+    }
+    expect(link.title).toBe('Blade Runner 2049')
+    expect(link.local).toBe(true)
+    expect(link.streamUrl).toContain('/media/')
+    // computeResumePosition rewinds 5s (1420 - 5 = 1415) so the viewer never misses a line
+    expect(link.resumeSecs).toBe(1415)
+    expect(typeof link.needsAudioTranscode).toBe('boolean')
+
+    // Report episode progress and verify fallback to series cover
+    const progRes = await fetch(`${st.baseUrl}/api/progress`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${pairData.sessionToken}`,
+        Origin: 'file://'
+      },
+      body: JSON.stringify({
+        type: 'episode',
+        id: 501,
+        seriesId: 99,
+        title: 'Andor S01E01',
+        positionSecs: 300,
+        durationSecs: 2400
+      })
+    })
+    expect(progRes.status).toBe(200)
+    expect(saveProgress).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'series',
+        itemId: 501,
+        seriesId: 99,
+        image: 'https://img.example/andor.jpg',
+        positionSecs: 300
+      })
+    )
+  })
+})
+
+describe('tizen-app/ widget integrity & ES2017 packaging', () => {
+  const tizenDir = path.resolve(__dirname, '../../tizen-app')
+
+  it('validates all Tizen 5.5 files and builds a valid .wgt ZIP archive', () => {
+    const entries = validateTizenApp(tizenDir) as Array<{ name: string; data: Buffer }>
+    expect(entries.map((e) => e.name)).toEqual([
+      'config.xml',
+      'icon.png',
+      'index.html',
+      'css/app.css',
+      'js/loader.js',
+      'js/xtream.js',
+      'js/api.js',
+      'js/avplay.js',
+      'js/app.js'
+    ])
+
+    // Embedded hash stamped in js/loader.js must match PC's loadTizenOtaBundle().hash
+    const otaBundle = loadTizenOtaBundle(tizenDir)
+    expect(otaBundle).not.toBeNull()
+    const loaderEntry = entries.find((e) => e.name === 'js/loader.js')
+    expect(loaderEntry?.data.toString('utf8')).toContain(`'${otaBundle!.hash}'`)
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-wgt-'))
+    tmpDirs.push(tmp)
+    const outPath = path.join(tmp, 'TV2026.wgt')
+    const built = buildWgt(tizenDir, outPath) as {
+      outFile: string
+      sizeBytes: number
+      fileCount: number
+    }
+    expect(built.fileCount).toBe(9)
+    expect(built.sizeBytes).toBeGreaterThan(20_000)
+
+    const buf = fs.readFileSync(outPath)
+    // ZIP Local File Header magic: PK\x03\x04
+    expect(buf.readUInt32LE(0)).toBe(0x04034b50)
+    // End of Central Directory magic near tail: PK\x05\x06
+    expect(buf.readUInt32LE(buf.length - 22)).toBe(0x06054b50)
+  })
+
+  it('rejects post-ES2017 syntax incompatible with Samsung Tizen 5.5 Chromium 69', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-bad-es-'))
+    tmpDirs.push(tmp)
+    fs.cpSync(tizenDir, tmp, {
+      recursive: true,
+      filter: (src) => !src.includes(`${path.sep}dist`)
+    })
+    fs.appendFileSync(path.join(tmp, 'js/api.js'), '\nvar bad = window?.location;\n')
+    expect(() => validateTizenApp(tmp)).toThrow(/Tizen 5\.5/)
+  })
+
+  it('rejects CSS flex gap incompatible with Samsung Tizen 5.5 Chromium 69', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-bad-css-'))
+    tmpDirs.push(tmp)
+    fs.cpSync(tizenDir, tmp, {
+      recursive: true,
+      filter: (src) => !src.includes(`${path.sep}dist`)
+    })
+    fs.appendFileSync(path.join(tmp, 'css/app.css'), '\n.broken { display: flex; gap: 12px; }\n')
+    expect(() => validateTizenApp(tmp)).toThrow(/Chromium 69/)
+  })
+
+  it('supports standalone Xtream mode and automatic PC-offline fallback in tizen-app/js', async () => {
+    const store = new Map<string, string>()
+    const localStorage = {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k)
+    }
+
+    let pcOnline = false
+    const mockFetch = async (url: string) => {
+      if (url.startsWith('http://192.168.1.54:8765/')) {
+        if (!pcOnline) throw new Error('ECONNREFUSED')
+        return { ok: true, status: 200, json: async () => ({ ok: true }) }
+      }
+      if (url.includes('player_api.php')) {
+        if (url.includes('password=bad')) {
+          return { ok: true, status: 200, json: async () => ({ user_info: { auth: 0 } }) }
+        }
+        if (url.includes('action=get_vod_categories')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [{ category_id: '10', category_name: 'Sci-Fi' }]
+          }
+        }
+        if (url.includes('action=get_vod_streams')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                stream_id: 777,
+                name: 'Dune 2021',
+                stream_icon: 'https://img.example/dune.jpg',
+                category_id: '10',
+                rating_5based: 4.5,
+                container_extension: 'mkv'
+              }
+            ]
+          }
+        }
+        if (url.includes('action=get_live_categories')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [{ category_id: '1', category_name: 'FR' }]
+          }
+        }
+        if (url.includes('action=get_live_streams')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [{ stream_id: 101, name: 'Arte HD', category_id: '1' }]
+          }
+        }
+        if (url.includes('action=get_series_info')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              info: { name: 'Andor', cover: 'https://img.example/andor.jpg' },
+              episodes: {
+                '1': [
+                  {
+                    id: '9001',
+                    episode_num: 1,
+                    title: 'Kassa',
+                    container_extension: 'mkv'
+                  }
+                ]
+              }
+            })
+          }
+        }
+        if (url.includes('action=get_series_categories') || url.includes('action=get_series')) {
+          return { ok: true, status: 200, json: async () => [] }
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ user_info: { auth: 1, status: 'Active' } })
+        }
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    }
+
+    const win: Record<string, unknown> = {
+      localStorage,
+      fetch: mockFetch,
+      crypto: crypto.webcrypto
+    }
+    const ctx = vm.createContext({
+      window: win,
+      localStorage,
+      fetch: mockFetch,
+      TextEncoder,
+      TextDecoder,
+      Uint8Array,
+      btoa,
+      atob,
+      setTimeout,
+      clearTimeout,
+      encodeURIComponent,
+      decodeURIComponent,
+      URL,
+      Object,
+      Array,
+      Number,
+      String,
+      Boolean,
+      Math,
+      Date,
+      JSON,
+      Error,
+      Promise,
+      isFinite
+    })
+
+    vm.runInContext(fs.readFileSync(path.join(tizenDir, 'js/xtream.js'), 'utf8'), ctx)
+    vm.runInContext(fs.readFileSync(path.join(tizenDir, 'js/api.js'), 'utf8'), ctx)
+
+    const xtream = win.TV2026Xtream as {
+      testAndSave: (u: string, user: string, pass: string) => Promise<{ status: string }>
+      clearCache: () => void
+    }
+    const api = win.TV2026Api as {
+      saveConfig: (url: string, tok: string) => void
+      detectBestMode: () => Promise<{ mode: string; fallbackFromPc?: boolean }>
+      get: (p: string) => Promise<Record<string, unknown>>
+      post: (p: string, b: unknown) => Promise<Record<string, unknown>>
+      isDirectMode: () => boolean
+    }
+
+    // 1. Rejects invalid Xtream credentials
+    await expect(xtream.testAndSave('http://iptv.test:8080', 'alice', 'bad')).rejects.toThrow(
+      /refusés/
+    )
+
+    // 2. Saves valid Xtream credentials
+    const saved = await xtream.testAndSave('http://iptv.test:8080/', 'alice', 's3cr3t')
+    expect(saved.status).toBe('Active')
+
+    // 3. Configure PC + simulate PC powered off -> automatic fallback to direct standalone mode
+    api.saveConfig('http://192.168.1.54:8765', 'tok123')
+    pcOnline = false
+    const bestOffline = await api.detectBestMode()
+    expect(bestOffline).toEqual({ mode: 'direct', fallbackFromPc: true })
+    expect(api.isDirectMode()).toBe(true)
+
+    // 4. Browse movies, search, save favorite/progress, and resolve direct stream URLs
+    const lib = await api.get('/api/library')
+    expect(lib.standaloneOffline).toBe(true)
+
+    const movies = (await api.get('/api/browse?kind=movie&page=1&pageSize=36')) as {
+      total: number
+      items: Array<{ id: number; title: string }>
+    }
+    expect(movies.total).toBe(1)
+    expect(movies.items[0]?.title).toBe('Dune 2021')
+
+    const movieLink = await api.post('/api/media-link', { type: 'movie', id: 777 })
+    expect(movieLink.directXtream).toBe(true)
+    expect(movieLink.streamUrl).toBe('http://iptv.test:8080/movie/alice/s3cr3t/777.mkv')
+
+    const liveLink = await api.post('/api/media-link', { type: 'live', id: 101 })
+    expect(liveLink.streamUrl).toBe('http://iptv.test:8080/live/alice/s3cr3t/101.ts')
+    expect(liveLink.fallbackStreamUrl).toBe('http://iptv.test:8080/live/alice/s3cr3t/101.m3u8')
+
+    await api.post('/api/progress', {
+      type: 'movie',
+      id: 777,
+      title: 'Dune 2021',
+      positionSecs: 600,
+      durationSecs: 9000
+    })
+    const resume = (await api.get('/api/resume')) as { items: Array<{ id: number; image: string | null }> }
+    expect(resume.items[0]?.id).toBe(777)
+    expect(resume.items[0]?.image).toBe('https://img.example/dune.jpg')
+
+    // 4b. Cold-restart episode resume: load series, save progress, wipe memory cache, then resume
+    await api.get('/api/series?id=99')
+    await api.post('/api/progress', {
+      type: 'episode',
+      id: 9001,
+      seriesId: 99,
+      title: 'Andor S01E01',
+      positionSecs: 420,
+      durationSecs: 2400
+    })
+    xtream.clearCache()
+    // Re-saving progress on cold cache must preserve stored cover
+    await api.post('/api/progress', {
+      type: 'episode',
+      id: 9001,
+      seriesId: 99,
+      title: 'Andor S01E01',
+      positionSecs: 450,
+      durationSecs: 2400
+    })
+    const coldResume = (await api.get('/api/resume')) as { items: Array<{ id: number; image: string | null }> }
+    expect(coldResume.items[0]?.id).toBe(9001)
+    expect(coldResume.items[0]?.image).toBe('https://img.example/andor.jpg')
+
+    const coldEpLink = await api.post('/api/media-link', { type: 'episode', id: 9001, seriesId: 99 })
+    expect(coldEpLink.streamUrl).toBe('http://iptv.test:8080/series/alice/s3cr3t/9001.mkv')
+    expect(coldEpLink.title).toBe('Kassa')
+    expect(coldEpLink.resumeSecs).toBe(445)
+
+    // 5. When PC comes back online -> detectBestMode prefers PC automatically
+    pcOnline = true
+    const bestOnline = await api.detectBestMode()
+    expect(bestOnline).toEqual({ mode: 'pc' })
+    expect(api.isDirectMode()).toBe(false)
+  })
+
+  it('serves authenticated /api/tizen/bundle and self-heals OTA loader on crash', async () => {
+    const srv = new RemoteServer(null, '127.0.0.1')
+    servers.push(srv)
+    srv.attach(makeDeps())
+    const st = await srv.configure({ enabled: true, port: 0 })
+
+    // 1. Unauthenticated request rejected with 401
+    const unauth = await fetch(`${st.baseUrl}/api/tizen/bundle`, { headers: { Origin: 'file://' } })
+    expect(unauth.status).toBe(401)
+
+    // 2. Pair via PIN -> Bearer token fetches full atomic OTA bundle
+    const pairRes = await fetch(`${st.baseUrl}/pair-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'file://' },
+      body: JSON.stringify({ pin: st.pairingPin, bearer: true })
+    })
+    const { sessionToken, otaKey } = (await pairRes.json()) as {
+      sessionToken: string
+      otaKey: string
+    }
+    expect(otaKey).toMatch(/^[0-9a-f]{64}$/)
+
+    const bundleRes = await fetch(`${st.baseUrl}/api/tizen/bundle`, {
+      headers: { Authorization: `Bearer ${sessionToken}`, Origin: 'file://' }
+    })
+    expect(bundleRes.status).toBe(200)
+    expect(bundleRes.headers.get('access-control-allow-origin')).toBe('file://')
+    const bundle = (await bundleRes.json()) as {
+      hash: string
+      mac: string
+      css: string
+      bodyHtml: string
+      scripts: { xtream: string; api: string; avplay: string; app: string }
+    }
+    expect(bundle.hash).toMatch(/^[0-9a-f]{16}$/)
+    expect(bundle.mac).toMatch(/^[0-9a-f]{64}$/)
+    expect(bundle.css.length).toBeGreaterThan(500)
+    expect(bundle.bodyHtml).toContain('id="appShell"')
+    expect(bundle.scripts.xtream).toContain('TV2026Xtream')
+    expect(bundle.scripts.app).toContain('__TV2026_APP_BOOTED__')
+
+    // Ensure Chromium 69 CORS-incompatible `keepalive` is NEVER present in api.js / avplay.js
+    expect(bundle.scripts.api).not.toContain('fetchOpts.keepalive')
+
+    // 3. Simulate loader.js against (a) tampered MAC bundle -> rejected, then (b) validly signed broken bundle -> 3-boot anti-loop
+    const store = new Map<string, string>()
+    store.set(
+      'tv2026_tizen_conn_v1',
+      JSON.stringify({ serverUrl: 'http://192.168.1.54:8765', sessionToken: 'tok123', otaKey })
+    )
+    const localStorage = {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k)
+    }
+    const brokenParts = {
+      css: 'body{}',
+      bodyHtml: '<div>broken</div>',
+      scripts: { xtream: '', api: '', avplay: '', app: '/* fails to set __TV2026_APP_BOOTED__ */' }
+    }
+    const brokenHash = computeTizenBundleHash(brokenParts)
+    const brokenBundleSigned = {
+      ...brokenParts,
+      hash: brokenHash,
+      mac: signTizenOtaBundle(brokenParts, otaKey)
+    }
+    const tamperedBundle = {
+      ...brokenBundleSigned,
+      mac: '0'.repeat(64)
+    }
+    const loaderSource = fs.readFileSync(path.join(tizenDir, 'js/loader.js'), 'utf8')
+
+    const runLoaderBoot = async (remotePayload: unknown) => {
+      const loadedSrcs: string[] = []
+      const reload = vi.fn()
+      const rootEl = { innerHTML: '' }
+      const baseCssEl = { disabled: false }
+      const documentMock = {
+        getElementById: (id: string) =>
+          id === 'tv2026Root' ? rootEl : id === 'tv2026BaseCss' ? baseCssEl : null,
+        head: { appendChild: vi.fn() },
+        createElement: () => ({
+          id: '',
+          src: '',
+          textContent: '',
+          onload: null as (() => void) | null,
+          onerror: null
+        }),
+        body: {
+          appendChild: (el: { src: string; onload: (() => void) | null }) => {
+            if (el.src) {
+              loadedSrcs.push(el.src)
+              if (el.onload) el.onload()
+            }
+          }
+        }
+      }
+      const win: Record<string, unknown> = {
+        localStorage,
+        location: { reload },
+        crypto: crypto.webcrypto
+      }
+      const ctx = vm.createContext({
+        window: win,
+        document: documentMock,
+        localStorage,
+        fetch: async () => ({ ok: true, status: 200, json: async () => remotePayload }),
+        TextEncoder,
+        Uint8Array,
+        setTimeout,
+        clearTimeout,
+        Promise,
+        JSON,
+        Boolean,
+        Error
+      })
+      vm.runInContext(loaderSource, ctx)
+      await new Promise((r) => setTimeout(r, 40))
+      return { loadedSrcs, reload, rootEl }
+    }
+
+    // Boot 0 (tampered MAC): rejected immediately, never cached, boots embedded copy
+    const b0 = await runLoaderBoot(tamperedBundle)
+    expect(b0.reload).not.toHaveBeenCalled()
+    expect(store.has('tv2026_tizen_ota_v1')).toBe(false)
+    expect(b0.loadedSrcs).toEqual(['js/xtream.js', 'js/api.js', 'js/avplay.js', 'js/app.js'])
+
+    // Boot 1 (validly signed broken bundle): detects __TV2026_APP_BOOTED__=false -> marks FAILED+BOOTING & reloads once
+    const b1 = await runLoaderBoot(brokenBundleSigned)
+    expect(b1.reload).toHaveBeenCalledTimes(1)
+    expect(store.get('tv2026_tizen_ota_failed_v1')).toBe(brokenHash)
+    expect(store.get('tv2026_tizen_ota_booting')).toBe(brokenHash)
+
+    // Boot 2 (immediate reload): sees BOOTING_KEY -> clears BOOTING_KEY, boots embedded directly, 0 reloads
+    const b2 = await runLoaderBoot(brokenBundleSigned)
+    expect(b2.reload).not.toHaveBeenCalled()
+    expect(store.has('tv2026_tizen_ota_booting')).toBe(false)
+    expect(b2.loadedSrcs).toEqual(['js/xtream.js', 'js/api.js', 'js/avplay.js', 'js/app.js'])
+
+    // Boot 3 (later TV relaunch with same broken PC): skips blacklisted hash cleanly, boots embedded, 0 reloads
+    const b3 = await runLoaderBoot(brokenBundleSigned)
+    expect(b3.reload).not.toHaveBeenCalled()
+    expect(b3.loadedSrcs).toEqual(['js/xtream.js', 'js/api.js', 'js/avplay.js', 'js/app.js'])
+  })
+})

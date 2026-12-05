@@ -57,6 +57,19 @@ export function PhoneRemoteCard({
     [onSettingsUpdated]
   )
 
+  const handleToggleOption = useCallback(
+    async (key: 'minimizeToTray' | 'remoteServerKeepAwake', value: boolean) => {
+      setFeedback(null)
+      try {
+        const next = unwrap(await api().settings.set({ [key]: value }))
+        onSettingsUpdated(next)
+      } catch (err) {
+        setFeedback({ tone: 'error', text: describeError(err) })
+      }
+    },
+    [onSettingsUpdated]
+  )
+
   const handleSavePort = useCallback(
     async (e: FormEvent) => {
       e.preventDefault()
@@ -152,6 +165,34 @@ export function PhoneRemoteCard({
         </span>
       </label>
 
+      <label className="mt-3 flex cursor-pointer items-start gap-3">
+        <FocusCheckbox
+          className="mt-0.5 h-4 w-4 accent-accent"
+          checked={settings?.minimizeToTray ?? false}
+          onChange={(e) => void handleToggleOption('minimizeToTray', e.target.checked)}
+        />
+        <span className="text-sm text-gray-300">
+          <span className="font-medium text-gray-200">
+            Réduire dans la zone de notification à la fermeture
+          </span>{' '}
+          — garde la télécommande et les téléchargements actifs même quand la fenêtre est fermée.
+        </span>
+      </label>
+
+      <label className="mt-3 flex cursor-pointer items-start gap-3">
+        <FocusCheckbox
+          className="mt-0.5 h-4 w-4 accent-accent"
+          checked={settings?.remoteServerKeepAwake ?? false}
+          onChange={(e) => void handleToggleOption('remoteServerKeepAwake', e.target.checked)}
+        />
+        <span className="text-sm text-gray-300">
+          <span className="font-medium text-gray-200">
+            Empêcher la mise en veille du PC tant que la télécommande est active
+          </span>{' '}
+          — l’écran peut s’éteindre, mais le PC reste joignable 24 h/24 depuis l’iPhone.
+        </span>
+      </label>
+
       {status?.error && (
         <div className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
           {status.error}
@@ -220,6 +261,20 @@ export function PhoneRemoteCard({
                 Windows, autorisez TV2026 sur le <strong>réseau privé</strong> si le pare-feu le
                 demande.
               </p>
+              <div className="rounded-lg border border-indigo-500/25 bg-indigo-500/10 px-3 py-2 text-[11.5px] leading-relaxed text-indigo-100/90">
+                <p className="font-medium text-indigo-200">
+                  Créer une app permanente sur l’écran d’accueil iPhone :
+                </p>
+                <p className="mt-1 text-indigo-100/80">
+                  1. Réservez l’IP <code className="text-white">{status.baseUrl}</code> en{' '}
+                  <strong>IP fixe (DHCP statique)</strong> sur votre box pour qu’elle ne change pas.
+                  <br />
+                  2. Scannez le QR dans Safari, puis touchez <strong>Partager → Sur l’écran d’accueil</strong>.
+                  <br />
+                  3. L’app reste connectée 1 an (renouvelée automatiquement) ; en cas de rotation du
+                  QR, saisissez simplement le code PIN ci-contre.
+                </p>
+              </div>
             </div>
           )}
 
@@ -244,6 +299,16 @@ export function PhoneRemoteCard({
                 style={{ imageRendering: 'pixelated' }}
               />
             </div>
+            {status.pairingPin && (
+              <div className="rounded-lg border border-white/10 bg-surface-sunken px-3 py-1.5 text-center">
+                <div className="text-[10px] uppercase tracking-wider text-gray-400">
+                  Code PIN (iPhone PWA &amp; TV Samsung)
+                </div>
+                <div className="font-mono text-lg font-bold tracking-[0.22em] text-indigo-200">
+                  {status.pairingPin.slice(0, 3)} {status.pairingPin.slice(3)}
+                </div>
+              </div>
+            )}
             <span className="max-w-44 text-center text-[11px] text-gray-400">
               Scannez avec votre téléphone (même Wi-Fi)
             </span>

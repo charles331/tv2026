@@ -40,6 +40,14 @@ win:
       to: bin
       filter:
         - '**/*'
+    - from: tizen-app
+      to: tizen-app
+      filter:
+        - 'config.xml'
+        - 'icon.png'
+        - 'index.html'
+        - 'css/**/*'
+        - 'js/**/*'
   # Multi-resolution app icon (build/icon.ico, 16→256). Used for the .exe, the
   # installed app, and shortcuts. build/ is the buildResources dir above, so this
   # is also picked up by convention, but we set it explicitly for clarity.
@@ -73,6 +81,15 @@ portable:
 linux:
   icon: build/icon.png
   category: AudioVideo
+  extraResources:
+    - from: tizen-app
+      to: tizen-app
+      filter:
+        - 'config.xml'
+        - 'icon.png'
+        - 'index.html'
+        - 'css/**/*'
+        - 'js/**/*'
   synopsis: Parcourir, télécharger et lire les films d'un fournisseur IPTV
   maintainer: charles331
   target:
@@ -88,9 +105,10 @@ appImage:
 
 deb:
   artifactName: ${name}_${version}_amd64.${ext}
-  # Lecture vidéo : apt installe les « Recommends » par défaut.
+  # Lecture vidéo + remux HLS/DTS : apt installe les « Recommends » par défaut.
   recommends:
     - mpv
+    - ffmpeg
 
 # No native rebuild: better-sqlite3 (13+, the only native module) ships N-API
 # prebuilt binaries for every OS (prebuilds/<os>-<arch>.node) that load in any

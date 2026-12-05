@@ -9,6 +9,9 @@ release
 # bundled native binaries (mpv) are not committed; see ARCHITECTURE.md
 resources/bin/
 
+# Samsung Tizen .wgt build output
+tizen-app/dist/
+
 # TypeScript incremental build info
 *.tsbuildinfo
 
