@@ -57,6 +57,7 @@ import {
   verifyMediaToken,
   type RemoteMediaType
 } from './auth'
+import { HlsTranscodeManager } from './hlsSession'
 import { proxyUpstreamMedia, safeUrlMediaFilename, serveLocalMediaFile } from './mediaStream'
 import { renderMobileAppHtml, renderUnpairedHtml } from './mobileAppHtml'
 import { pickLanUrls } from './network'
@@ -330,9 +331,24 @@ export class RemoteServer {
   private proxyGeneration = 0
   private activeProxyAborts = new Set<AbortController>()
 
-  constructor(userDataDir: string | null = null, bindHost = '0.0.0.0') {
+  /** On-demand ffmpeg HLS session manager (built-in iPhone Safari player). */
+  private hlsManager: HlsTranscodeManager
+  private hlsLockToken: LockToken | null = null
+  private hlsLockAcquiring = false
+  private hlsGeneration = 0
+
+  constructor(
+    userDataDir: string | null = null,
+    bindHost = '0.0.0.0',
+    hlsManager?: HlsTranscodeManager
+  ) {
     this.tokenStore = new PairingTokenStore(userDataDir)
     this.bindHost = bindHost
+    this.hlsManager =
+      hlsManager ??
+      new HlsTranscodeManager({
+        log: (level, message) => this.deps?.log(level, message)
+      })
   }
 
   private enqueueOp<T>(fn: () => Promise<T>): Promise<T> {
@@ -388,6 +404,7 @@ export class RemoteServer {
     this.cachedQrForUrl = null
     this.closeAllSse()
     this.abortAllProxies()
+    this.stopAllHls()
     this.deps?.log('info', 'Télécommande téléphone : QR code régénéré (appareils déconnectés)')
     this.emitStatus()
     return this.getStatus()
@@ -412,12 +429,23 @@ export class RemoteServer {
       (st.state === 'loading' ||
         st.state === 'reconnecting' ||
         st.state === 'playing' ||
-        st.state === 'paused') &&
-      (this.proxyLockToken !== null ||
-        this.proxyLockAcquiring !== null ||
-        this.activeProxyAborts.size > 0)
+        st.state === 'paused')
     ) {
-      this.abortAllProxies()
+      if (
+        this.proxyLockToken !== null ||
+        this.proxyLockAcquiring !== null ||
+        this.activeProxyAborts.size > 0
+      ) {
+        this.abortAllProxies()
+      }
+      // Only stop remote HLS sessions on TV stream start — local Bibliothèque HLS uses 0 provider connection!
+      if (
+        this.hlsManager.hasActiveRemoteSession() ||
+        this.hlsLockToken !== null ||
+        this.hlsLockAcquiring
+      ) {
+        this.stopAllHls()
+      }
     }
     if (this.sseClients.size === 0) return
     this.broadcastSse('player', st)
@@ -550,6 +578,7 @@ export class RemoteServer {
     }
     this.closeAllSse()
     this.abortAllProxies()
+    this.stopAllHls()
     const srv = this.server
     this.server = null
     if (!srv) return
@@ -640,6 +669,28 @@ export class RemoteServer {
       return
     }
 
+    // 2c. Active HLS manifest & segments for built-in Safari <video> (CoreMedia/AVFoundation
+    //     may omit SameSite=Strict cookies on HLS fetches, so routes authenticate via the
+    //     144-bit unguessable active sessionId, immediately invalidated on stop/rotation).
+    if ((method === 'GET' || method === 'HEAD') && path.startsWith('/hls/')) {
+      try {
+        const m = /^\/hls\/([^/]+)\/([^/]+)$/.exec(path)
+        if (!m?.[1] || !m[2]) {
+          sendJson(res, 404, { error: 'Flux HLS introuvable.' })
+          return
+        }
+        await this.hlsManager.serveAsset(m[1], m[2], req, res)
+      } catch (e) {
+        deps.log('warn', `Télécommande /hls : ${scrubSecrets((e as Error).message || 'erreur')}`)
+        if (!res.headersSent && !res.destroyed) {
+          sendJson(res, 500, { error: 'Erreur interne.' })
+        } else if (!res.destroyed && !res.writableEnded) {
+          res.destroy()
+        }
+      }
+      return
+    }
+
     // 3. Everything else requires a valid paired session cookie
     if (!authed) {
       sendJson(res, 401, { error: 'Appareil non appairé. Scannez le QR code dans TV2026.' })
@@ -702,6 +753,7 @@ export class RemoteServer {
         refresh: this.refreshState,
         platform: deps.platform,
         canPowerOff: deps.platform === 'win32',
+        hlsAvailable: this.hlsManager.isAvailable(),
         counts: {
           movies: deps.catalogCounts().streams,
           series: deps.seriesCounts().series,
@@ -1178,6 +1230,126 @@ export class RemoteServer {
       return
     }
 
+    // POST /api/hls/start — start (or seek/switch audio on) built-in Safari HLS playback
+    if (method === 'POST' && path === '/api/hls/start') {
+      if (!this.hlsManager.isAvailable()) {
+        throw {
+          status: 503,
+          message:
+            'ffmpeg introuvable sur ce PC. Installez ffmpeg ou utilisez « Ouvrir dans VLC ».'
+        } satisfies HttpError
+      }
+      const body = await readJsonBody(req)
+      const type = body.type
+      const id = Number(body.id)
+      const seriesId = body.seriesId != null ? Number(body.seriesId) : undefined
+      const startSecs =
+        typeof body.startSecs === 'number' && Number.isFinite(body.startSecs) && body.startSecs >= 0
+          ? Math.floor(body.startSecs)
+          : 0
+      const audioOrder =
+        typeof body.audioOrder === 'number' &&
+        Number.isInteger(body.audioOrder) &&
+        body.audioOrder >= 0
+          ? body.audioOrder
+          : undefined
+
+      if (
+        (type !== 'library' && type !== 'movie' && type !== 'episode' && type !== 'live') ||
+        !Number.isInteger(id) ||
+        id <= 0
+      ) {
+        throw { status: 400, message: 'Identifiant média invalide.' } satisfies HttpError
+      }
+
+      const desc = await this.resolveMediaDescriptor(deps, { type, id, seriesId })
+      const local = desc.localPath !== null
+      const live = type === 'live'
+
+      let source: string
+      let userAgent: string | undefined
+      let referrer: string | undefined
+      let onReleaseLock: (() => void) | undefined
+
+      if (local && desc.localPath) {
+        source = desc.localPath
+        // Local HLS uses 0 provider connection, so only stop any previous HLS session.
+        this.stopAllHls()
+      } else {
+        if (!desc.remote || !deps.resolveMediaStream) {
+          throw { status: 503, message: 'Lecture sur téléphone non disponible.' } satisfies HttpError
+        }
+        if (this.isExternalPlaybackBusy(deps)) {
+          throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
+        }
+        // Release any previous phone remote playback (HLS or VLC proxy) before acquiring for the new stream.
+        this.stopAllHls()
+        this.abortAllProxies()
+
+        const lockTok = await this.acquireHlsLock(deps)
+        if (lockTok) {
+          onReleaseLock = () => {
+            if (this.hlsLockToken === lockTok) {
+              this.hlsLockToken = null
+              deps.streamLock?.release(lockTok)
+            }
+          }
+        }
+        try {
+          const target = deps.resolveMediaStream(desc.remote)
+          source = target.url
+          userAgent = target.userAgent
+          referrer = target.referrer
+        } catch (e) {
+          onReleaseLock?.()
+          deps.log('warn', `Télécommande /api/hls/start : ${scrubSecrets((e as Error).message)}`)
+          throw { status: 502, message: 'Flux indisponible auprès du fournisseur.' } satisfies HttpError
+        }
+      }
+
+      try {
+        const session = await this.hlsManager.start({
+          source,
+          local,
+          live,
+          title: desc.title,
+          startSecs,
+          audioOrder,
+          userAgent,
+          referrer,
+          onReleaseLock
+        })
+        const fallbackBase = this.getStatus().baseUrl ?? `http://127.0.0.1:${this.boundPort}`
+        const origin = safeRequestOrigin(req, fallbackBase)
+        sendJson(res, 200, {
+          ok: true,
+          ...session,
+          playlistUrl: `${origin}${session.playlistPath}`
+        })
+      } catch (e) {
+        onReleaseLock?.()
+        throw {
+          status: 502,
+          message: scrubSecrets((e as Error).message || 'Impossible de préparer la lecture Safari.')
+        } satisfies HttpError
+      }
+      return
+    }
+
+    // POST /api/hls/stop — stop active Safari HLS session and release ffmpeg/lock immediately
+    if (method === 'POST' && path === '/api/hls/stop') {
+      const body = await readJsonBody(req)
+      const sid = typeof body.sessionId === 'string' ? body.sessionId : undefined
+      const stopped = sid ? this.hlsManager.stop(sid) : (this.stopAllHls(), true)
+      if (stopped && this.hlsLockToken && !this.hlsManager.hasActiveRemoteSession()) {
+        const tok = this.hlsLockToken
+        this.hlsLockToken = null
+        deps.streamLock?.release(tok)
+      }
+      sendJson(res, 200, { ok: true, stopped })
+      return
+    }
+
     // POST /api/player
     if (method === 'POST' && path === '/api/player') {
       const body = await readJsonBody(req)
@@ -1552,6 +1724,65 @@ export class RemoteServer {
     }
   }
 
+  private stopAllHls(): void {
+    this.hlsGeneration++
+    this.hlsLockAcquiring = false
+    this.hlsManager.stopAll()
+    const tok = this.hlsLockToken
+    this.hlsLockToken = null
+    if (tok) {
+      this.deps?.streamLock?.release(tok)
+    }
+  }
+
+  private async acquireHlsLock(deps: RemoteServerDeps): Promise<LockToken | null> {
+    if (!deps.streamLock) return null
+    if (this.isExternalPlaybackBusy(deps)) {
+      throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
+    }
+    const gen = this.hlsGeneration
+    const lock = deps.streamLock
+    this.hlsLockAcquiring = true
+    let timedOut = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    try {
+      const rawAcquire = lock
+        .acquire()
+        .then(
+          (tok) => {
+            if (timedOut || gen !== this.hlsGeneration) {
+              lock.release(tok)
+              return null
+            }
+            return tok
+          },
+          () => null
+        )
+        .finally(() => {
+          if (timer) {
+            clearTimeout(timer)
+            timer = null
+          }
+        })
+      const timeoutP = new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          resolve(null)
+        }, PROXY_LOCK_ACQUIRE_TIMEOUT_MS)
+        timer.unref?.()
+      })
+      const tok = await Promise.race([rawAcquire, timeoutP])
+      if (!tok || gen !== this.hlsGeneration) {
+        if (tok) lock.release(tok)
+        throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
+      }
+      this.hlsLockToken = tok
+      return tok
+    } finally {
+      if (gen === this.hlsGeneration) this.hlsLockAcquiring = false
+    }
+  }
+
   private isExternalPlaybackBusy(deps: RemoteServerDeps): boolean {
     const st = deps.player.getStatus()
     if (
@@ -1567,6 +1798,8 @@ export class RemoteServer {
       deps.streamLock &&
       !this.proxyLockToken &&
       !this.proxyLockAcquiring &&
+      !this.hlsLockToken &&
+      !this.hlsLockAcquiring &&
       deps.streamLock.current() === 'playback'
     ) {
       return true
@@ -1790,6 +2023,11 @@ export class RemoteServer {
     if (!desc.remote || !deps.resolveMediaStream) {
       sendJson(res, 503, { error: 'Streaming vers le téléphone indisponible.' })
       return
+    }
+
+    // If an older phone remote HLS session holds the lock, release it so VLC can take over.
+    if (this.hlsManager.hasActiveRemoteSession() || this.hlsLockToken) {
+      this.stopAllHls()
     }
 
     let leaseGen: number

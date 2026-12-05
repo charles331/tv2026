@@ -17,6 +17,7 @@ export interface ByteRange {
 const MIME_BY_EXT: Record<string, string> = {
   mkv: 'video/x-matroska',
   mp4: 'video/mp4',
+  m4s: 'video/iso.segment',
   m4v: 'video/mp4',
   mov: 'video/quicktime',
   webm: 'video/webm',

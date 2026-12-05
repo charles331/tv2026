@@ -1,0 +1,591 @@
+/**
+ * On-demand HLS remux/transcode session manager for playing MKV / AC3 / Live
+ * IPTV streams directly inside iPhone Safari (`<video>` native HLS) without
+ * installing VLC.
+ *
+ * Security & resource invariants:
+ *  - At most ONE active ffmpeg session at a time (starting a new one stops the
+ *    previous one cleanly).
+ *  - Every session lives in an isolated `0o700` temp directory under `os.tmpdir()`
+ *    and is deleted when stopped, expired (idle timeout), on TV preemption, or
+ *    on server shutdown / pairing token rotation.
+ *  - Strict filename allowlist (`index.m3u8`, `init.mp4`, `seg_NNNNN.ts|m4s`):
+ *    zero path traversal possible.
+ *  - Local files are probed with `ffprobe` (~40 ms, 0 provider connection) so
+ *    H.264 and HEVC streams are remuxed (`-c:v copy`) at ~2% CPU while audio is
+ *    transcoded to Safari-universal AAC stereo.
+ *  - Upstream URLs/credentials are NEVER logged (all stderr output is scrubbed).
+ */
+import { execFile, spawn, type ChildProcess } from 'child_process'
+import { randomBytes } from 'crypto'
+import type { IncomingMessage, ServerResponse } from 'http'
+import { chmod, mkdtemp, readFile, rm } from 'fs/promises'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { scrubSecrets } from '../log/scrub'
+import { constantTimeEqual } from './auth'
+import { resolveFfmpegBinary, resolveFfprobeBinary } from './ffmpegBinary'
+import { serveLocalMediaFile } from './mediaStream'
+
+const HLS_SEGMENT_SECS = 4
+const HLS_STARTUP_TIMEOUT_MS = 18_000
+const HLS_IDLE_TIMEOUT_MS = 90_000
+const HLS_REAP_INTERVAL_MS = 15_000
+const FFPROBE_TIMEOUT_MS = 6_000
+const MEDIA_CSP = "default-src 'none'; sandbox"
+
+export interface HlsAudioTrack {
+  audioOrder: number
+  language: string | null
+  title: string | null
+  codec: string | null
+  channels: number | null
+}
+
+export interface LocalMediaProbe {
+  durationSecs: number | null
+  videoCodec: string | null
+  audioTracks: HlsAudioTrack[]
+}
+
+export type HlsVideoMode = 'copy-ts' | 'copy-fmp4' | 'transcode-h264'
+
+export interface HlsStartInput {
+  source: string
+  local: boolean
+  live: boolean
+  title: string
+  startSecs?: number
+  audioOrder?: number
+  userAgent?: string
+  referrer?: string
+  onReleaseLock?: () => void
+}
+
+export interface HlsSessionInfo {
+  sessionId: string
+  title: string
+  local: boolean
+  live: boolean
+  startSecs: number
+  durationSecs: number | null
+  videoMode: HlsVideoMode
+  audioTracks: HlsAudioTrack[]
+  selectedAudio: number
+  playlistPath: string
+}
+
+interface ActiveHlsSession {
+  info: HlsSessionInfo
+  dir: string
+  proc: ChildProcess
+  lastAccessAt: number
+  exited: boolean
+  lockReleased: boolean
+  onReleaseLock?: () => void
+}
+
+/** Allow only generated HLS manifest / init / segment filenames. */
+export function isSafeHlsAssetName(name: string): boolean {
+  return name === 'index.m3u8' || name === 'init.mp4' || /^seg_\d{5}\.(?:ts|m4s)$/.test(name)
+}
+
+/** Strip CRLF / NUL characters to prevent HTTP header injection in ffmpeg args. */
+export function sanitizeHttpHeaderValue(value: string): string {
+  return value.replace(/[\r\n\0]+/g, ' ').trim()
+}
+
+/** Prefer a French audio track when ffprobe detects multiple languages, else track 0. */
+export function pickDefaultAudioTrack(tracks: HlsAudioTrack[]): number {
+  if (tracks.length === 0) return 0
+  const isFrench = (t: HlsAudioTrack): boolean => {
+    const lang = (t.language ?? '').toLowerCase().trim()
+    if (lang === 'fr' || lang === 'fre' || lang === 'fra' || lang === 'french') return true
+    const title = (t.title ?? '').toLowerCase()
+    return /\b(vf|vff|vfq|french|fran[cç]ais)\b/.test(title)
+  }
+  const hit = tracks.find(isFrench)
+  return hit ? hit.audioOrder : tracks[0]!.audioOrder
+}
+
+/** Choose the lowest-CPU Safari-compatible video strategy for the detected codec. */
+export function chooseHlsVideoMode(videoCodec: string | null, local: boolean): HlsVideoMode {
+  if (!local) return 'transcode-h264'
+  const c = (videoCodec ?? '').toLowerCase().trim()
+  if (c === 'h264' || c === 'avc1') return 'copy-ts'
+  if (c === 'hevc' || c === 'h265' || c === 'hvc1') return 'copy-fmp4'
+  return 'transcode-h264'
+}
+
+/** Build the argv list passed directly to `spawn(ffmpeg, args)` (never through a shell). */
+export function buildFfmpegHlsArgs(opts: {
+  source: string
+  outDir: string
+  local: boolean
+  live: boolean
+  startSecs: number
+  audioOrder: number
+  videoMode: HlsVideoMode
+  userAgent?: string
+  referrer?: string
+}): string[] {
+  const args: string[] = ['-hide_banner', '-loglevel', 'warning', '-nostdin']
+
+  if (!opts.local) {
+    args.push('-user_agent', sanitizeHttpHeaderValue(opts.userAgent || 'tv2026'))
+    if (opts.referrer) {
+      const ref = sanitizeHttpHeaderValue(opts.referrer)
+      if (ref) args.push('-headers', `Referer: ${ref}\r\n`)
+    }
+    args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5')
+  }
+
+  if (!opts.live && opts.startSecs > 0) {
+    args.push('-ss', String(Math.floor(opts.startSecs)))
+  }
+
+  args.push('-i', opts.source)
+  args.push('-map', '0:v:0', '-map', `0:a:${Math.max(0, Math.floor(opts.audioOrder))}?`, '-sn', '-dn')
+
+  if (opts.videoMode === 'copy-ts') {
+    args.push('-c:v', 'copy')
+  } else if (opts.videoMode === 'copy-fmp4') {
+    args.push('-c:v', 'copy', '-tag:v', 'hvc1')
+  } else {
+    args.push(
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '23',
+      '-pix_fmt',
+      'yuv420p',
+      '-profile:v',
+      'high',
+      '-level',
+      '4.1',
+      '-g',
+      '48',
+      '-keyint_min',
+      '48',
+      '-sc_threshold',
+      '0'
+    )
+  }
+
+  args.push('-c:a', 'aac', '-ac', '2', '-b:a', '192k', '-ar', '48000')
+  args.push('-f', 'hls', '-hls_time', String(HLS_SEGMENT_SECS))
+
+  if (opts.videoMode === 'copy-fmp4') {
+    args.push(
+      '-hls_segment_type',
+      'fmp4',
+      '-hls_fmp4_init_filename',
+      'init.mp4',
+      '-hls_segment_filename',
+      join(opts.outDir, 'seg_%05d.m4s')
+    )
+  } else {
+    args.push('-hls_segment_filename', join(opts.outDir, 'seg_%05d.ts'))
+  }
+
+  if (opts.live) {
+    args.push('-hls_list_size', '6', '-hls_flags', 'delete_segments+independent_segments+temp_file')
+  } else {
+    args.push(
+      '-hls_playlist_type',
+      'event',
+      '-hls_list_size',
+      '0',
+      '-hls_flags',
+      'independent_segments+temp_file'
+    )
+  }
+
+  args.push(join(opts.outDir, 'index.m3u8'))
+  return args
+}
+
+/** Fast local file inspection via `ffprobe` (returns empty defaults if ffprobe is absent). */
+export async function probeLocalMedia(
+  filePath: string,
+  ffprobeBin = resolveFfprobeBinary()
+): Promise<LocalMediaProbe> {
+  if (!ffprobeBin) return { durationSecs: null, videoCodec: null, audioTracks: [] }
+  try {
+    const stdout = await new Promise<string>((resolve, reject) => {
+      execFile(
+        ffprobeBin,
+        ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
+        { timeout: FFPROBE_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 },
+        (err, out) => {
+          if (err) reject(err)
+          else resolve(out)
+        }
+      )
+    })
+    const parsed = JSON.parse(stdout) as {
+      format?: { duration?: string }
+      streams?: {
+        codec_type?: string
+        codec_name?: string
+        channels?: number
+        tags?: { language?: string; title?: string }
+      }[]
+    }
+    const rawDur = Number(parsed.format?.duration)
+    const durationSecs = Number.isFinite(rawDur) && rawDur > 0 ? Math.floor(rawDur) : null
+    const streams = Array.isArray(parsed.streams) ? parsed.streams : []
+    const videoStream = streams.find((s) => s.codec_type === 'video')
+    const videoCodec = typeof videoStream?.codec_name === 'string' ? videoStream.codec_name : null
+    const audioTracks: HlsAudioTrack[] = []
+    let audioOrder = 0
+    for (const s of streams) {
+      if (s.codec_type !== 'audio') continue
+      audioTracks.push({
+        audioOrder: audioOrder++,
+        language: typeof s.tags?.language === 'string' ? s.tags.language : null,
+        title: typeof s.tags?.title === 'string' ? s.tags.title : null,
+        codec: typeof s.codec_name === 'string' ? s.codec_name : null,
+        channels: typeof s.channels === 'number' ? s.channels : null
+      })
+    }
+    return { durationSecs, videoCodec, audioTracks }
+  } catch {
+    return { durationSecs: null, videoCodec: null, audioTracks: [] }
+  }
+}
+
+export interface HlsManagerOptions {
+  resolveFfmpeg?: () => string | null
+  resolveFfprobe?: () => string | null
+  idleTimeoutMs?: number
+  startupTimeoutMs?: number
+  log?: (level: 'info' | 'warn' | 'error', message: string) => void
+}
+
+export class HlsTranscodeManager {
+  private active: ActiveHlsSession | null = null
+  private generation = 0
+  private reaperTimer: ReturnType<typeof setInterval> | null = null
+  private readonly resolveFfmpeg: () => string | null
+  private readonly resolveFfprobe: () => string | null
+  private readonly idleTimeoutMs: number
+  private readonly startupTimeoutMs: number
+  private readonly log?: (level: 'info' | 'warn' | 'error', message: string) => void
+
+  constructor(opts: HlsManagerOptions = {}) {
+    this.resolveFfmpeg = opts.resolveFfmpeg ?? resolveFfmpegBinary
+    this.resolveFfprobe = opts.resolveFfprobe ?? resolveFfprobeBinary
+    this.idleTimeoutMs = opts.idleTimeoutMs ?? HLS_IDLE_TIMEOUT_MS
+    this.startupTimeoutMs = opts.startupTimeoutMs ?? HLS_STARTUP_TIMEOUT_MS
+    this.log = opts.log
+  }
+
+  /** True if ffmpeg is available on this machine. */
+  isAvailable(): boolean {
+    return this.resolveFfmpeg() !== null
+  }
+
+  /** True if an active HLS session is currently holding a remote provider stream. */
+  hasActiveRemoteSession(): boolean {
+    return this.active !== null && !this.active.info.local
+  }
+
+  /** Current active session metadata (if any). */
+  getActiveSession(): HlsSessionInfo | null {
+    return this.active?.info ?? null
+  }
+
+  /** Start (or restart) an HLS session, cleanly stopping any previous one first. */
+  async start(input: HlsStartInput): Promise<HlsSessionInfo> {
+    const ffmpegBin = this.resolveFfmpeg()
+    if (!ffmpegBin) {
+      input.onReleaseLock?.()
+      throw new Error(
+        'ffmpeg introuvable sur ce PC. Installez ffmpeg ou utilisez « Ouvrir dans VLC ».'
+      )
+    }
+
+    // Stop any previous session and bump generation so superseded starts self-abort.
+    this.stopAll()
+    const myGen = this.generation
+
+    let lockReleased = false
+    const releaseLockOnce = (): void => {
+      if (lockReleased) return
+      lockReleased = true
+      input.onReleaseLock?.()
+    }
+
+    const probe: LocalMediaProbe = input.local
+      ? await probeLocalMedia(input.source, this.resolveFfprobe())
+      : { durationSecs: null, videoCodec: null, audioTracks: [] }
+
+    if (myGen !== this.generation) {
+      releaseLockOnce()
+      throw new Error('Session interrompue.')
+    }
+
+    const videoMode = chooseHlsVideoMode(probe.videoCodec, input.local)
+    const selectedAudio =
+      typeof input.audioOrder === 'number' &&
+      Number.isInteger(input.audioOrder) &&
+      input.audioOrder >= 0 &&
+      (probe.audioTracks.length === 0 || input.audioOrder < probe.audioTracks.length)
+        ? input.audioOrder
+        : pickDefaultAudioTrack(probe.audioTracks)
+
+    const startSecs =
+      !input.live && typeof input.startSecs === 'number' && Number.isFinite(input.startSecs) && input.startSecs > 0
+        ? Math.floor(input.startSecs)
+        : 0
+
+    const dir = await mkdtemp(join(tmpdir(), 'tv2026-hls-'))
+    await chmod(dir, 0o700).catch(() => undefined)
+
+    if (myGen !== this.generation) {
+      releaseLockOnce()
+      void rm(dir, { recursive: true, force: true }).catch(() => undefined)
+      throw new Error('Session interrompue.')
+    }
+
+    const sessionId = randomBytes(18).toString('base64url')
+    const args = buildFfmpegHlsArgs({
+      source: input.source,
+      outDir: dir,
+      local: input.local,
+      live: input.live,
+      startSecs,
+      audioOrder: selectedAudio,
+      videoMode,
+      userAgent: input.userAgent,
+      referrer: input.referrer
+    })
+
+    const proc = spawn(ffmpegBin, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+    const stderrLines: string[] = []
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      const txt = scrubSecrets(chunk.toString('utf8')).trim()
+      if (!txt) return
+      stderrLines.push(txt)
+      if (stderrLines.length > 8) stderrLines.shift()
+    })
+
+    const info: HlsSessionInfo = {
+      sessionId,
+      title: input.title,
+      local: input.local,
+      live: input.live,
+      startSecs,
+      durationSecs: probe.durationSecs,
+      videoMode,
+      audioTracks: probe.audioTracks,
+      selectedAudio,
+      playlistPath: `/hls/${sessionId}/index.m3u8`
+    }
+
+    const session: ActiveHlsSession = {
+      info,
+      dir,
+      proc,
+      lastAccessAt: Date.now(),
+      exited: false,
+      lockReleased: false,
+      onReleaseLock: releaseLockOnce
+    }
+
+    proc.once('exit', () => {
+      session.exited = true
+      if (!session.lockReleased) {
+        session.lockReleased = true
+        session.onReleaseLock?.()
+      }
+      // If session was already detached from `this.active`, ensure its temp dir is cleaned now.
+      if (this.active !== session) {
+        void rm(session.dir, { recursive: true, force: true }).catch(() => undefined)
+      }
+    })
+    proc.once('error', () => {
+      session.exited = true
+      if (!session.lockReleased) {
+        session.lockReleased = true
+        session.onReleaseLock?.()
+      }
+    })
+
+    this.active = session
+    this.ensureReaper()
+
+    try {
+      await this.waitForFirstSegment(session, myGen, stderrLines)
+    } catch (e) {
+      if (this.active === session) {
+        this.destroySession(session)
+        this.active = null
+      } else {
+        this.destroySession(session)
+      }
+      throw e
+    }
+
+    this.log?.(
+      'info',
+      `Télécommande Safari HLS démarrée (${videoMode}, ${input.local ? 'local' : 'proxy'} — ${input.title})`
+    )
+    return info
+  }
+
+  /** Stop the active session if its ID matches (or unconditionally if omitted). */
+  stop(sessionId?: string): boolean {
+    if (!this.active) return false
+    if (sessionId && !constantTimeEqual(sessionId, this.active.info.sessionId)) return false
+    this.stopAll()
+    return true
+  }
+
+  /** Immediately kill any running ffmpeg process, release its lock and delete temp files. */
+  stopAll(): void {
+    this.generation++
+    if (this.reaperTimer) {
+      clearInterval(this.reaperTimer)
+      this.reaperTimer = null
+    }
+    const cur = this.active
+    this.active = null
+    if (cur) this.destroySession(cur)
+  }
+
+  /** Serve `/hls/<sessionId>/<asset>` with strict allowlist, CSP sandbox and idle refresh. */
+  async serveAsset(
+    sessionId: string,
+    assetName: string,
+    req: IncomingMessage,
+    res: ServerResponse
+  ): Promise<void> {
+    const cur = this.active
+    if (!cur || !constantTimeEqual(sessionId, cur.info.sessionId)) {
+      res.writeHead(404, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store'
+      })
+      res.end(JSON.stringify({ error: 'Session de lecture expirée ou introuvable.' }))
+      return
+    }
+    if (!isSafeHlsAssetName(assetName)) {
+      res.writeHead(400, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store'
+      })
+      res.end(JSON.stringify({ error: 'Fichier HLS invalide.' }))
+      return
+    }
+
+    cur.lastAccessAt = Date.now()
+    const filePath = join(cur.dir, assetName)
+
+    if (assetName === 'index.m3u8') {
+      try {
+        const text = await readFile(filePath, 'utf8')
+        if (res.destroyed || res.writableEnded) return
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+          'Content-Length': String(Buffer.byteLength(text, 'utf8')),
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': MEDIA_CSP,
+          'X-Content-Type-Options': 'nosniff'
+        })
+        if (req.method !== 'HEAD') res.write(text)
+        res.end()
+      } catch {
+        if (!res.headersSent && !res.destroyed) {
+          res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ error: 'Playlist HLS introuvable.' }))
+        }
+      }
+      return
+    }
+
+    await serveLocalMediaFile(req, res, filePath)
+  }
+
+  private ensureReaper(): void {
+    if (this.reaperTimer) return
+    this.reaperTimer = setInterval(() => {
+      const cur = this.active
+      if (!cur) {
+        if (this.reaperTimer) {
+          clearInterval(this.reaperTimer)
+          this.reaperTimer = null
+        }
+        return
+      }
+      if (Date.now() - cur.lastAccessAt > this.idleTimeoutMs) {
+        this.log?.('info', 'Télécommande Safari HLS : arrêt automatique (inactivité)')
+        this.stopAll()
+      }
+    }, Math.min(HLS_REAP_INTERVAL_MS, Math.max(500, Math.floor(this.idleTimeoutMs / 3))))
+    this.reaperTimer.unref?.()
+  }
+
+  private destroySession(session: ActiveHlsSession): void {
+    if (!session.lockReleased) {
+      session.lockReleased = true
+      session.onReleaseLock?.()
+    }
+    if (!session.exited) {
+      try {
+        session.proc.kill('SIGTERM')
+      } catch {
+        // ignore
+      }
+      const killer = setTimeout(() => {
+        if (!session.exited) {
+          try {
+            session.proc.kill('SIGKILL')
+          } catch {
+            // ignore
+          }
+        }
+      }, 2_000)
+      killer.unref?.()
+    }
+    void rm(session.dir, { recursive: true, force: true }).catch(() => undefined)
+  }
+
+  private async waitForFirstSegment(
+    session: ActiveHlsSession,
+    myGen: number,
+    stderrLines: string[]
+  ): Promise<void> {
+    const manifestPath = join(session.dir, 'index.m3u8')
+    const expectedSegRe =
+      session.info.videoMode === 'copy-fmp4' ? /seg_00000\.m4s/ : /seg_00000\.ts/
+    const deadline = Date.now() + this.startupTimeoutMs
+
+    while (Date.now() < deadline) {
+      if (myGen !== this.generation || this.active !== session) {
+        throw new Error('Session interrompue.')
+      }
+      try {
+        const text = await readFile(manifestPath, 'utf8')
+        if (expectedSegRe.test(text)) {
+          return
+        }
+      } catch {
+        // Manifest not written yet
+      }
+      if (session.exited) {
+        const detail = stderrLines.slice(-2).join(' ').slice(0, 180)
+        throw new Error(
+          detail
+            ? `Échec de la préparation vidéo (ffmpeg) : ${detail}`
+            : 'Échec de la préparation vidéo (ffmpeg).'
+        )
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 150))
+    }
+    throw new Error('Délai dépassé lors de la préparation du flux Safari (ffmpeg).')
+  }
+}

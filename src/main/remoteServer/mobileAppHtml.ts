@@ -133,26 +133,51 @@ export function renderMobileAppHtml(): string {
   .ep-item { display: flex; align-items: stretch; gap: 6px; }
   .ep-item .ep-row { flex: 1; min-width: 0; }
   .ep-dl {
-    width: 42px; flex-shrink: 0; border-radius: 11px;
+    width: 38px; flex-shrink: 0; border-radius: 11px;
     background: var(--surface-2); border: 1px solid var(--border);
-    display: grid; place-items: center; font-size: 15px; color: #c7d2fe;
+    display: grid; place-items: center; font-size: 14px; color: #c7d2fe;
   }
   .ep-dl:active { transform: scale(0.94); }
   .ep-dl.done { color: #86efac; border-color: rgba(34,197,94,0.35); background: rgba(34,197,94,0.12); }
   .ep-vlc {
-    width: 42px; flex-shrink: 0; border-radius: 11px;
+    width: 38px; flex-shrink: 0; border-radius: 11px;
     background: rgba(249,115,22,0.14); border: 1px solid rgba(249,115,22,0.4);
-    display: grid; place-items: center; font-size: 15px; color: #fdba74;
+    display: grid; place-items: center; font-size: 14px; color: #fdba74;
   }
   .ep-vlc:active { transform: scale(0.94); }
-  .live-item { display: flex; align-items: stretch; gap: 6px; }
+  .ep-hls {
+    width: 38px; flex-shrink: 0; border-radius: 11px;
+    background: rgba(16,185,129,0.14); border: 1px solid rgba(16,185,129,0.42);
+    display: grid; place-items: center; font-size: 14px; color: #6ee7b7;
+  }
+  .ep-hls:active { transform: scale(0.94); }
+  .live-item { display: flex; align-items: stretch; gap: 5px; }
   .live-item .live-row { flex: 1; min-width: 0; width: auto; }
   .btn-vlc {
-    display: block; width: 100%; padding: 12px; border-radius: 12px; text-align: center;
-    text-decoration: none; font-weight: 700; font-size: 14px; margin-bottom: 8px;
+    display: block; width: 100%; padding: 11px 8px; border-radius: 12px; text-align: center;
+    text-decoration: none; font-weight: 700; font-size: 13px; margin-bottom: 8px;
     background: rgba(249,115,22,0.16); border: 1px solid rgba(249,115,22,0.45); color: #fdba74;
   }
   .btn-vlc:active { transform: scale(0.98); }
+  .btn-hls {
+    display: block; width: 100%; padding: 11px 8px; border-radius: 12px; text-align: center;
+    font-weight: 700; font-size: 13px; margin-bottom: 8px;
+    background: rgba(16,185,129,0.16); border: 1px solid rgba(16,185,129,0.45); color: #6ee7b7;
+  }
+  .btn-hls:active { transform: scale(0.98); }
+  .row-btns .btn-hls, .row-btns .btn-vlc { margin-bottom: 0; }
+  .hls-video {
+    width: 100%; max-height: 44dvh; border-radius: 12px; background: #000;
+    display: block; margin-bottom: 10px;
+  }
+  .hls-note {
+    margin: 0 0 10px; padding: 9px 11px; border-radius: 10px; font-size: 12px; line-height: 1.4;
+    background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); text-align: center;
+  }
+  .hls-note.err { border-color: rgba(239,68,68,0.4); color: #fca5a5; }
+  .hls-seek-wrap { margin-bottom: 10px; }
+  .hls-audio-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; color: var(--muted); }
+  .hls-audio-row select { flex: 1; }
   .vlc-url-box {
     margin: 8px 0 10px; padding: 8px 10px; border-radius: 10px;
     background: var(--surface-2); border: 1px solid var(--border);
@@ -454,6 +479,28 @@ export function renderMobileAppHtml(): string {
     </div>
   </div>
 
+  <div class="backdrop" id="hlsSheet">
+    <div class="sheet">
+      <div class="handle"></div>
+      <h3 id="hlsTitle" style="margin:0 0 6px;text-align:center;font-size:16px">Lecture sur le téléphone</h3>
+      <div style="text-align:center;margin-bottom:10px"><span class="badge" id="hlsBadge">Préparation…</span></div>
+      <div class="hls-note" id="hlsStatus" style="display:none"></div>
+      <video id="hlsVideo" class="hls-video" controls playsinline webkit-playsinline preload="auto"></video>
+      <div class="hls-seek-wrap" id="hlsSeekWrap" style="display:none">
+        <input type="range" class="range" id="hlsSeekBar" min="0" max="1" value="0" />
+        <div class="time-row"><span id="hlsPos">00:00</span><span id="hlsDur">00:00</span></div>
+      </div>
+      <div class="hls-audio-row" id="hlsAudioWrap" style="display:none">
+        <span>🎵 Audio :</span>
+        <select class="cat-select" id="hlsAudioSel"></select>
+      </div>
+      <div class="row-btns">
+        <button class="btn-vlc" id="hlsSwitchVlc">📱 Ouvrir dans VLC</button>
+        <button class="btn-sec" id="closeHls">⏹ Fermer</button>
+      </div>
+    </div>
+  </div>
+
   <div class="backdrop" id="refreshSheet">
     <div class="sheet">
       <div class="handle"></div>
@@ -499,6 +546,8 @@ export function renderMobileAppHtml(): string {
 const S = {
   connected: true,
   canPowerOff: false,
+  hlsAvailable: false,
+  hls: null,
   tab: 'browse',
   section: 'library',
   search: '',
@@ -632,6 +681,7 @@ async function loadState() {
     S.player = st.player;
     if (st.refresh) S.refresh = st.refresh;
     S.canPowerOff = Boolean(st.canPowerOff);
+    S.hlsAvailable = Boolean(st.hlsAvailable);
     $('pwrSleep').disabled = !S.canPowerOff;
     $('pwrShutdown').disabled = !S.canPowerOff;
     $('pwrHint').style.display = S.canPowerOff ? 'none' : 'block';
@@ -703,7 +753,8 @@ function liveRowHtml(ch) {
     '<div class="live-meta"><div class="live-name">' + esc(ch.title) + '</div>' +
     (ch.categoryName ? '<div class="live-cat">' + esc(ch.categoryName) + '</div>' : '') +
     '</div><span class="live-pill">TV</span></button>' +
-    '<button class="ep-vlc" data-live-vlc="' + ch.id + '" aria-label="Regarder dans VLC" title="Regarder dans VLC">📱</button>' +
+    '<button class="ep-hls" data-live-hls="' + ch.id + '" aria-label="Regarder dans Safari" title="Regarder ici (Safari)">🌐</button>' +
+    '<button class="ep-vlc" data-live-vlc="' + ch.id + '" aria-label="Regarder dans VLC" title="Ouvrir dans VLC">📱</button>' +
     '</div>';
 }
 
@@ -744,7 +795,7 @@ function renderBrowse() {
       }
       if (lib.others.length) {
         html += '<div class="sub-lbl">Enregistrements & autres fichiers</div><div class="live-list">' +
-          lib.others.map((o) => '<div class="live-item"><button class="live-row" data-lib-play="' + o.libraryId + '"><div class="live-logo">🎞</div><div class="live-meta"><div class="live-name">' + esc(o.title) + '</div><div class="live-cat">' + esc(fmtSize(o.sizeBytes)) + '</div></div><span class="live-pill">TV</span></button><button class="ep-vlc" data-lib-vlc="' + o.libraryId + '" aria-label="Regarder dans VLC" title="Regarder dans VLC">📱</button></div>').join('') + '</div>';
+          lib.others.map((o) => '<div class="live-item"><button class="live-row" data-lib-play="' + o.libraryId + '"><div class="live-logo">🎞</div><div class="live-meta"><div class="live-name">' + esc(o.title) + '</div><div class="live-cat">' + esc(fmtSize(o.sizeBytes)) + '</div></div><span class="live-pill">TV</span></button><button class="ep-hls" data-lib-hls="' + o.libraryId + '" aria-label="Regarder dans Safari" title="Regarder ici (Safari)">🌐</button><button class="ep-vlc" data-lib-vlc="' + o.libraryId + '" aria-label="Regarder dans VLC" title="Ouvrir dans VLC">📱</button></div>').join('') + '</div>';
       }
     }
   } else if (S.section === 'resume') {
@@ -826,8 +877,10 @@ function renderBrowse() {
   if (lm) lm.onclick = () => { S.page++; void loadSection(false); };
 
   body.querySelectorAll('[data-live-id]').forEach((b) => (b.onclick = () => void triggerPlay({ type: 'live', id: Number(b.dataset.liveId) })));
+  body.querySelectorAll('[data-live-hls]').forEach((b) => (b.onclick = () => void watchInSafari({ type: 'live', id: Number(b.dataset.liveHls) })));
   body.querySelectorAll('[data-live-vlc]').forEach((b) => (b.onclick = () => void watchInVlc({ type: 'live', id: Number(b.dataset.liveVlc) })));
   body.querySelectorAll('[data-lib-play]').forEach((b) => (b.onclick = () => void triggerPlay({ type: 'library', id: Number(b.dataset.libPlay) })));
+  body.querySelectorAll('[data-lib-hls]').forEach((b) => (b.onclick = () => void watchInSafari({ type: 'library', id: Number(b.dataset.libHls) })));
   body.querySelectorAll('[data-lib-vlc]').forEach((b) => (b.onclick = () => void watchInVlc({ type: 'library', id: Number(b.dataset.libVlc) })));
   body.querySelectorAll('.card').forEach((c) => (c.onclick = () => {
     const kind = c.dataset.kind, id = Number(c.dataset.id);
@@ -854,6 +907,124 @@ async function triggerPlay(payload) {
 }
 
 let lastVlcStreamUrl = '';
+let hlsDragSeek = false;
+let hlsReqSeq = 0;
+
+function stopHlsPlayback(notifyServer = true) {
+  hlsReqSeq++;
+  const v = $('hlsVideo');
+  if (v) {
+    try { v.pause(); } catch {}
+    v.removeAttribute('src');
+    try { v.load(); } catch {}
+  }
+  const sid = S.hls?.sessionId;
+  S.hls = null;
+  if (notifyServer && sid) {
+    void fetch('/api/hls/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: sid }),
+      keepalive: true
+    }).catch(() => {});
+  }
+}
+
+async function watchInSafari(payload, opts = {}) {
+  const mySeq = ++hlsReqSeq;
+  const keepOpen = opts.keepOpen === true;
+  if (!keepOpen) closeSheets();
+  $('hlsTitle').textContent = opts.titleHint || 'Préparation…';
+  $('hlsBadge').textContent = 'Préparation vidéo (ffmpeg)…';
+  $('hlsBadge').className = 'badge';
+  $('hlsStatus').style.display = 'block';
+  $('hlsStatus').className = 'hls-note';
+  $('hlsStatus').textContent = 'Préparation du flux Safari sur le PC (1 à 3 secondes)…';
+  $('hlsSeekWrap').style.display = 'none';
+  $('hlsAudioWrap').style.display = 'none';
+  const v = $('hlsVideo');
+  try { v.pause(); } catch {}
+  v.removeAttribute('src');
+  try { v.load(); } catch {}
+  S.hls = { payload, sessionId: null, startSecs: opts.startSecs || 0, durationSecs: null, audioTracks: [], selectedAudio: 0, live: payload.type === 'live', local: false };
+  $('hlsSheet').classList.add('open');
+
+  try {
+    const reqBody = { ...payload };
+    if (typeof opts.startSecs === 'number' && opts.startSecs > 0) reqBody.startSecs = Math.floor(opts.startSecs);
+    if (typeof opts.audioOrder === 'number' && opts.audioOrder >= 0) reqBody.audioOrder = opts.audioOrder;
+    const r = await post('/api/hls/start', reqBody);
+    if (mySeq !== hlsReqSeq) return;
+
+    S.hls = {
+      payload,
+      sessionId: r.sessionId,
+      startSecs: r.startSecs || 0,
+      durationSecs: r.durationSecs || null,
+      audioTracks: Array.isArray(r.audioTracks) ? r.audioTracks : [],
+      selectedAudio: r.selectedAudio || 0,
+      live: Boolean(r.live),
+      local: Boolean(r.local)
+    };
+    $('hlsTitle').textContent = r.title || 'Lecture sur le téléphone';
+    const modeLbl = r.videoMode === 'transcode-h264' ? 'Transcodage PC' : 'Remux rapide';
+    $('hlsBadge').textContent = r.local
+      ? 'Fichier local • ' + modeLbl + ' • 0 connexion IPTV'
+      : (r.live ? 'Direct via le PC' : 'Streaming via le PC');
+    $('hlsBadge').className = 'badge' + (r.local ? ' badge-ok' : '');
+
+    if (!r.live && r.durationSecs > 0) {
+      $('hlsSeekWrap').style.display = 'block';
+      $('hlsSeekBar').max = String(Math.floor(r.durationSecs));
+      $('hlsSeekBar').value = String(r.startSecs || 0);
+      $('hlsPos').textContent = fmtTime(r.startSecs || 0);
+      $('hlsDur').textContent = fmtTime(r.durationSecs);
+    }
+
+    if (S.hls.audioTracks.length > 1) {
+      const sel = $('hlsAudioSel');
+      sel.innerHTML = '';
+      S.hls.audioTracks.forEach((t) => {
+        const opt = document.createElement('option');
+        opt.value = String(t.audioOrder);
+        const parts = [];
+        if (t.language) parts.push(t.language.toUpperCase());
+        if (t.title) parts.push(t.title);
+        if (!parts.length) parts.push('Piste ' + (t.audioOrder + 1));
+        if (t.codec) parts.push('(' + t.codec + ')');
+        opt.textContent = parts.join(' — ');
+        if (t.audioOrder === S.hls.selectedAudio) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      $('hlsAudioWrap').style.display = 'flex';
+    }
+
+    const validPlaylist = typeof r.playlistUrl === 'string' && (r.playlistUrl.startsWith('http://') || r.playlistUrl.startsWith('https://'));
+    if (!validPlaylist) throw new Error('URL de playlist HLS invalide.');
+
+    const canNativeHls = Boolean(v.canPlayType('application/vnd.apple.mpegurl') || v.canPlayType('application/x-mpegURL'));
+    if (canNativeHls) {
+      $('hlsStatus').style.display = 'none';
+      v.src = r.playlistUrl;
+      v.play().catch(() => {
+        $('hlsStatus').style.display = 'block';
+        $('hlsStatus').className = 'hls-note';
+        $('hlsStatus').textContent = 'Touchez ▶ sur la vidéo pour démarrer la lecture.';
+      });
+    } else {
+      $('hlsStatus').style.display = 'block';
+      $('hlsStatus').className = 'hls-note';
+      $('hlsStatus').textContent = 'Ce navigateur ne lit pas le HLS nativement (Safari iPhone/iPad/Mac requis). Touchez « Ouvrir dans VLC » ci-dessous.';
+    }
+  } catch (e) {
+    if (mySeq !== hlsReqSeq) return;
+    $('hlsBadge').textContent = 'Indisponible';
+    $('hlsStatus').style.display = 'block';
+    $('hlsStatus').className = 'hls-note err';
+    $('hlsStatus').textContent = e.message || 'Erreur lors de la préparation Safari.';
+  }
+}
+
 async function watchInVlc(payload) {
   try {
     const r = await post('/api/media-link', payload);
@@ -891,12 +1062,13 @@ function openLibraryMovie(libId) {
   if (m.image) html += '<img class="detail-poster" src="' + esc(m.image) + '" onerror="_hideImg(this)" alt="" />';
   html += '<div class="detail-meta"><h3>' + esc(m.title) + '</h3><div class="sub">' + esc(fmtSize(m.sizeBytes)) + '</div><span class="badge badge-ok">Bibliothèque locale • Hors-ligne</span></div></div>';
   html += '<button class="btn-primary" id="libPlayBtn">▶ ' + (m.resumeSecs ? 'Reprendre sur la TV (' + fmtTime(m.resumeSecs) + ')' : 'Lire sur la TV') + '</button>';
-  html += '<button class="btn-vlc" id="libVlcBtn">📱 Regarder dans VLC (téléphone)</button>';
+  html += '<div class="row-btns"><button class="btn-hls" id="libHlsBtn">🌐 Regarder ici</button><button class="btn-vlc" id="libVlcBtn">📱 Dans VLC</button></div>';
   if (m.resumeSecs) html += '<button class="btn-sec" style="width:100%;margin-bottom:8px" id="libStartBtn">Depuis le début (TV)</button>';
   html += '<button class="btn-sec" style="width:100%" id="libCloseBtn">Fermer</button>';
   $('detailContent').innerHTML = html;
   $('detailSheet').classList.add('open');
   $('libPlayBtn').onclick = () => void triggerPlay({ type: 'library', id: libId });
+  $('libHlsBtn').onclick = () => void watchInSafari({ type: 'library', id: libId }, { titleHint: m.title, startSecs: m.resumeSecs || 0 });
   $('libVlcBtn').onclick = () => void watchInVlc({ type: 'library', id: libId });
   if ($('libStartBtn')) $('libStartBtn').onclick = () => void triggerPlay({ type: 'library', id: libId, fromStart: true });
   $('libCloseBtn').onclick = closeSheets;
@@ -908,11 +1080,12 @@ function openLibrarySeries(idx) {
   let html = '<div class="handle"></div><div class="detail-head">';
   if (s.image) html += '<img class="detail-poster" src="' + esc(s.image) + '" onerror="_hideImg(this)" alt="" />';
   html += '<div class="detail-meta"><h3>' + esc(s.title) + '</h3><div class="sub">' + s.episodes.length + ' épisode(s) • ' + esc(fmtSize(s.totalSizeBytes)) + '</div><span class="badge badge-ok">Hors-ligne</span></div></div>';
-  html += '<div class="ep-list">' + s.episodes.map((ep) => '<div class="ep-item"><button class="ep-row" data-ep-lib="' + ep.libraryId + '"><span>' + esc(ep.title) + (ep.resumeSecs ? ' <span style="color:#a5b4fc">(' + fmtTime(ep.resumeSecs) + ')</span>' : '') + '</span><span style="color:#a5b4fc;font-weight:700">▶</span></button><button class="ep-vlc" data-ep-lib-vlc="' + ep.libraryId + '" aria-label="Regarder dans VLC" title="Regarder dans VLC">📱</button></div>').join('') + '</div>';
+  html += '<div class="ep-list">' + s.episodes.map((ep) => '<div class="ep-item"><button class="ep-row" data-ep-lib="' + ep.libraryId + '"><span>' + esc(ep.title) + (ep.resumeSecs ? ' <span style="color:#a5b4fc">(' + fmtTime(ep.resumeSecs) + ')</span>' : '') + '</span><span style="color:#a5b4fc;font-weight:700">▶</span></button><button class="ep-hls" data-ep-lib-hls="' + ep.libraryId + '" aria-label="Regarder dans Safari" title="Regarder ici (Safari)">🌐</button><button class="ep-vlc" data-ep-lib-vlc="' + ep.libraryId + '" aria-label="Regarder dans VLC" title="Ouvrir dans VLC">📱</button></div>').join('') + '</div>';
   html += '<button class="btn-sec" style="width:100%;margin-top:10px" id="libCloseBtn">Fermer</button>';
   $('detailContent').innerHTML = html;
   $('detailSheet').classList.add('open');
   $('detailContent').querySelectorAll('[data-ep-lib]').forEach((b) => (b.onclick = () => void triggerPlay({ type: 'library', id: Number(b.dataset.epLib) })));
+  $('detailContent').querySelectorAll('[data-ep-lib-hls]').forEach((b) => (b.onclick = () => void watchInSafari({ type: 'library', id: Number(b.dataset.epLibHls) })));
   $('detailContent').querySelectorAll('[data-ep-lib-vlc]').forEach((b) => (b.onclick = () => void watchInVlc({ type: 'library', id: Number(b.dataset.epLibVlc) })));
   $('libCloseBtn').onclick = closeSheets;
 }
@@ -942,7 +1115,7 @@ async function openMovieDetail(id) {
     if (m.imdbId) html += '<a class="imdb-link" href="https://www.imdb.com/title/' + encodeURIComponent(m.imdbId) + '/" target="_blank" rel="noreferrer">IMDb ↗</a>';
     html += '</div></div></div>';
     html += '<button class="btn-primary" id="mPlay">▶ ' + (m.resumeSecs ? 'Reprendre sur la TV (' + fmtTime(m.resumeSecs) + ')' : 'Lire sur la TV') + '</button>';
-    html += '<button class="btn-vlc" id="mVlc">📱 Regarder dans VLC (téléphone)</button>';
+    html += '<div class="row-btns"><button class="btn-hls" id="mHls">🌐 Regarder ici</button><button class="btn-vlc" id="mVlc">📱 Dans VLC</button></div>';
     if (m.resumeSecs) html += '<button class="btn-sec" style="width:100%;margin-bottom:8px" id="mStart">Depuis le début (TV)</button>';
     html += '<div class="row-btns"><button class="btn-sec" id="mFav">' + (m.favorite ? '★ Retirer favori' : '☆ Favori') + '</button>' +
       (m.local ? '<button class="btn-sec" id="mClose">Fermer</button>' : '<button class="btn-sec" id="mDl">⬇ Télécharger</button>') + '</div>';
@@ -952,6 +1125,7 @@ async function openMovieDetail(id) {
     if (!m.local) html += '<button class="btn-sec" style="width:100%;margin-top:12px" id="mClose">Fermer</button>';
     $('detailContent').innerHTML = html;
     $('mPlay').onclick = () => void triggerPlay({ type: 'movie', id });
+    $('mHls').onclick = () => void watchInSafari({ type: 'movie', id }, { titleHint: m.title, startSecs: m.resumeSecs || 0 });
     $('mVlc').onclick = () => void watchInVlc({ type: 'movie', id });
     if ($('mStart')) $('mStart').onclick = () => void triggerPlay({ type: 'movie', id, fromStart: true });
     $('mFav').onclick = async () => {
@@ -998,7 +1172,8 @@ async function openSeriesDetail(id) {
           const isDone = ep.local || queuedEps.has(ep.id);
           return '<div class="ep-item">' +
             '<button class="ep-row" data-ep-id="' + ep.id + '"><span><strong>E' + String(ep.episodeNum).padStart(2,'0') + '</strong> — ' + esc(ep.title) + (ep.resumeSecs ? ' <span style="color:#a5b4fc">(' + fmtTime(ep.resumeSecs) + ')</span>' : ep.watched ? ' <span style="color:#86efac">✓</span>' : '') + '</span><span style="color:#a5b4fc;font-weight:700">▶</span></button>' +
-            '<button class="ep-vlc" data-ep-vlc="' + ep.id + '" aria-label="Regarder dans VLC" title="Regarder dans VLC">📱</button>' +
+            '<button class="ep-hls" data-ep-hls="' + ep.id + '" aria-label="Regarder dans Safari" title="Regarder ici (Safari)">🌐</button>' +
+            '<button class="ep-vlc" data-ep-vlc="' + ep.id + '" aria-label="Regarder dans VLC" title="Ouvrir dans VLC">📱</button>' +
             '<button class="ep-dl ' + (isDone ? 'done' : '') + '" data-ep-dl="' + ep.id + '" aria-label="Télécharger l’épisode"' + (isDone ? ' disabled' : '') + '>' + (ep.local ? '✓' : queuedEps.has(ep.id) ? '✓' : '⬇') + '</button>' +
             '</div>';
         }).join('') + '</div>';
@@ -1024,6 +1199,7 @@ async function openSeriesDetail(id) {
         } catch (e) { toast(e.message); draw(); }
       };
       $('detailContent').querySelectorAll('[data-ep-id]').forEach((b) => (b.onclick = () => void triggerPlay({ type: 'episode', id: Number(b.dataset.epId), seriesId: id })));
+      $('detailContent').querySelectorAll('[data-ep-hls]').forEach((b) => (b.onclick = () => void watchInSafari({ type: 'episode', id: Number(b.dataset.epHls), seriesId: id })));
       $('detailContent').querySelectorAll('[data-ep-vlc]').forEach((b) => (b.onclick = () => void watchInVlc({ type: 'episode', id: Number(b.dataset.epVlc), seriesId: id })));
       $('detailContent').querySelectorAll('[data-ep-dl]').forEach((b) => (b.onclick = async () => {
         const epId = Number(b.dataset.epDl);
@@ -1214,6 +1390,10 @@ function render() {
 function closeSheets() {
   $('detailSheet').classList.remove('open');
   $('vlcSheet').classList.remove('open');
+  if ($('hlsSheet').classList.contains('open')) {
+    $('hlsSheet').classList.remove('open');
+    stopHlsPlayback(true);
+  }
   $('refreshSheet').classList.remove('open');
   $('powerSheet').classList.remove('open');
   S.pendingPower = null;
@@ -1226,6 +1406,54 @@ $('miniToggle').onclick = () => void post('/api/player', { action: 'toggle' }).c
 $('openRefresh').onclick = () => { renderRefreshUi(); $('refreshSheet').classList.add('open'); };
 $('closeRefresh').onclick = closeSheets;
 $('closeVlc').onclick = closeSheets;
+$('closeHls').onclick = closeSheets;
+$('hlsSwitchVlc').onclick = () => {
+  const payload = S.hls?.payload;
+  closeSheets();
+  if (payload) void watchInVlc(payload);
+};
+{
+  const hv = $('hlsVideo');
+  const hsb = $('hlsSeekBar');
+  hv.ontimeupdate = () => {
+    if (!S.hls || !S.hls.durationSecs || hlsDragSeek) return;
+    const abs = Math.min(S.hls.durationSecs, (S.hls.startSecs || 0) + Math.floor(hv.currentTime || 0));
+    hsb.value = String(abs);
+    $('hlsPos').textContent = fmtTime(abs);
+  };
+  const hStart = () => { hlsDragSeek = true; };
+  const hEnd = () => { hlsDragSeek = false; };
+  hsb.addEventListener('pointerdown', hStart);
+  hsb.addEventListener('touchstart', hStart, { passive: true });
+  hsb.addEventListener('pointerup', hEnd);
+  hsb.addEventListener('pointercancel', hEnd);
+  hsb.addEventListener('touchend', hEnd);
+  hsb.addEventListener('touchcancel', hEnd);
+  hsb.oninput = (e) => { $('hlsPos').textContent = fmtTime(Number(e.target.value)); };
+  hsb.onchange = (e) => {
+    hlsDragSeek = false;
+    if (!S.hls?.payload) return;
+    const targetSecs = Math.max(0, Math.floor(Number(e.target.value) || 0));
+    void watchInSafari(S.hls.payload, {
+      keepOpen: true,
+      titleHint: $('hlsTitle').textContent,
+      startSecs: targetSecs,
+      audioOrder: S.hls.selectedAudio
+    });
+  };
+  $('hlsAudioSel').onchange = (e) => {
+    if (!S.hls?.payload) return;
+    const nextAudio = Number(e.target.value);
+    const curPos = (S.hls.startSecs || 0) + Math.floor(hv.currentTime || 0);
+    void watchInSafari(S.hls.payload, {
+      keepOpen: true,
+      titleHint: $('hlsTitle').textContent,
+      startSecs: S.hls.live ? 0 : curPos,
+      audioOrder: nextAudio
+    });
+  };
+  window.addEventListener('pagehide', () => stopHlsPlayback(true));
+}
 $('vlcCopyBtn').onclick = async () => {
   if (!lastVlcStreamUrl) return;
   try {
@@ -1254,6 +1482,7 @@ $('openPower').onclick = () => $('powerSheet').classList.add('open');
 $('closePower').onclick = closeSheets;
 $('detailSheet').onclick = (e) => { if (e.target.id === 'detailSheet') closeSheets(); };
 $('vlcSheet').onclick = (e) => { if (e.target.id === 'vlcSheet') closeSheets(); };
+$('hlsSheet').onclick = (e) => { if (e.target.id === 'hlsSheet') closeSheets(); };
 $('refreshSheet').onclick = (e) => { if (e.target.id === 'refreshSheet') closeSheets(); };
 $('powerSheet').onclick = (e) => { if (e.target.id === 'powerSheet') closeSheets(); };
 document.querySelectorAll('[data-ref]').forEach((b) => (b.onclick = async () => {
