@@ -181,12 +181,20 @@
     }
   }
 
-  function isSafeMediaUrl(url) {
-    return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
+  function parseSafeMediaUrl(url) {
+    if (typeof url !== 'string') return null;
+    try {
+      var u = new URL(url.trim());
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+      return u.href;
+    } catch (_e) {
+      return null;
+    }
   }
 
   function openInAvplay(url, resumeMs, seq) {
-    if (!isSafeMediaUrl(url)) {
+    var safeUrl = parseSafeMediaUrl(url);
+    if (!safeUrl) {
       hideSpinner();
       if (state.onToast) state.onToast('URL média invalide.');
       stop();
@@ -198,7 +206,7 @@
 
     var av = window.webapis.avplay;
     try {
-      av.open(url);
+      av.open(safeUrl);
       av.setDisplayRect(0, 0, 1920, 1080);
       av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX');
     } catch (_openErr) {
@@ -333,7 +341,8 @@
   }
 
   function openInFallbackVideo(url, resumeSecs) {
-    if (!isSafeMediaUrl(url)) {
+    var safeUrl = parseSafeMediaUrl(url);
+    if (!safeUrl) {
       hideSpinner();
       if (state.onToast) state.onToast('URL média invalide.');
       stop();
@@ -343,7 +352,7 @@
     el('av-player').classList.add('hidden');
     var fv = el('fallbackVideo');
     fv.classList.remove('hidden');
-    fv.setAttribute('src', url.trim());
+    fv.src = safeUrl;
     fv.onloadedmetadata = function () {
       hideSpinner();
       if (!state.usingHls && fv.duration && isFinite(fv.duration)) {
