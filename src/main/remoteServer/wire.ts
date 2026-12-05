@@ -80,6 +80,7 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
 
     listProgress: progressRepo.listProgress,
     getProgress: progressRepo.getProgress,
+    saveProgress: progressRepo.saveProgress,
 
     enqueueDownload: async ({ kind, streamId, seriesId }) => {
       const settings = settingsRepo.getSettings()

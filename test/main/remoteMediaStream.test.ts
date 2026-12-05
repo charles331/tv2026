@@ -330,7 +330,7 @@ describe('RemoteServer VLC media links & streaming', () => {
     expect(link.local).toBe(true)
     expect(link.streamUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/media\/[^/]+\/.+\.mkv$/)
     expect(link.vlcIosUrl).toBe(
-      `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(link.streamUrl)}`
+      `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(link.streamUrl)}&x-success=${encodeURIComponent(baseUrl + '/')}`
     )
     expect(link.vlcAndroidUrl).toContain('package=org.videolan.vlc;end')
 

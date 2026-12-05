@@ -180,6 +180,7 @@ export interface RemoteServerDeps {
 
   listProgress: () => WatchProgress[]
   getProgress: (kind: 'movie' | 'series' | 'live', itemId: number) => WatchProgress | null
+  saveProgress?: (entry: Omit<WatchProgress, 'updatedAt'>) => void
 
   // --- Actions ---
   enqueueDownload: (req: {
@@ -722,6 +723,7 @@ export class RemoteServer {
       Connection: 'keep-alive',
       'X-Content-Type-Options': 'nosniff'
     })
+    res.write('retry: 2000\n\n')
     res.write(`event: player\ndata: ${JSON.stringify(deps.player.getStatus())}\n\n`)
     res.write(`event: refresh\ndata: ${JSON.stringify(this.refreshState)}\n\n`)
     this.sseClients.add(res)
@@ -1213,7 +1215,7 @@ export class RemoteServer {
       const fallbackBase = this.getStatus().baseUrl ?? `http://127.0.0.1:${this.boundPort}`
       const origin = safeRequestOrigin(req, fallbackBase)
       const streamUrl = `${origin}/media/${encodeURIComponent(mediaToken)}/${encodeURIComponent(filename)}`
-      const vlcIosUrl = `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}`
+      const vlcIosUrl = `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}&x-success=${encodeURIComponent(origin + '/')}`
       const vlcAndroidUrl = `intent://${streamUrl.replace(/^https?:\/\//i, '')}#Intent;scheme=http;type=video/*;package=org.videolan.vlc;end`
       deps.log(
         'info',
@@ -1347,6 +1349,83 @@ export class RemoteServer {
         deps.streamLock?.release(tok)
       }
       sendJson(res, 200, { ok: true, stopped })
+      return
+    }
+
+    // POST /api/progress — sync phone HLS watch progress into TV2026's Resume/Watched DB
+    if (method === 'POST' && path === '/api/progress') {
+      const body = await readJsonBody(req)
+      const type = body.type
+      const id = Number(body.id)
+      const positionSecs = Number(body.positionSecs)
+      const durationSecs =
+        body.durationSecs != null && Number.isFinite(Number(body.durationSecs)) && Number(body.durationSecs) > 0
+          ? Number(body.durationSecs)
+          : null
+      if (
+        (type !== 'library' && type !== 'movie' && type !== 'episode') ||
+        !Number.isInteger(id) ||
+        id <= 0 ||
+        !Number.isFinite(positionSecs) ||
+        positionSecs < 0
+      ) {
+        throw { status: 400, message: 'Progression invalide.' } satisfies HttpError
+      }
+      if (deps.saveProgress) {
+        const watched = durationSecs !== null && durationSecs > 60 && positionSecs / durationSecs >= 0.92
+        if (type === 'library') {
+          const entry = deps.getLibraryItem(id)
+          if (entry && entry.streamId != null && (entry.kind === 'movie' || entry.kind === 'episode')) {
+            deps.saveProgress({
+              kind: entry.kind === 'episode' ? 'series' : 'movie',
+              itemId: entry.streamId,
+              seriesId: entry.seriesId,
+              name: entry.title,
+              image: entry.image,
+              containerExtension: entry.containerExtension,
+              positionSecs: Math.floor(positionSecs),
+              durationSecs,
+              watched
+            })
+          }
+        } else if (type === 'movie') {
+          const m = deps.getVodStream(id)
+          if (m) {
+            deps.saveProgress({
+              kind: 'movie',
+              itemId: m.streamId,
+              seriesId: null,
+              name: m.name,
+              image: m.streamIcon,
+              containerExtension: m.containerExtension,
+              positionSecs: Math.floor(positionSecs),
+              durationSecs,
+              watched
+            })
+          }
+        } else {
+          const seriesId = Number(body.seriesId)
+          if (Number.isInteger(seriesId) && seriesId > 0) {
+            const title =
+              typeof body.title === 'string' && body.title.trim()
+                ? body.title.trim().slice(0, 180)
+                : `Épisode ${id}`
+            const existing = deps.getProgress('series', id)
+            deps.saveProgress({
+              kind: 'series',
+              itemId: id,
+              seriesId,
+              name: title,
+              image: existing?.image ?? null,
+              containerExtension: existing?.containerExtension ?? 'mkv',
+              positionSecs: Math.floor(positionSecs),
+              durationSecs,
+              watched
+            })
+          }
+        }
+      }
+      sendJson(res, 200, { ok: true })
       return
     }
 

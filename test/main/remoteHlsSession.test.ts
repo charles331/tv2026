@@ -347,6 +347,50 @@ describe('RemoteServer Safari HLS integration', () => {
     expect(html).toContain('id="hlsSheet"')
     expect(html).toContain('/api/hls/start')
     expect(html).toContain('watchInSafari')
+    expect(html).toContain('id="targetPhone"')
+    expect(html).toContain('/api/progress')
+  })
+
+  it('persists phone watch progress via POST /api/progress', async () => {
+    const dir = makeTempDir()
+    const saved: unknown[] = []
+    const deps = makeDeps({ localFile: join(dir, 'none.mkv') })
+    deps.saveProgress = (entry) => saved.push(entry)
+    const { baseUrl, cookie } = await startPairedServer(deps)
+
+    const res = await fetch(`${baseUrl}/api/progress`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'movie',
+        id: 43,
+        positionSecs: 1200,
+        durationSecs: 3600
+      })
+    })
+    expect(res.status).toBe(200)
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toMatchObject({
+      kind: 'movie',
+      itemId: 43,
+      positionSecs: 1200,
+      durationSecs: 3600,
+      watched: false
+    })
+
+    // >= 92% marks item watched automatically
+    const res2 = await fetch(`${baseUrl}/api/progress`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'movie',
+        id: 43,
+        positionSecs: 3400,
+        durationSecs: 3600
+      })
+    })
+    expect(res2.status).toBe(200)
+    expect(saved[1]).toMatchObject({ watched: true })
   })
 
   const ffmpegBin = resolveFfmpegBinary()
