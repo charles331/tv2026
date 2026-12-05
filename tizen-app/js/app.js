@@ -287,7 +287,14 @@
     var user = el('directUser').value.trim();
     var pass = el('directPass').value.trim();
     var existing = window.TV2026Xtream.loadConfig();
-    if (!pass && existing) pass = existing.password;
+    if (
+      !pass &&
+      existing &&
+      window.TV2026Xtream.normalizeBaseUrl(url) === existing.baseUrl &&
+      user === existing.username
+    ) {
+      pass = existing.password;
+    }
     el('directSubmit').disabled = true;
     el('directErr').textContent = 'Vérification des accès Xtream…';
     try {
@@ -308,12 +315,14 @@
     el('directUrl').value = '';
     el('directUser').value = '';
     el('directPass').value = '';
+    el('directPass').placeholder = 'votre_mot_de_passe';
     el('directClear').classList.add('hidden');
     el('directErr').textContent = 'Accès autonomes effacés de la TV.';
     if (window.TV2026Api.loadConfig()) {
       window.TV2026Api.setMode('pc');
     }
     refreshModeUi();
+    el('directUrl').focus();
   };
 
   /* --- Main catalogue sections --- */

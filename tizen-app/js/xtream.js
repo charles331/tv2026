@@ -15,6 +15,7 @@
     series: null,
     liveCats: null,
     live: null,
+    inFlight: {},
     episodeExtById: {},
     episodeTitleById: {},
     seriesCoverById: {}
@@ -27,6 +28,7 @@
     cache.series = null;
     cache.liveCats = null;
     cache.live = null;
+    cache.inFlight = {};
     cache.episodeExtById = {};
     cache.episodeTitleById = {};
     cache.seriesCoverById = {};
@@ -248,89 +250,103 @@
     if (kind === 'movie' && cache.movies && cache.moviesCats) return;
     if (kind === 'series' && cache.series && cache.seriesCats) return;
     if (kind === 'live' && cache.live && cache.liveCats) return;
+    if (cache.inFlight[kind]) return cache.inFlight[kind];
 
-    if (kind === 'movie') {
-      var mRes = await Promise.all([
-        callXtream(cfg, 'get_vod_categories', null, 20000),
-        callXtream(cfg, 'get_vod_streams', null, 45000)
+    var loadPromise = (async function () {
+      if (kind === 'movie') {
+        var mRes = await Promise.all([
+          callXtream(cfg, 'get_vod_categories', null, 20000),
+          callXtream(cfg, 'get_vod_streams', null, 45000)
+        ]);
+        var mCatMap = {};
+        cache.moviesCats = (Array.isArray(mRes[0]) ? mRes[0] : []).map(function (c) {
+          var cid = String(c.category_id || '');
+          var cname = String(c.category_name || 'Sans catégorie');
+          mCatMap[cid] = cname;
+          return { id: cid, name: cname };
+        });
+        cache.movies = (Array.isArray(mRes[1]) ? mRes[1] : []).map(function (s) {
+          var cid = String(s.category_id || '');
+          return {
+            id: toNum(s.stream_id),
+            title: String(s.name || 'Film'),
+            image: s.stream_icon || null,
+            categoryId: cid,
+            categoryName: mCatMap[cid] || '',
+            rating: toNum(s.rating_5based ? Number(s.rating_5based) * 2 : s.rating),
+            year: extractYear(s.name, s.year),
+            containerExtension: sanitizeExt(s.container_extension),
+            local: false
+          };
+        });
+        return;
+      }
+
+      if (kind === 'series') {
+        var sRes = await Promise.all([
+          callXtream(cfg, 'get_series_categories', null, 20000),
+          callXtream(cfg, 'get_series', null, 45000)
+        ]);
+        var sCatMap = {};
+        cache.seriesCats = (Array.isArray(sRes[0]) ? sRes[0] : []).map(function (c) {
+          var cid = String(c.category_id || '');
+          var cname = String(c.category_name || 'Sans catégorie');
+          sCatMap[cid] = cname;
+          return { id: cid, name: cname };
+        });
+        cache.series = (Array.isArray(sRes[1]) ? sRes[1] : []).map(function (s) {
+          var sid = toNum(s.series_id);
+          var cid = String(s.category_id || '');
+          if (s.cover) cache.seriesCoverById[sid] = s.cover;
+          return {
+            id: sid,
+            title: String(s.name || 'Série'),
+            image: s.cover || null,
+            categoryId: cid,
+            categoryName: sCatMap[cid] || '',
+            rating: toNum(s.rating_5based ? Number(s.rating_5based) * 2 : s.rating),
+            year: extractYear(s.name, s.releaseDate || s.year),
+            plot: s.plot || null,
+            genre: s.genre || null,
+            local: false
+          };
+        });
+        return;
+      }
+
+      var lRes = await Promise.all([
+        callXtream(cfg, 'get_live_categories', null, 20000),
+        callXtream(cfg, 'get_live_streams', null, 45000)
       ]);
-      var mCatMap = {};
-      cache.moviesCats = (Array.isArray(mRes[0]) ? mRes[0] : []).map(function (c) {
+      var lCatMap = {};
+      cache.liveCats = (Array.isArray(lRes[0]) ? lRes[0] : []).map(function (c) {
         var cid = String(c.category_id || '');
         var cname = String(c.category_name || 'Sans catégorie');
-        mCatMap[cid] = cname;
+        lCatMap[cid] = cname;
         return { id: cid, name: cname };
       });
-      cache.movies = (Array.isArray(mRes[1]) ? mRes[1] : []).map(function (s) {
-        var cid = String(s.category_id || '');
+      cache.live = (Array.isArray(lRes[1]) ? lRes[1] : []).map(function (ch) {
+        var cid = String(ch.category_id || '');
         return {
-          id: toNum(s.stream_id),
-          title: String(s.name || 'Film'),
-          image: s.stream_icon || null,
+          id: toNum(ch.stream_id),
+          title: String(ch.name || 'Chaîne'),
+          image: ch.stream_icon || null,
           categoryId: cid,
-          categoryName: mCatMap[cid] || '',
-          rating: toNum(s.rating_5based ? Number(s.rating_5based) * 2 : s.rating),
-          year: extractYear(s.name, s.year),
-          containerExtension: sanitizeExt(s.container_extension),
-          local: false
+          categoryName: lCatMap[cid] || ''
         };
       });
-      return;
-    }
+    })();
 
-    if (kind === 'series') {
-      var sRes = await Promise.all([
-        callXtream(cfg, 'get_series_categories', null, 20000),
-        callXtream(cfg, 'get_series', null, 45000)
-      ]);
-      var sCatMap = {};
-      cache.seriesCats = (Array.isArray(sRes[0]) ? sRes[0] : []).map(function (c) {
-        var cid = String(c.category_id || '');
-        var cname = String(c.category_name || 'Sans catégorie');
-        sCatMap[cid] = cname;
-        return { id: cid, name: cname };
-      });
-      cache.series = (Array.isArray(sRes[1]) ? sRes[1] : []).map(function (s) {
-        var sid = toNum(s.series_id);
-        var cid = String(s.category_id || '');
-        if (s.cover) cache.seriesCoverById[sid] = s.cover;
-        return {
-          id: sid,
-          title: String(s.name || 'Série'),
-          image: s.cover || null,
-          categoryId: cid,
-          categoryName: sCatMap[cid] || '',
-          rating: toNum(s.rating_5based ? Number(s.rating_5based) * 2 : s.rating),
-          year: extractYear(s.name, s.releaseDate || s.year),
-          plot: s.plot || null,
-          genre: s.genre || null,
-          local: false
-        };
-      });
-      return;
+    cache.inFlight[kind] = loadPromise;
+    try {
+      await loadPromise;
+    } finally {
+      if (cache.inFlight[kind] === loadPromise) delete cache.inFlight[kind];
     }
+  }
 
-    var lRes = await Promise.all([
-      callXtream(cfg, 'get_live_categories', null, 20000),
-      callXtream(cfg, 'get_live_streams', null, 45000)
-    ]);
-    var lCatMap = {};
-    cache.liveCats = (Array.isArray(lRes[0]) ? lRes[0] : []).map(function (c) {
-      var cid = String(c.category_id || '');
-      var cname = String(c.category_name || 'Sans catégorie');
-      lCatMap[cid] = cname;
-      return { id: cid, name: cname };
-    });
-    cache.live = (Array.isArray(lRes[1]) ? lRes[1] : []).map(function (ch) {
-      var cid = String(ch.category_id || '');
-      return {
-        id: toNum(ch.stream_id),
-        title: String(ch.name || 'Chaîne'),
-        image: ch.stream_icon || null,
-        categoryId: cid,
-        categoryName: lCatMap[cid] || ''
-      };
-    });
+  function safeDecode(str) {
+    try { return decodeURIComponent(str); } catch (_e) { return str; }
   }
 
   function parseQuery(path) {
@@ -340,7 +356,7 @@
     var parts = path.slice(qIdx + 1).split('&');
     for (var i = 0; i < parts.length; i++) {
       var kv = parts[i].split('=');
-      if (kv[0]) out[decodeURIComponent(kv[0])] = decodeURIComponent(kv[1] || '');
+      if (kv[0]) out[safeDecode(kv[0])] = safeDecode(kv[1] || '');
     }
     return out;
   }
@@ -510,6 +526,8 @@
     var dur = Number(body.durationSecs) > 0 ? Math.floor(Number(body.durationSecs)) : null;
     if (!id || (kind !== 'live' && pos < 5)) return { ok: true };
 
+    var existingList = loadProgressMap();
+    var prev = findProgress(kind, id);
     var image = null;
     if (kind === 'movie') {
       var m = findInList(cache.movies, id);
@@ -524,16 +542,18 @@
       var ch = findInList(cache.live, id);
       if (ch) image = ch.image;
     }
+    if (!image && prev && prev.image) image = prev.image;
 
-    var list = loadProgressMap().filter(function (x) {
+    var list = existingList.filter(function (x) {
       return !(x.kind === kind && Number(x.id) === id);
     });
     list.unshift({
       kind: kind,
       id: id,
-      seriesId: body.seriesId ? Number(body.seriesId) : null,
-      title: String(body.title || ('#' + id)),
+      seriesId: body.seriesId ? Number(body.seriesId) : (prev ? prev.seriesId : null),
+      title: String(body.title || (prev && prev.title) || ('#' + id)),
       image: image,
+      containerExtension: (kind === 'series' ? cache.episodeExtById[id] : null) || (prev && prev.containerExtension) || null,
       positionSecs: pos,
       durationSecs: dur,
       updatedAt: Date.now()
@@ -564,13 +584,18 @@
       };
     }
     if (type === 'episode') {
-      var epExt = cache.episodeExtById[id] || 'mp4';
       var epProg = findProgress('series', id);
+      if (!cache.episodeExtById[id] && body.seriesId) {
+        try {
+          await handleSeriesDetail(cfg, Number(body.seriesId));
+        } catch (_e) {}
+      }
+      var epExt = cache.episodeExtById[id] || (epProg && epProg.containerExtension) || 'mp4';
       return {
-        title: cache.episodeTitleById[id] || ('Épisode #' + id),
+        title: cache.episodeTitleById[id] || (epProg && epProg.title) || ('Épisode #' + id),
         local: false,
         directXtream: true,
-        streamUrl: cfg.baseUrl + '/series/' + u + '/' + p + '/' + id + '.' + epExt,
+        streamUrl: cfg.baseUrl + '/series/' + u + '/' + p + '/' + id + '.' + sanitizeExt(epExt),
         resumeSecs: computeResumeSecs(epProg),
         needsAudioTranscode: false
       };
@@ -653,6 +678,7 @@
   }
 
   window.TV2026Xtream = {
+    normalizeBaseUrl: normalizeBaseUrl,
     loadConfig: loadConfig,
     saveConfig: saveConfig,
     clearConfig: clearConfig,

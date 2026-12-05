@@ -438,6 +438,25 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
             json: async () => [{ stream_id: 101, name: 'Arte HD', category_id: '1' }]
           }
         }
+        if (url.includes('action=get_series_info')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              info: { name: 'Andor', cover: 'https://img.example/andor.jpg' },
+              episodes: {
+                '1': [
+                  {
+                    id: '9001',
+                    episode_num: 1,
+                    title: 'Kassa',
+                    container_extension: 'mkv'
+                  }
+                ]
+              }
+            })
+          }
+        }
         if (url.includes('action=get_series_categories') || url.includes('action=get_series')) {
           return { ok: true, status: 200, json: async () => [] }
         }
@@ -478,6 +497,7 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
 
     const xtream = win.TV2026Xtream as {
       testAndSave: (u: string, user: string, pass: string) => Promise<{ status: string }>
+      clearCache: () => void
     }
     const api = win.TV2026Api as {
       saveConfig: (url: string, tok: string) => void
@@ -529,8 +549,38 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
       positionSecs: 600,
       durationSecs: 9000
     })
-    const resume = (await api.get('/api/resume')) as { items: Array<{ id: number }> }
+    const resume = (await api.get('/api/resume')) as { items: Array<{ id: number; image: string | null }> }
     expect(resume.items[0]?.id).toBe(777)
+    expect(resume.items[0]?.image).toBe('https://img.example/dune.jpg')
+
+    // 4b. Cold-restart episode resume: load series, save progress, wipe memory cache, then resume
+    await api.get('/api/series?id=99')
+    await api.post('/api/progress', {
+      type: 'episode',
+      id: 9001,
+      seriesId: 99,
+      title: 'Andor S01E01',
+      positionSecs: 420,
+      durationSecs: 2400
+    })
+    xtream.clearCache()
+    // Re-saving progress on cold cache must preserve stored cover
+    await api.post('/api/progress', {
+      type: 'episode',
+      id: 9001,
+      seriesId: 99,
+      title: 'Andor S01E01',
+      positionSecs: 450,
+      durationSecs: 2400
+    })
+    const coldResume = (await api.get('/api/resume')) as { items: Array<{ id: number; image: string | null }> }
+    expect(coldResume.items[0]?.id).toBe(9001)
+    expect(coldResume.items[0]?.image).toBe('https://img.example/andor.jpg')
+
+    const coldEpLink = await api.post('/api/media-link', { type: 'episode', id: 9001, seriesId: 99 })
+    expect(coldEpLink.streamUrl).toBe('http://iptv.test:8080/series/alice/s3cr3t/9001.mkv')
+    expect(coldEpLink.title).toBe('Kassa')
+    expect(coldEpLink.resumeSecs).toBe(445)
 
     // 5. When PC comes back online -> detectBestMode prefers PC automatically
     pcOnline = true
