@@ -12,6 +12,7 @@
  *    raw filesystem paths accepted from clients (media is played strictly by ID).
  *  - Power actions require `confirm: true` in the request body.
  */
+import { randomBytes } from 'crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import type { AddressInfo } from 'net'
 import { extname } from 'path'
@@ -53,9 +54,12 @@ import {
   buildSessionSetCookie,
   constantTimeEqual,
   derivePairingPin,
+  derivePwaLaunchToken,
   deriveSessionValue,
+  deriveTizenOtaKey,
   isAuthorizedBearer,
   isAuthorizedCookie,
+  isValidLaunchToken,
   isValidPairingPin,
   PairingTokenStore,
   PinRateLimiter,
@@ -64,7 +68,7 @@ import {
   type RemoteMediaType
 } from './auth'
 import { HlsTranscodeManager, needsTizenAudioTranscode, probeLocalMedia } from './hlsSession'
-import { loadTizenOtaBundle } from './tizenBundle'
+import { loadTizenOtaBundle, signTizenOtaBundle } from './tizenBundle'
 import { APPLE_TOUCH_ICON_180_PNG, PWA_ICON_512_PNG } from './iconPng'
 import { proxyUpstreamMedia, safeUrlMediaFilename, serveLocalMediaFile } from './mediaStream'
 import { renderMobileAppHtml, renderUnpairedHtml } from './mobileAppHtml'
@@ -74,6 +78,8 @@ import { cleanRating, sanitizeRemoteImage } from './sanitize'
 
 const MAX_BODY_BYTES = 32 * 1024
 const SSE_HEARTBEAT_MS = 25_000
+const MAX_SSE_CLIENTS = 16
+const MAX_MEDIA_STREAMS = 8
 const PROXY_LOCK_GRACE_MS = 3_000
 const PROXY_LOCK_ACQUIRE_TIMEOUT_MS = 8_000
 const TV_BUSY_MSG =
@@ -247,7 +253,7 @@ function isPrivateLanIpv4(host: string): boolean {
 
 function isAllowedCorsOrigin(origin: string | undefined): boolean {
   if (!origin) return false
-  if (origin === 'null' || origin === 'file://') return true
+  if (origin === 'file://') return true
   const m = /^https?:\/\/([^:/]+)(?::\d{1,5})?$/i.exec(origin)
   const rawHost = m?.[1]
   if (!rawHost) return false
@@ -255,12 +261,31 @@ function isAllowedCorsOrigin(origin: string | undefined): boolean {
   return host === 'localhost' || isPrivateLanIpv4(host)
 }
 
-function safeRequestOrigin(req: IncomingMessage, fallbackBaseUrl: string): string {
-  const rawHost = req.headers.host?.trim()
-  if (rawHost && /^[a-zA-Z0-9._-]+(:\d{1,5})?$/.test(rawHost)) {
-    return `http://${rawHost}`
+function isAllowedHostHeader(rawHost: string | undefined, boundPort: number): boolean {
+  if (!rawHost) return true
+  const trimmed = rawHost.trim()
+  let host: string
+  let portStr: string | undefined
+  if (trimmed.startsWith('[')) {
+    const m = /^\[([0-9a-fA-F:]+)\](?::(\d{1,5}))?$/.exec(trimmed)
+    if (!m?.[1]) return false
+    host = m[1].toLowerCase()
+    portStr = m[2]
+  } else {
+    const m = /^([^:/\s]+)(?::(\d{1,5}))?$/.exec(trimmed)
+    if (!m?.[1]) return false
+    host = m[1].toLowerCase()
+    portStr = m[2]
   }
-  if (rawHost && /^\[[0-9a-fA-F:]+\](:\d{1,5})?$/.test(rawHost)) {
+  if (portStr !== undefined && boundPort > 0 && Number(portStr) !== boundPort) {
+    return false
+  }
+  return host === 'localhost' || host === '::1' || isPrivateLanIpv4(host)
+}
+
+function safeRequestOrigin(req: IncomingMessage, fallbackBaseUrl: string, boundPort: number): string {
+  const rawHost = req.headers.host?.trim()
+  if (rawHost && isAllowedHostHeader(rawHost, boundPort)) {
     return `http://${rawHost}`
   }
   return fallbackBaseUrl
@@ -283,6 +308,7 @@ function isHttpError(e: unknown): e is HttpError {
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  if (res.headersSent || res.destroyed || res.writableEnded) return
   const payload = JSON.stringify(body)
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -293,17 +319,35 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload)
 }
 
+function buildHtmlCsp(nonce: string): string {
+  return [
+    "default-src 'self'",
+    `script-src 'nonce-${nonce}'`,
+    "style-src 'unsafe-inline'",
+    "img-src 'self' http: https: data:",
+    "media-src 'self'",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'self'"
+  ].join('; ')
+}
+
 function sendHtml(
   res: ServerResponse,
   status: number,
   html: string,
-  extraHeaders?: Record<string, string>
+  extraHeaders?: Record<string, string>,
+  cspNonce?: string
 ): void {
+  if (res.headersSent || res.destroyed || res.writableEnded) return
   res.writeHead(status, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
+    ...(cspNonce ? { 'Content-Security-Policy': buildHtmlCsp(cspNonce) } : {}),
     ...extraHeaders
   })
   res.end(html)
@@ -370,8 +414,10 @@ export class RemoteServer {
   private hlsManager: HlsTranscodeManager
   private hlsLockToken: LockToken | null = null
   private hlsLockAcquiring = false
+  private hlsLockCancel: (() => void) | null = null
+  private proxyLockCancel: (() => void) | null = null
   private hlsGeneration = 0
-  private activeMediaRequests = 0
+  private readonly activeMediaRequests = new Set<symbol>()
   private readonly pinLimiter = new PinRateLimiter(5, 5 * 60 * 1000)
 
   constructor(
@@ -595,7 +641,12 @@ export class RemoteServer {
     const addr = srv.address() as AddressInfo | null
     this.boundPort = addr?.port ?? port
     this.server = srv
+    srv.headersTimeout = 15_000
+    srv.on('error', (err) => {
+      this.deps?.log('warn', `Télécommande téléphone (socket) : ${err.message}`)
+    })
     this.heartbeatTimer = setInterval(() => {
+      const before = this.sseClients.size
       for (const client of this.sseClients) {
         if (client.writableEnded || client.destroyed) {
           this.sseClients.delete(client)
@@ -607,9 +658,41 @@ export class RemoteServer {
           }
         }
       }
+      if (this.sseClients.size !== before) this.emitStatus()
     }, SSE_HEARTBEAT_MS)
     this.heartbeatTimer.unref?.()
     this.deps?.log('info', `Télécommande téléphone démarrée sur le port ${this.boundPort}`)
+  }
+
+  /** Synchronous shutdown hook for Electron `before-quit` (SIGKILL ffmpeg + close sockets). */
+  disposeForShutdown(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+    this.closeAllSse()
+    this.abortAllProxies()
+    this.hlsGeneration++
+    this.hlsLockAcquiring = false
+    this.hlsLockCancel?.()
+    this.hlsLockCancel = null
+    this.hlsManager.disposeForShutdown()
+    const tok = this.hlsLockToken
+    this.hlsLockToken = null
+    if (tok) this.deps?.streamLock?.release(tok)
+    this.activeMediaRequests.clear()
+    setSystemKeepAwake('remote-media', false)
+    setSystemKeepAwake('remote-hls', false)
+    const srv = this.server
+    this.server = null
+    if (srv) {
+      try {
+        srv.close()
+        srv.closeAllConnections?.()
+      } catch {
+        // ignore
+      }
+    }
   }
 
   private async stopInternal(): Promise<void> {
@@ -620,7 +703,7 @@ export class RemoteServer {
     this.closeAllSse()
     this.abortAllProxies()
     this.stopAllHls()
-    this.activeMediaRequests = 0
+    this.activeMediaRequests.clear()
     setSystemKeepAwake('remote-media', false)
     setSystemKeepAwake('remote-hls', false)
     const srv = this.server
@@ -657,12 +740,16 @@ export class RemoteServer {
     }
 
     const method = req.method ?? 'GET'
+    if (!isAllowedHostHeader(req.headers.host, this.boundPort)) {
+      sendJson(res, 403, { error: 'Hôte non autorisé.' })
+      return
+    }
     const originHeader = req.headers.origin
-    if (isAllowedCorsOrigin(originHeader)) {
-      // Never set Access-Control-Allow-Credentials: Tizen/LAN clients use Bearer auth,
-      // so browsers cannot use Safari's HttpOnly session cookie cross-origin.
+    if (originHeader && isAllowedCorsOrigin(originHeader)) {
+      // Never set Access-Control-Allow-Credentials and never allow `Origin: null`:
+      // reflect only explicitly allowed local/LAN origins for Bearer-authenticated clients.
       res.setHeader('Vary', 'Origin')
-      res.setHeader('Access-Control-Allow-Origin', '*')
+      res.setHeader('Access-Control-Allow-Origin', originHeader)
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS')
       res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range')
       res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges')
@@ -709,10 +796,14 @@ export class RemoteServer {
     if (method === 'GET' && path === '/pair') {
       const provided = url.searchParams.get('t') ?? ''
       if (!constantTimeEqual(provided, token)) {
+        deps.log('warn', `Télécommande /pair : jeton QR invalide (${req.socket.remoteAddress ?? 'inconnu'})`)
+        const nonce = randomBytes(16).toString('base64url')
         sendHtml(
           res,
           403,
-          renderUnpairedHtml('QR code expiré ou invalide. Scannez le nouveau QR code dans TV2026.')
+          renderUnpairedHtml('QR code expiré ou invalide. Scannez le nouveau QR code dans TV2026.', nonce),
+          undefined,
+          nonce
         )
         return
       }
@@ -748,13 +839,19 @@ export class RemoteServer {
       const pin = typeof body.pin === 'string' ? body.pin : String(body.pin ?? '')
       if (!isValidPairingPin(pin, token)) {
         this.pinLimiter.recordFailure(clientKey)
+        deps.log('warn', `Télécommande /pair-pin : code PIN incorrect (${clientKey})`)
         sendJson(res, 403, { error: 'Code PIN incorrect. Vérifiez le code à 6 chiffres dans TV2026.' })
         return
       }
       this.pinLimiter.reset(clientKey)
       const payload = JSON.stringify({
         ok: true,
-        ...(body.bearer === true ? { sessionToken: deriveSessionValue(token) } : {})
+        ...(body.bearer === true
+          ? {
+              sessionToken: deriveSessionValue(token),
+              otaKey: deriveTizenOtaKey(token)
+            }
+          : {})
       })
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -767,18 +864,17 @@ export class RemoteServer {
       return
     }
 
-    const authed =
-      isAuthorizedCookie(req.headers.cookie, token) ||
-      isAuthorizedBearer(req.headers.authorization, token)
+    const cookieAuthed = isAuthorizedCookie(req.headers.cookie, token)
+    const authed = cookieAuthed || isAuthorizedBearer(req.headers.authorization, token)
 
-    // 1d. Dynamic Web App Manifest: embeds `/?pair=<token>` ONLY for an already-paired Safari
-    //     so iOS "Add to Home Screen" opens authenticated immediately without cookie-isolation loss.
+    // 1d. Dynamic Web App Manifest: embeds a dedicated derived PWA launch token (NEVER the master
+    //     pairingToken) ONLY for cookie-authenticated Safari sessions (never Bearer clients).
     if (method === 'GET' && path === '/manifest.webmanifest') {
       const manifest = {
         name: 'TV2026',
         short_name: 'TV2026',
         description: 'Télécommande & lecteur LAN TV2026',
-        start_url: authed ? `/?pair=${encodeURIComponent(token)}` : '/',
+        start_url: cookieAuthed ? `/?pair=${encodeURIComponent(derivePwaLaunchToken(token))}` : '/',
         scope: '/',
         display: 'standalone',
         background_color: '#0b0d12',
@@ -797,32 +893,44 @@ export class RemoteServer {
       return
     }
 
-    // 2. Root page: supports direct 200 OK pairing via `/?pair=<token>` (for iOS PWA start_url)
+    // 2. Root page: supports direct 200 OK pairing via `/?pair=<launchToken>` (for iOS PWA start_url)
     //    and refreshes the 365-day sliding cookie on every authenticated visit.
     if (method === 'GET' && path === '/') {
+      const nonce = randomBytes(16).toString('base64url')
       const pairParam = url.searchParams.get('pair')
       if (pairParam !== null) {
-        if (constantTimeEqual(pairParam, token) || authed) {
-          sendHtml(res, 200, renderMobileAppHtml(), {
-            'Set-Cookie': buildSessionSetCookie(token)
-          })
+        if (isValidLaunchToken(pairParam, token) || authed) {
+          sendHtml(
+            res,
+            200,
+            renderMobileAppHtml(nonce),
+            { 'Set-Cookie': buildSessionSetCookie(token) },
+            nonce
+          )
           return
         }
         sendHtml(
           res,
           200,
           renderUnpairedHtml(
-            'Le QR code a changé dans TV2026. Saisissez le nouveau code à 6 chiffres affiché dans Réglages → Application.'
-          )
+            'Le QR code a changé dans TV2026. Saisissez le nouveau code à 6 chiffres affiché dans Réglages → Application.',
+            nonce
+          ),
+          undefined,
+          nonce
         )
         return
       }
       if (authed) {
-        sendHtml(res, 200, renderMobileAppHtml(), {
-          'Set-Cookie': buildSessionSetCookie(token)
-        })
+        sendHtml(
+          res,
+          200,
+          renderMobileAppHtml(nonce),
+          { 'Set-Cookie': buildSessionSetCookie(token) },
+          nonce
+        )
       } else {
-        sendHtml(res, 200, renderUnpairedHtml())
+        sendHtml(res, 200, renderUnpairedHtml(undefined, nonce), undefined, nonce)
       }
       return
     }
@@ -889,6 +997,10 @@ export class RemoteServer {
   }
 
   private handleSse(req: IncomingMessage, res: ServerResponse, deps: RemoteServerDeps): void {
+    if (this.sseClients.size >= MAX_SSE_CLIENTS) {
+      sendJson(res, 503, { error: 'Trop de télécommandes connectées simultanément.' })
+      return
+    }
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-store',
@@ -906,6 +1018,7 @@ export class RemoteServer {
     }
     req.on('close', cleanup)
     res.on('close', cleanup)
+    res.on('error', cleanup)
   }
 
   private async handleApi(
@@ -938,14 +1051,15 @@ export class RemoteServer {
       return
     }
 
-    // GET /api/tizen/bundle — atomic OTA update bundle for the Samsung Tizen TV client
+    // GET /api/tizen/bundle — HMAC-authenticated atomic OTA update bundle for the Samsung TV client
     if (method === 'GET' && path === '/api/tizen/bundle') {
       const bundle = loadTizenOtaBundle()
       if (!bundle) {
         sendJson(res, 404, { error: 'Client TV Samsung indisponible sur ce serveur.' })
         return
       }
-      sendJson(res, 200, bundle)
+      const mac = signTizenOtaBundle(bundle, deriveTizenOtaKey(pairingToken))
+      sendJson(res, 200, { ...bundle, mac })
       return
     }
 
@@ -1396,7 +1510,7 @@ export class RemoteServer {
       })
       const filename = safeUrlMediaFilename(desc.title, desc.ext)
       const fallbackBase = this.getStatus().baseUrl ?? `http://127.0.0.1:${this.boundPort}`
-      const origin = safeRequestOrigin(req, fallbackBase)
+      const origin = safeRequestOrigin(req, fallbackBase, this.boundPort)
       const streamUrl = `${origin}/media/${encodeURIComponent(mediaToken)}/${encodeURIComponent(filename)}`
       const standalone = body.standalone === true
       const isTizen = body.client === 'tizen'
@@ -1537,12 +1651,23 @@ export class RemoteServer {
             if (!this.hlsManager.getActiveSession()) setSystemKeepAwake('remote-hls', false)
           }
         })
-        setSystemKeepAwake('remote-hls', true)
         const fallbackBase = this.getStatus().baseUrl ?? `http://127.0.0.1:${this.boundPort}`
-        const origin = safeRequestOrigin(req, fallbackBase)
+        const origin = safeRequestOrigin(req, fallbackBase, this.boundPort)
+        let durationSecs = session.durationSecs
+        if (!durationSecs && !live) {
+          if (type === 'movie') {
+            const prog = deps.getProgress('movie', id)
+            const vodInfo = prog?.durationSecs ? null : await deps.getVodInfo(id).catch(() => null)
+            durationSecs = prog?.durationSecs ?? vodInfo?.durationSecs ?? null
+          } else if (type === 'episode') {
+            const prog = deps.getProgress('series', id)
+            durationSecs = prog?.durationSecs ?? null
+          }
+        }
         sendJson(res, 200, {
           ok: true,
           ...session,
+          durationSecs,
           playlistUrl: `${origin}${session.playlistPath}`
         })
       } catch (e) {
@@ -1625,7 +1750,8 @@ export class RemoteServer {
           }
         } else {
           const seriesId = Number(body.seriesId)
-          if (Number.isInteger(seriesId) && seriesId > 0) {
+          const series = Number.isInteger(seriesId) && seriesId > 0 ? deps.getSeries(seriesId) : null
+          if (series) {
             const title =
               typeof body.title === 'string' && body.title.trim()
                 ? body.title.trim().slice(0, 180)
@@ -1636,7 +1762,7 @@ export class RemoteServer {
               itemId: id,
               seriesId,
               name: title,
-              image: existing?.image ?? deps.getSeries(seriesId)?.cover ?? null,
+              image: existing?.image ?? series.cover ?? null,
               containerExtension: existing?.containerExtension ?? 'mkv',
               positionSecs: Math.floor(positionSecs),
               durationSecs,
@@ -2003,6 +2129,8 @@ export class RemoteServer {
   private abortAllProxies(): void {
     this.proxyGeneration++
     this.proxyLockAcquiring = null
+    this.proxyLockCancel?.()
+    this.proxyLockCancel = null
     if (this.proxyReleaseTimer) {
       clearTimeout(this.proxyReleaseTimer)
       this.proxyReleaseTimer = null
@@ -2026,6 +2154,8 @@ export class RemoteServer {
   private stopAllHls(): void {
     this.hlsGeneration++
     this.hlsLockAcquiring = false
+    this.hlsLockCancel?.()
+    this.hlsLockCancel = null
     this.hlsManager.stopAll()
     setSystemKeepAwake('remote-hls', false)
     const tok = this.hlsLockToken
@@ -2045,6 +2175,15 @@ export class RemoteServer {
     this.hlsLockAcquiring = true
     let timedOut = false
     let timer: ReturnType<typeof setTimeout> | null = null
+    let resolveWait: ((v: null) => void) | null = null
+    this.hlsLockCancel = () => {
+      timedOut = true
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      resolveWait?.(null)
+    }
     try {
       const rawAcquire = lock
         .acquire()
@@ -2065,6 +2204,7 @@ export class RemoteServer {
           }
         })
       const timeoutP = new Promise<null>((resolve) => {
+        resolveWait = resolve
         timer = setTimeout(() => {
           timedOut = true
           resolve(null)
@@ -2079,7 +2219,10 @@ export class RemoteServer {
       this.hlsLockToken = tok
       return tok
     } finally {
-      if (gen === this.hlsGeneration) this.hlsLockAcquiring = false
+      if (gen === this.hlsGeneration) {
+        this.hlsLockAcquiring = false
+        this.hlsLockCancel = null
+      }
     }
   }
 
@@ -2125,6 +2268,15 @@ export class RemoteServer {
       const lock = deps.streamLock
       let timedOut = false
       let timer: ReturnType<typeof setTimeout> | null = null
+      let resolveWait: ((v: null) => void) | null = null
+      this.proxyLockCancel = () => {
+        timedOut = true
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
+        resolveWait?.(null)
+      }
       const rawAcquire = lock
         .acquire()
         .then(
@@ -2144,6 +2296,7 @@ export class RemoteServer {
           }
         })
       const timeoutP = new Promise<null>((resolve) => {
+        resolveWait = resolve
         timer = setTimeout(() => {
           timedOut = true
           resolve(null)
@@ -2162,6 +2315,7 @@ export class RemoteServer {
         .finally(() => {
           if (this.proxyLockAcquiring === acquiring) {
             this.proxyLockAcquiring = null
+            this.proxyLockCancel = null
           }
         })
       this.proxyLockAcquiring = acquiring
@@ -2315,14 +2469,20 @@ export class RemoteServer {
       return
     }
 
+    if (this.activeMediaRequests.size >= MAX_MEDIA_STREAMS) {
+      sendJson(res, 503, { error: 'Trop de flux média actifs simultanément.' })
+      return
+    }
+
     if (desc.localPath) {
-      this.activeMediaRequests++
+      const reqTag = Symbol('local-media')
+      this.activeMediaRequests.add(reqTag)
       setSystemKeepAwake('remote-media', true)
       try {
         await serveLocalMediaFile(req, res, desc.localPath)
       } finally {
-        this.activeMediaRequests = Math.max(0, this.activeMediaRequests - 1)
-        if (this.activeMediaRequests === 0) setSystemKeepAwake('remote-media', false)
+        this.activeMediaRequests.delete(reqTag)
+        if (this.activeMediaRequests.size === 0) setSystemKeepAwake('remote-media', false)
       }
       return
     }
@@ -2347,8 +2507,9 @@ export class RemoteServer {
     }
 
     const abortController = new AbortController()
+    const reqTag = Symbol('proxy-media')
     this.activeProxyAborts.add(abortController)
-    this.activeMediaRequests++
+    this.activeMediaRequests.add(reqTag)
     setSystemKeepAwake('remote-media', true)
     try {
       let target: StreamTarget
@@ -2370,8 +2531,8 @@ export class RemoteServer {
       })
     } finally {
       this.activeProxyAborts.delete(abortController)
-      this.activeMediaRequests = Math.max(0, this.activeMediaRequests - 1)
-      if (this.activeMediaRequests === 0) setSystemKeepAwake('remote-media', false)
+      this.activeMediaRequests.delete(reqTag)
+      if (this.activeMediaRequests.size === 0) setSystemKeepAwake('remote-media', false)
       this.releaseProxyLease(deps, leaseGen)
     }
   }

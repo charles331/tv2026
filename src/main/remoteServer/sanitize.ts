@@ -17,7 +17,10 @@ export function sanitizeRemoteImage(
     return null
   }
   for (const secret of forbidden) {
-    if (secret && secret.length >= 3 && trimmed.includes(secret)) return null
+    if (!secret || secret.length < 3) continue
+    if (trimmed.includes(secret)) return null
+    const encoded = encodeURIComponent(secret)
+    if (encoded !== secret && trimmed.includes(encoded)) return null
   }
   return trimmed
 }

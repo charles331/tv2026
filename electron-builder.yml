@@ -105,9 +105,10 @@ appImage:
 
 deb:
   artifactName: ${name}_${version}_amd64.${ext}
-  # Lecture vidéo : apt installe les « Recommends » par défaut.
+  # Lecture vidéo + remux HLS/DTS : apt installe les « Recommends » par défaut.
   recommends:
     - mpv
+    - ffmpeg
 
 # No native rebuild: better-sqlite3 (13+, the only native module) ships N-API
 # prebuilt binaries for every OS (prebuilds/<os>-<arch>.node) that load in any

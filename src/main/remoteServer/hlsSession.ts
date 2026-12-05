@@ -18,6 +18,7 @@
  */
 import { execFile, spawn, type ChildProcess } from 'child_process'
 import { randomBytes } from 'crypto'
+import { readdirSync, rmSync } from 'fs'
 import type { IncomingMessage, ServerResponse } from 'http'
 import { chmod, mkdtemp, readFile, rm } from 'fs/promises'
 import { tmpdir } from 'os'
@@ -174,6 +175,11 @@ export function buildFfmpegHlsArgs(opts: {
     args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5')
   }
 
+  if (opts.local && !opts.live) {
+    // Pace local remux to 1.5x realtime after a 16s initial burst so 4K MKVs never flood tmpfs/SSD.
+    args.push('-readrate', '1.5', '-readrate_initial_burst', '16')
+  }
+
   if (!opts.live && opts.startSecs > 0) {
     args.push('-ss', String(Math.floor(opts.startSecs)))
   }
@@ -232,17 +238,35 @@ export function buildFfmpegHlsArgs(opts: {
     args.push('-hls_list_size', '6', '-hls_flags', 'delete_segments+independent_segments+temp_file')
   } else {
     args.push(
-      '-hls_playlist_type',
-      'event',
       '-hls_list_size',
-      '0',
+      String(HLS_VOD_LIST_SIZE),
       '-hls_flags',
-      'independent_segments+temp_file'
+      'delete_segments+independent_segments+temp_file'
     )
   }
 
   args.push(join(opts.outDir, 'index.m3u8'))
   return args
+}
+
+const HLS_TMP_PREFIX = 'tv2026-hls-'
+const HLS_VOD_LIST_SIZE = 150
+
+/** Best-effort startup sweep removing orphaned `tv2026-hls-*` temp dirs after an unclean exit. */
+export function cleanupOrphanHlsDirs(tmpRoot = tmpdir()): void {
+  try {
+    for (const name of readdirSync(tmpRoot)) {
+      if (name.startsWith(HLS_TMP_PREFIX)) {
+        try {
+          rmSync(join(tmpRoot, name), { recursive: true, force: true })
+        } catch {
+          // ignore locked/busy entries
+        }
+      }
+    }
+  } catch {
+    // ignore inaccessible tmpRoot
+  }
 }
 
 /** Fast local file inspection via `ffprobe` (returns empty defaults if ffprobe is absent). */
@@ -255,7 +279,7 @@ export async function probeLocalMedia(
     const stdout = await new Promise<string>((resolve, reject) => {
       execFile(
         ffprobeBin,
-        ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
+        ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', '--', filePath],
         { timeout: FFPROBE_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
         (err, out) => {
           if (err) reject(err)
@@ -269,13 +293,16 @@ export async function probeLocalMedia(
         codec_type?: string
         codec_name?: string
         channels?: number
+        disposition?: { attached_pic?: number }
         tags?: { language?: string; title?: string }
       }[]
     }
     const rawDur = Number(parsed.format?.duration)
     const durationSecs = Number.isFinite(rawDur) && rawDur > 0 ? Math.floor(rawDur) : null
     const streams = Array.isArray(parsed.streams) ? parsed.streams : []
-    const videoStream = streams.find((s) => s.codec_type === 'video')
+    const videoStream =
+      streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic) ??
+      streams.find((s) => s.codec_type === 'video')
     const videoCodec = typeof videoStream?.codec_name === 'string' ? videoStream.codec_name : null
     const audioTracks: HlsAudioTrack[] = []
     let audioOrder = 0
@@ -468,7 +495,9 @@ export class HlsTranscodeManager {
       }
       // If session was already detached from `this.active`, ensure its temp dir is cleaned now.
       if (this.active !== session) {
-        void rm(session.dir, { recursive: true, force: true }).catch(() => undefined)
+        void rm(session.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }).catch(
+          () => undefined
+        )
       }
     })
     proc.once('error', () => {
@@ -476,6 +505,11 @@ export class HlsTranscodeManager {
       if (!session.lockReleased) {
         session.lockReleased = true
         session.onReleaseLock?.()
+      }
+      if (this.active !== session) {
+        void rm(session.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }).catch(
+          () => undefined
+        )
       }
     })
 
@@ -509,6 +543,35 @@ export class HlsTranscodeManager {
     if (sessionId && !constantTimeEqual(sessionId, this.active.info.sessionId)) return false
     this.stopAll()
     return true
+  }
+
+  /** Synchronous shutdown hook for Electron `before-quit`: SIGKILL + rmSync immediately. */
+  disposeForShutdown(): void {
+    this.generation++
+    if (this.reaperTimer) {
+      clearInterval(this.reaperTimer)
+      this.reaperTimer = null
+    }
+    const cur = this.active
+    this.active = null
+    if (!cur) return
+    if (!cur.lockReleased) {
+      cur.lockReleased = true
+      cur.onReleaseLock?.()
+    }
+    if (!cur.exited) {
+      try {
+        cur.proc.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      rmSync(cur.dir, { recursive: true, force: true })
+    } catch {
+      // ignore locked temp files on Windows
+    }
+    this.onActiveChange?.(false)
   }
 
   /** Immediately kill any running ffmpeg process, release its lock and delete temp files. */
@@ -620,7 +683,9 @@ export class HlsTranscodeManager {
       }, 2_000)
       killer.unref?.()
     }
-    void rm(session.dir, { recursive: true, force: true }).catch(() => undefined)
+    void rm(session.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }).catch(
+      () => undefined
+    )
   }
 
   private async waitForFirstSegment(
@@ -639,10 +704,14 @@ export class HlsTranscodeManager {
       }
       try {
         const text = await readFile(manifestPath, 'utf8')
+        if (myGen !== this.generation || this.active !== session) {
+          throw new Error('Session interrompue.')
+        }
         if (expectedSegRe.test(text)) {
           return
         }
-      } catch {
+      } catch (e) {
+        if (e instanceof Error && e.message === 'Session interrompue.') throw e
         // Manifest not written yet
       }
       if (session.exited) {

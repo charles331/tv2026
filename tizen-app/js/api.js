@@ -2,6 +2,9 @@
  * Supports:
  *   - 'pc' mode: full features via Windows/Linux TV2026 RemoteServer (Library, DTS->AC3, Sync)
  *   - 'direct' mode: standalone Xtream Codes fallback when the PC is powered off
+ *
+ * NOTE: Never pass `keepalive: true` on CORS preflighted `fetch()` requests:
+ * Chromium 69 (Samsung Tizen 5.5) rejects them unconditionally (crbug 835821).
  */
 (function () {
   var STORAGE_KEY = 'tv2026_tizen_conn_v1';
@@ -19,13 +22,17 @@
     return null;
   }
 
-  function saveConfig(serverUrl, sessionToken) {
+  function saveConfig(serverUrl, sessionToken, otaKey) {
     var cleanUrl = String(serverUrl || '').replace(/\/+$/, '');
+    var record = {
+      serverUrl: cleanUrl,
+      sessionToken: sessionToken
+    };
+    if (typeof otaKey === 'string' && otaKey.length >= 32) {
+      record.otaKey = otaKey;
+    }
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        serverUrl: cleanUrl,
-        sessionToken: sessionToken
-      }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(record));
     } catch (_e) {}
   }
 
@@ -37,8 +44,14 @@
 
   function buildServerUrl(host, port) {
     var h = String(host || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-    var p = String(port || '8765').trim().replace(/[^0-9]/g, '') || '8765';
-    return 'http://' + h + ':' + p;
+    if (!/^[a-zA-Z0-9.-]+$/.test(h) || h.indexOf('..') !== -1) {
+      throw new Error('Adresse IP ou nom d’hôte invalide (ex. 192.168.1.50).');
+    }
+    var pNum = Number(String(port || '8765').trim());
+    if (!isFinite(pNum) || Math.floor(pNum) !== pNum || pNum < 1 || pNum > 65535) {
+      throw new Error('Port réseau invalide (1 à 65535).');
+    }
+    return 'http://' + h + ':' + String(pNum);
   }
 
   function fetchWithTimeout(url, opts, timeoutMs) {
@@ -86,9 +99,9 @@
     if (!res.ok || !data.sessionToken) {
       throw new Error(data.error || ('Erreur HTTP ' + res.status));
     }
-    saveConfig(serverUrl, data.sessionToken);
+    saveConfig(serverUrl, data.sessionToken, data.otaKey);
     runtimeMode = 'pc';
-    return { serverUrl: serverUrl, sessionToken: data.sessionToken };
+    return { serverUrl: serverUrl, sessionToken: data.sessionToken, otaKey: data.otaKey || null };
   }
 
   async function pingPc(timeoutMs) {
@@ -117,7 +130,8 @@
     var hasDirect = hasDirectConfig();
 
     if (hasPc) {
-      var ping = await pingPc(2800);
+      var ping = window.__TV2026_PC_OFFLINE__ ? { ok: false, reason: 'offline' } : await pingPc(2800);
+      window.__TV2026_PC_OFFLINE__ = false;
       if (ping.ok) {
         runtimeMode = 'pc';
         return { mode: 'pc' };
@@ -160,7 +174,6 @@
       method: options.method || 'GET',
       headers: headers
     };
-    if (options.keepalive) fetchOpts.keepalive = true;
     if (options.body !== undefined) {
       fetchOpts.body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
       if (!headers['Content-Type']) headers['Content-Type'] = 'application/json';
@@ -202,8 +215,8 @@
     isDirectMode: function () { return runtimeMode === 'direct'; },
     setMode: function (m) { runtimeMode = (m === 'direct') ? 'direct' : 'pc'; },
     get: function (path) { return request(path); },
-    post: function (path, body, timeoutMs, keepalive) {
-      return request(path, { method: 'POST', body: body, timeoutMs: timeoutMs, keepalive: Boolean(keepalive) });
+    post: function (path, body, timeoutMs) {
+      return request(path, { method: 'POST', body: body, timeoutMs: timeoutMs });
     }
   };
 })();

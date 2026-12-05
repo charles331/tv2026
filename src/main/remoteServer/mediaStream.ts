@@ -234,6 +234,77 @@ export interface UpstreamProxyOptions {
  * MPEG-TS) directly to an external LAN player (VLC) without ever revealing the
  * provider URL or credentials to the client.
  */
+const UPSTREAM_CONNECT_TIMEOUT_MS = 20_000
+const MAX_UPSTREAM_REDIRECTS = 5
+
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const h = hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (h === 'localhost' || h === '::1' || h.endsWith('.local')) return true
+  if (/^127\./.test(h) || /^10\./.test(h) || /^169\.254\./.test(h) || /^192\.168\./.test(h)) {
+    return true
+  }
+  const m172 = /^172\.(\d{1,3})\./.exec(h)
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true
+  if (/^fc|^fd|^fe80/i.test(h)) return true
+  return false
+}
+
+async function fetchUpstreamSafe(
+  initialUrl: string,
+  method: string,
+  headers: Record<string, string>,
+  signal: AbortSignal
+): Promise<Response> {
+  let currentUrl = initialUrl
+  const initialIsPrivate = (() => {
+    try {
+      return isPrivateOrLoopbackHost(new URL(initialUrl).hostname)
+    } catch {
+      return false
+    }
+  })()
+
+  for (let hop = 0; hop <= MAX_UPSTREAM_REDIRECTS; hop++) {
+    const hopAbort = new AbortController()
+    const onOuterAbort = (): void => hopAbort.abort()
+    signal.addEventListener('abort', onOuterAbort, { once: true })
+    const timer = setTimeout(() => hopAbort.abort(), UPSTREAM_CONNECT_TIMEOUT_MS)
+    try {
+      const res = await fetch(currentUrl, {
+        method,
+        headers,
+        redirect: 'manual',
+        signal: hopAbort.signal
+      })
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onOuterAbort)
+
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location')
+        await res.body?.cancel().catch(() => undefined)
+        if (!loc || hop === MAX_UPSTREAM_REDIRECTS) {
+          throw new Error(`Trop de redirections (${res.status})`)
+        }
+        const resolved = new URL(loc, currentUrl)
+        if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+          throw new Error('Protocole de redirection interdit')
+        }
+        if (!initialIsPrivate && isPrivateOrLoopbackHost(resolved.hostname)) {
+          throw new Error('Redirection vers une adresse locale refusée')
+        }
+        currentUrl = resolved.toString()
+        continue
+      }
+      return res
+    } catch (e) {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onOuterAbort)
+      throw e
+    }
+  }
+  throw new Error('Redirections épuisées')
+}
+
 export async function proxyUpstreamMedia(
   req: IncomingMessage,
   res: ServerResponse,
@@ -267,12 +338,12 @@ export async function proxyUpstreamMedia(
 
     let upstream: Response
     try {
-      upstream = await fetch(opts.url, {
-        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+      upstream = await fetchUpstreamSafe(
+        opts.url,
+        req.method === 'HEAD' ? 'HEAD' : 'GET',
         headers,
-        redirect: 'follow',
-        signal: abortController.signal
-      })
+        abortController.signal
+      )
     } catch (e) {
       if (abortController.signal.aborted || res.destroyed || res.writableEnded) return
       opts.onErrorLog?.(scrubSecrets((e as Error).message || 'erreur réseau'))

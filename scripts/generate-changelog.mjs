@@ -81,7 +81,13 @@ export function stripMarkdown(text) {
  */
 export function parseNewsSection(body) {
   if (!body) return []
-  const text = body.replace(/<!--[\s\S]*?-->/g, '').replace(/\r\n/g, '\n')
+  let text = body
+  let prev
+  do {
+    prev = text
+    text = text.replace(/<!--[\s\S]*?-->/g, '')
+  } while (text !== prev)
+  text = text.replace(/\r\n/g, '\n')
   const lines = text.split('\n')
   const start = lines.findIndex((l) => /^#{1,3}\s*Nouveautés\b/i.test(l.trim()))
   if (start < 0) return []

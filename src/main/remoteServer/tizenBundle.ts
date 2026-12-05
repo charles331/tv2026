@@ -1,9 +1,10 @@
-import { createHash } from 'crypto'
+import { createHash, createHmac } from 'crypto'
 import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
 
 export interface TizenOtaBundle {
   hash: string
+  mac?: string
   css: string
   bodyHtml: string
   scripts: {
@@ -50,22 +51,34 @@ export function extractTizenBodyHtml(indexHtml: string): string | null {
   return indexHtml.slice(startIdx + ROOT_START.length, endIdx).trim()
 }
 
+/** Canonical byte string hashed and HMAC-signed for a Tizen OTA bundle. */
+export function canonicalTizenBundlePayload(parts: Omit<TizenOtaBundle, 'hash' | 'mac'>): string {
+  return [
+    parts.bodyHtml,
+    parts.css,
+    parts.scripts.xtream,
+    parts.scripts.api,
+    parts.scripts.avplay,
+    parts.scripts.app
+  ].join('\0')
+}
+
 /** Compute a deterministic 16-hex SHA-256 content hash for a Tizen OTA bundle. */
-export function computeTizenBundleHash(parts: Omit<TizenOtaBundle, 'hash'>): string {
+export function computeTizenBundleHash(parts: Omit<TizenOtaBundle, 'hash' | 'mac'>): string {
   return createHash('sha256')
-    .update(parts.bodyHtml)
-    .update('\0')
-    .update(parts.css)
-    .update('\0')
-    .update(parts.scripts.xtream)
-    .update('\0')
-    .update(parts.scripts.api)
-    .update('\0')
-    .update(parts.scripts.avplay)
-    .update('\0')
-    .update(parts.scripts.app)
+    .update(canonicalTizenBundlePayload(parts))
     .digest('hex')
     .slice(0, 16)
+}
+
+/** Compute HMAC-SHA256 hex authenticating a Tizen OTA bundle against `otaKey`. */
+export function signTizenOtaBundle(
+  parts: Omit<TizenOtaBundle, 'hash' | 'mac'>,
+  otaKey: string
+): string {
+  return createHmac('sha256', Buffer.from(otaKey, 'utf8'))
+    .update(canonicalTizenBundlePayload(parts))
+    .digest('hex')
 }
 
 /**

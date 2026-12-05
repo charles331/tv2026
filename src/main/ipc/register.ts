@@ -8,14 +8,30 @@
  * - Event emitters push typed payloads to the focused window's webContents.
  */
 
-import { ipcMain, type BrowserWindow } from 'electron'
+import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import type { EventContract } from '@shared/index'
 import { InvokeChannels, EventChannels, err } from '@shared/index'
+import { scrubSecrets } from '../log/scrub'
 import { handlers } from './handlers'
 import { ValidationError } from './validate'
 import { connectionLock } from '../lock/ConnectionLock'
 
 let registered = false
+
+function isTrustedSender(event: IpcMainInvokeEvent): boolean {
+  const frameUrl = event.senderFrame?.url
+  if (!frameUrl) return false
+  if (frameUrl.startsWith('file://')) return true
+  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  if (devUrl) {
+    try {
+      return new URL(frameUrl).origin === new URL(devUrl).origin
+    } catch {
+      return false
+    }
+  }
+  return false
+}
 
 export function registerIpcHandlers(): void {
   if (registered) return
@@ -23,7 +39,10 @@ export function registerIpcHandlers(): void {
 
   for (const channel of Object.values(InvokeChannels)) {
     const handler = handlers[channel]
-    ipcMain.handle(channel, async (_event, request: unknown) => {
+    ipcMain.handle(channel, async (event, request: unknown) => {
+      if (!isTrustedSender(event)) {
+        return err('INVALID_INPUT', 'Untrusted IPC sender.')
+      }
       try {
         // The handler validates its own request shape.
         return await handler(request as never)
@@ -31,7 +50,8 @@ export function registerIpcHandlers(): void {
         if (e instanceof ValidationError) {
           return err('INVALID_INPUT', e.message)
         }
-        console.error(`[ipc] handler "${channel}" threw`, e)
+        const safe = scrubSecrets(e instanceof Error ? (e.stack ?? e.message) : String(e))
+        console.error(`[ipc] handler "${channel}" threw`, safe)
         return err('UNKNOWN', 'Internal error handling the request.')
       }
     })

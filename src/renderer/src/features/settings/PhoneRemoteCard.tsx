@@ -302,7 +302,7 @@ export function PhoneRemoteCard({
             {status.pairingPin && (
               <div className="rounded-lg border border-white/10 bg-surface-sunken px-3 py-1.5 text-center">
                 <div className="text-[10px] uppercase tracking-wider text-gray-400">
-                  Code PIN (app écran d’accueil)
+                  Code PIN (iPhone PWA &amp; TV Samsung)
                 </div>
                 <div className="font-mono text-lg font-bold tracking-[0.22em] text-indigo-200">
                   {status.pairingPin.slice(0, 3)} {status.pairingPin.slice(3)}

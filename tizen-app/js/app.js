@@ -14,6 +14,7 @@
     detailOpen: false,
     loadSeq: 0,
     detailSeq: 0,
+    searchSeq: 0,
     lastGridFocus: null,
     activePairInput: 'pairPin'
   };
@@ -333,7 +334,7 @@
     var imgSrc = safeImgUrl(item.image);
     return '<button type="button" class="poster-card focusable" data-kind="' + esc(kind) + '" data-id="' + esc(item.id) + '">' +
       '<div class="poster-img-wrap">' +
-        (imgSrc ? '<img src="' + esc(imgSrc) + '" alt="" onerror="this.style.display=\'none\'" />' : '<div class="poster-fb">' + esc(item.title) + '</div>') +
+        (imgSrc ? '<img src="' + esc(imgSrc) + '" alt="" data-hide-err="1" />' : '<div class="poster-fb">' + esc(item.title) + '</div>') +
         (badge ? '<span class="tag-tl">' + esc(badge) + '</span>' : '') +
         (item.rating > 0 ? '<span class="tag-tr">★ ' + Number(item.rating).toFixed(1) + '</span>' : '') +
         (pct > 0 ? '<div class="prog-track"><div class="prog-fill" style="width:' + pct + '%"></div></div>' : '') +
@@ -348,7 +349,7 @@
     var mono = String(ch.title || 'TV').replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'TV';
     var imgSrc = safeImgUrl(ch.image);
     return '<button type="button" class="live-card focusable" data-live-id="' + esc(ch.id) + '" data-title="' + esc(ch.title) + '">' +
-      '<div class="live-logo">' + (imgSrc ? '<img src="' + esc(imgSrc) + '" alt="" onerror="this.style.display=\'none\'" />' : esc(mono)) + '</div>' +
+      '<div class="live-logo">' + (imgSrc ? '<img src="' + esc(imgSrc) + '" alt="" data-hide-err="1" />' : esc(mono)) + '</div>' +
       '<div style="min-width:0;flex:1">' +
         '<div class="live-name">' + esc(ch.title) + '</div>' +
         (ch.categoryName ? '<div class="live-cat">' + esc(ch.categoryName) + '</div>' : '') +
@@ -618,12 +619,17 @@
       '<button type="button" id="tvSearchGo" class="tv-btn primary focusable" style="margin-top:0">Rechercher</button>' +
       '</div><div id="tvSearchOut"></div>';
     var run = async function () {
-      var q = el('tvSearchInp').value.trim();
+      var inp = el('tvSearchInp');
+      if (!inp) return;
+      var q = inp.value.trim();
       S.searchQuery = q;
       if (!q) return;
-      el('tvSearchOut').innerHTML = '<div class="empty-msg">Recherche…</div>';
+      var seq = ++S.searchSeq;
+      var out = el('tvSearchOut');
+      if (out) out.innerHTML = '<div class="empty-msg">Recherche…</div>';
       try {
         var r = await window.TV2026Api.get('/api/search?q=' + encodeURIComponent(q));
+        if (seq !== S.searchSeq || S.section !== 'search' || !el('tvSearchOut')) return;
         var h = '';
         if (!r.movies.length && !r.series.length && !r.live.length) {
           h = '<div class="empty-msg">Aucun résultat pour « ' + esc(q) + ' ».</div>';
@@ -634,6 +640,7 @@
         el('tvSearchOut').innerHTML = h;
         bindContentHandlers();
       } catch (err) {
+        if (seq !== S.searchSeq || S.section !== 'search' || !el('tvSearchOut')) return;
         el('tvSearchOut').innerHTML = '<div class="empty-msg">' + esc(err.message) + '</div>';
       }
     };
@@ -742,7 +749,7 @@
       if (el('dStart')) el('dStart').onclick = function () { void window.TV2026Player.play({ type: 'movie', id: id }, { title: m.title, fromStart: true }); };
       el('dFav').onclick = async function () {
         try {
-          var r = await window.TV2026Api.post('/api/favorite', { kind: 'movie', id: id, favorite: !m.favorite });
+          var r = await window.TV2026Api.post('/api/favorite', { kind: 'movie', id: id, favorite: !m.favorite, title: m.title, image: m.image });
           m.favorite = r.favorite;
           el('dFav').textContent = m.favorite ? '★ Favori' : '☆ Favori';
           toast(m.favorite ? 'Ajouté aux favoris' : 'Retiré des favoris');
@@ -817,7 +824,7 @@
         el('dBack').onclick = closeDetail;
         el('sFav').onclick = async function () {
           try {
-            var r = await window.TV2026Api.post('/api/favorite', { kind: 'series', id: id, favorite: !s.favorite });
+            var r = await window.TV2026Api.post('/api/favorite', { kind: 'series', id: id, favorite: !s.favorite, title: s.title, image: s.image });
             s.favorite = r.favorite;
             el('sFav').textContent = s.favorite ? '★ Favori' : '☆ Favori';
             toast(s.favorite ? 'Ajouté aux favoris' : 'Retiré des favoris');
@@ -885,6 +892,7 @@
     var activeTag = document.activeElement ? document.activeElement.tagName : '';
 
     if (window.TV2026Player.isActive()) {
+      var osdWasVisible = window.TV2026Player.isOsdVisible();
       window.TV2026Player.showOsd();
       if (k === 10009 || k === 27 || k === 413) { // Return / Escape / MediaStop
         e.preventDefault();
@@ -900,6 +908,12 @@
       if (k === 417) { e.preventDefault(); window.TV2026Player.seekDelta(30); return; } // FastForward
       if (k === 403) { e.preventDefault(); window.TV2026Player.cycleAudio(); return; } // Red
       if (k === 404) { e.preventDefault(); window.TV2026Player.cycleSubtitle(); return; } // Green
+      // When OSD was hidden, OK toggles pause (never accidentally clicks Stop!) and arrows just reveal OSD
+      if (!osdWasVisible && (k === 13 || k === 37 || k === 38 || k === 39 || k === 40)) {
+        e.preventDefault();
+        if (k === 13) window.TV2026Player.togglePause();
+        return;
+      }
     }
 
     // Back / Return key
@@ -941,11 +955,21 @@
     }
   });
 
-  window.__TV2026_APP_BOOTED__ = true;
-  try {
-    localStorage.removeItem('tv2026_tizen_ota_booting');
-    if (window.__TV2026_OTA_HASH__) localStorage.removeItem('tv2026_tizen_ota_failed_v1');
-  } catch (_e) {}
+  // Delegated broken-image hiding (avoids inline onerror handlers)
+  document.addEventListener('error', function (e) {
+    var tgt = e.target;
+    if (tgt && tgt.tagName === 'IMG' && tgt.getAttribute('data-hide-err') === '1') {
+      tgt.style.display = 'none';
+    }
+  }, true);
+
+  if (window.TV2026Xtream && window.TV2026Api && window.TV2026Player) {
+    window.__TV2026_APP_BOOTED__ = true;
+    try {
+      localStorage.removeItem('tv2026_tizen_ota_booting');
+      if (window.__TV2026_OTA_HASH__) localStorage.removeItem('tv2026_tizen_ota_failed_v1');
+    } catch (_e) {}
+  }
 
   registerSamsungKeys();
   (async function boot() {

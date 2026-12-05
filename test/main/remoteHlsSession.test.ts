@@ -279,7 +279,8 @@ describe('HLS pure helpers', () => {
     expect(localH264.indexOf('-ss')).toBeLessThan(localH264.indexOf('-i'))
     expect(localH264).toContain('0:a:1?')
     expect(localH264).toContain('copy')
-    expect(localH264).toContain('event')
+    expect(localH264).toContain('-readrate')
+    expect(localH264).toContain('delete_segments+independent_segments+temp_file')
 
     const localHevc = buildFfmpegHlsArgs({
       source: '/dl/4k.mkv',

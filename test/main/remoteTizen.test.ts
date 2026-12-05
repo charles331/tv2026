@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -11,7 +12,11 @@ import {
   needsTizenAudioTranscode
 } from '@main/remoteServer/hlsSession'
 import { RemoteServer, type RemoteServerDeps } from '@main/remoteServer/RemoteServer'
-import { loadTizenOtaBundle } from '@main/remoteServer/tizenBundle'
+import {
+  computeTizenBundleHash,
+  loadTizenOtaBundle,
+  signTizenOtaBundle
+} from '@main/remoteServer/tizenBundle'
 // @ts-expect-error ESM build script without .d.ts
 import { buildWgt, validateTizenApp } from '../../tizen-app/build-wgt.mjs'
 
@@ -221,9 +226,8 @@ describe('RemoteServer Samsung Tizen LAN CORS & endpoints', () => {
     srv.attach(makeDeps())
     const st = await srv.configure({ enabled: true, port: 0 })
 
-    // Allowed origins: Tizen packaged widget (null / file://) + RFC1918 LAN
+    // Allowed origins: Tizen file:// + RFC1918 LAN (reflected origin, NEVER wildcard or null)
     for (const origin of [
-      'null',
       'file://',
       'http://192.168.1.42',
       'http://10.0.0.12:8080',
@@ -235,13 +239,14 @@ describe('RemoteServer Samsung Tizen LAN CORS & endpoints', () => {
         headers: { Origin: origin }
       })
       expect(opt.status).toBe(204)
-      expect(opt.headers.get('access-control-allow-origin')).toBe('*')
+      expect(opt.headers.get('access-control-allow-origin')).toBe(origin)
       expect(opt.headers.get('access-control-allow-credentials')).toBeNull()
       expect(opt.headers.get('vary')).toContain('Origin')
     }
 
-    // Untrusted / malformed origins must NOT get CORS headers
+    // Untrusted, sandboxed-iframe (`null`) or malformed origins must NOT get CORS headers
     for (const badOrigin of [
+      'null',
       'https://evil.example',
       'http://192.168.999.1',
       'http://172.32.0.1',
@@ -269,9 +274,10 @@ describe('RemoteServer Samsung Tizen LAN CORS & endpoints', () => {
       body: JSON.stringify({ pin: st.pairingPin, bearer: true })
     })
     expect(pairRes.status).toBe(200)
-    expect(pairRes.headers.get('access-control-allow-origin')).toBe('*')
-    const pairData = (await pairRes.json()) as { sessionToken: string }
+    expect(pairRes.headers.get('access-control-allow-origin')).toBe('file://')
+    const pairData = (await pairRes.json()) as { sessionToken: string; otaKey: string }
     expect(pairData.sessionToken).toBeTruthy()
+    expect(pairData.otaKey).toMatch(/^[0-9a-f]{64}$/)
 
     // Request media-link with client: 'tizen'
     const linkRes = await fetch(`${st.baseUrl}/api/media-link`, {
@@ -613,45 +619,63 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
       headers: { 'Content-Type': 'application/json', Origin: 'file://' },
       body: JSON.stringify({ pin: st.pairingPin, bearer: true })
     })
-    const { sessionToken } = (await pairRes.json()) as { sessionToken: string }
+    const { sessionToken, otaKey } = (await pairRes.json()) as {
+      sessionToken: string
+      otaKey: string
+    }
+    expect(otaKey).toMatch(/^[0-9a-f]{64}$/)
 
     const bundleRes = await fetch(`${st.baseUrl}/api/tizen/bundle`, {
       headers: { Authorization: `Bearer ${sessionToken}`, Origin: 'file://' }
     })
     expect(bundleRes.status).toBe(200)
-    expect(bundleRes.headers.get('access-control-allow-origin')).toBe('*')
+    expect(bundleRes.headers.get('access-control-allow-origin')).toBe('file://')
     const bundle = (await bundleRes.json()) as {
       hash: string
+      mac: string
       css: string
       bodyHtml: string
       scripts: { xtream: string; api: string; avplay: string; app: string }
     }
     expect(bundle.hash).toMatch(/^[0-9a-f]{16}$/)
+    expect(bundle.mac).toMatch(/^[0-9a-f]{64}$/)
     expect(bundle.css.length).toBeGreaterThan(500)
     expect(bundle.bodyHtml).toContain('id="appShell"')
     expect(bundle.scripts.xtream).toContain('TV2026Xtream')
     expect(bundle.scripts.app).toContain('__TV2026_APP_BOOTED__')
 
-    // 3. Simulate full 3-boot cycle against a broken remote OTA bundle (must NEVER infinite-loop)
+    // Ensure Chromium 69 CORS-incompatible `keepalive` is NEVER present in api.js / avplay.js
+    expect(bundle.scripts.api).not.toContain('fetchOpts.keepalive')
+
+    // 3. Simulate loader.js against (a) tampered MAC bundle -> rejected, then (b) validly signed broken bundle -> 3-boot anti-loop
     const store = new Map<string, string>()
     store.set(
       'tv2026_tizen_conn_v1',
-      JSON.stringify({ serverUrl: 'http://192.168.1.54:8765', sessionToken: 'tok123' })
+      JSON.stringify({ serverUrl: 'http://192.168.1.54:8765', sessionToken: 'tok123', otaKey })
     )
     const localStorage = {
       getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
       setItem: (k: string, v: string) => void store.set(k, String(v)),
       removeItem: (k: string) => void store.delete(k)
     }
-    const brokenBundle = {
-      hash: 'deadbeef12345678',
+    const brokenParts = {
       css: 'body{}',
       bodyHtml: '<div>broken</div>',
       scripts: { xtream: '', api: '', avplay: '', app: '/* fails to set __TV2026_APP_BOOTED__ */' }
     }
+    const brokenHash = computeTizenBundleHash(brokenParts)
+    const brokenBundleSigned = {
+      ...brokenParts,
+      hash: brokenHash,
+      mac: signTizenOtaBundle(brokenParts, otaKey)
+    }
+    const tamperedBundle = {
+      ...brokenBundleSigned,
+      mac: '0'.repeat(64)
+    }
     const loaderSource = fs.readFileSync(path.join(tizenDir, 'js/loader.js'), 'utf8')
 
-    const runLoaderBoot = async () => {
+    const runLoaderBoot = async (remotePayload: unknown) => {
       const loadedSrcs: string[] = []
       const reload = vi.fn()
       const rootEl = { innerHTML: '' }
@@ -676,12 +700,18 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
           }
         }
       }
-      const win: Record<string, unknown> = { localStorage, location: { reload } }
+      const win: Record<string, unknown> = {
+        localStorage,
+        location: { reload },
+        crypto: crypto.webcrypto
+      }
       const ctx = vm.createContext({
         window: win,
         document: documentMock,
         localStorage,
-        fetch: async () => ({ ok: true, status: 200, json: async () => brokenBundle }),
+        fetch: async () => ({ ok: true, status: 200, json: async () => remotePayload }),
+        TextEncoder,
+        Uint8Array,
         setTimeout,
         clearTimeout,
         Promise,
@@ -690,24 +720,30 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
         Error
       })
       vm.runInContext(loaderSource, ctx)
-      await new Promise((r) => setTimeout(r, 25))
-      return { loadedSrcs, reload }
+      await new Promise((r) => setTimeout(r, 40))
+      return { loadedSrcs, reload, rootEl }
     }
 
-    // Boot 1: tries broken remote bundle -> detects __TV2026_APP_BOOTED__=false -> marks FAILED+BOOTING & reloads once
-    const b1 = await runLoaderBoot()
+    // Boot 0 (tampered MAC): rejected immediately, never cached, boots embedded copy
+    const b0 = await runLoaderBoot(tamperedBundle)
+    expect(b0.reload).not.toHaveBeenCalled()
+    expect(store.has('tv2026_tizen_ota_v1')).toBe(false)
+    expect(b0.loadedSrcs).toEqual(['js/xtream.js', 'js/api.js', 'js/avplay.js', 'js/app.js'])
+
+    // Boot 1 (validly signed broken bundle): detects __TV2026_APP_BOOTED__=false -> marks FAILED+BOOTING & reloads once
+    const b1 = await runLoaderBoot(brokenBundleSigned)
     expect(b1.reload).toHaveBeenCalledTimes(1)
-    expect(store.get('tv2026_tizen_ota_failed_v1')).toBe('deadbeef12345678')
-    expect(store.get('tv2026_tizen_ota_booting')).toBe('deadbeef12345678')
+    expect(store.get('tv2026_tizen_ota_failed_v1')).toBe(brokenHash)
+    expect(store.get('tv2026_tizen_ota_booting')).toBe(brokenHash)
 
     // Boot 2 (immediate reload): sees BOOTING_KEY -> clears BOOTING_KEY, boots embedded directly, 0 reloads
-    const b2 = await runLoaderBoot()
+    const b2 = await runLoaderBoot(brokenBundleSigned)
     expect(b2.reload).not.toHaveBeenCalled()
     expect(store.has('tv2026_tizen_ota_booting')).toBe(false)
     expect(b2.loadedSrcs).toEqual(['js/xtream.js', 'js/api.js', 'js/avplay.js', 'js/app.js'])
 
     // Boot 3 (later TV relaunch with same broken PC): skips blacklisted hash cleanly, boots embedded, 0 reloads
-    const b3 = await runLoaderBoot()
+    const b3 = await runLoaderBoot(brokenBundleSigned)
     expect(b3.reload).not.toHaveBeenCalled()
     expect(b3.loadedSrcs).toEqual(['js/xtream.js', 'js/api.js', 'js/avplay.js', 'js/app.js'])
   })

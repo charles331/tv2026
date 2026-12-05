@@ -39,27 +39,38 @@ import {
   requestAppQuit
 } from './app/lifecycle'
 import { releaseAllKeepAwake, setSystemKeepAwake } from './player/keepAwake'
-import { initTvMode, forceTvModeForSession, onTvModeChange, refreshTvMode } from './app/tvMode'
+import {
+  initTvMode,
+  forceTvModeForSession,
+  isTvMode,
+  onTvModeChange,
+  refreshTvMode
+} from './app/tvMode'
+import { cleanupOrphanHlsDirs } from './remoteServer/hlsSession'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let unwireLock: (() => void) | null = null
 let startedInBackground = false
+let windowShownOnce = false
 
 function showMainWindow(): void {
+  windowShownOnce = true
   if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow(true)
     return
   }
   if (mainWindow.isMinimized()) mainWindow.restore()
+  if (isTvMode()) mainWindow.setFullScreen(true)
   mainWindow.show()
   mainWindow.focus()
+  syncTray()
 }
 
 function syncTray(): void {
   if (isAppQuitting()) return
   const settings = settingsRepo.getSettings()
-  const shouldShowTray = settings.minimizeToTray || startedInBackground
+  const shouldShowTray = settings.minimizeToTray || (startedInBackground && !windowShownOnce)
   if (!shouldShowTray) {
     if (tray) {
       tray.destroy()
@@ -69,14 +80,19 @@ function syncTray(): void {
   }
   const status = remoteServer.getStatus()
   if (!tray) {
-    const icon = nativeImage.createFromBuffer(APPLE_TOUCH_ICON_180_PNG).resize({
-      width: 16,
-      height: 16
-    })
-    tray = new Tray(icon)
-    tray.setToolTip('TV2026')
-    tray.on('click', () => showMainWindow())
-    tray.on('double-click', () => showMainWindow())
+    try {
+      const icon = nativeImage.createFromBuffer(APPLE_TOUCH_ICON_180_PNG).resize({
+        width: 32,
+        height: 32
+      })
+      tray = new Tray(icon)
+      tray.setToolTip('TV2026')
+      tray.on('click', () => showMainWindow())
+      tray.on('double-click', () => showMainWindow())
+    } catch (e) {
+      appLog.warn('app', `Icône de la barre des tâches indisponible : ${(e as Error).message}`)
+      return
+    }
   }
   const remoteLabel =
     status.running && status.baseUrl
@@ -150,14 +166,27 @@ function createWindow(forceShow = false): void {
   })
 
   mainWindow.on('ready-to-show', () => {
-    if (forceShow || !startedInBackground) mainWindow?.show()
+    if (forceShow || !startedInBackground) {
+      windowShownOnce = true
+      if (isTvMode()) mainWindow?.setFullScreen(true)
+      mainWindow?.show()
+    }
   })
 
   mainWindow.on('close', (event) => {
-    if (!isAppQuitting() && (settingsRepo.getSettings().minimizeToTray || startedInBackground)) {
+    const minimize =
+      settingsRepo.getSettings().minimizeToTray || (startedInBackground && !windowShownOnce)
+    if (!isAppQuitting() && minimize) {
       event.preventDefault()
       mainWindow?.hide()
       syncTray()
+    }
+  })
+
+  // Remotes / mouse « back » button on Windows arrive as an app command.
+  mainWindow.on('app-command', (_e, command) => {
+    if (command === 'browser-backward') {
+      makeEmitter(getWindows)(EventChannels.APP_BACK, {})
     }
   })
 
@@ -167,18 +196,32 @@ function createWindow(forceShow = false): void {
     mainWindow = null
   })
 
-  // Block in-app navigation to remote origins; open external links in the OS browser.
+  // Block <webview> attachment and in-app navigation to remote origins; open external links in OS browser.
+  mainWindow.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault()
+  })
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      void shell.openExternal(url)
+    try {
+      const parsed = new URL(url)
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        void shell.openExternal(parsed.toString())
+      }
+    } catch {
+      // ignore invalid URL
     }
     return { action: 'deny' }
   })
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    const isDevServer = is.dev && process.env['ELECTRON_RENDERER_URL']
-    if (!(isDevServer && url.startsWith(process.env['ELECTRON_RENDERER_URL']!))) {
-      event.preventDefault()
+    const devUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
+    let allowed = false
+    if (devUrl) {
+      try {
+        allowed = new URL(url).origin === new URL(devUrl).origin
+      } catch {
+        allowed = false
+      }
     }
+    if (!allowed) event.preventDefault()
   })
 
   // Load renderer: dev server URL in dev, built file in prod.
@@ -208,6 +251,12 @@ if (!gotLock) {
   app.whenReady().then(() => {
     // Must match `appId` in electron-builder.yml (Windows taskbar grouping,
     // notifications). Neutral id — no employer domain leaked.
+    // Deny all web permissions by default (camera, mic, geolocation, notifications via web API, etc.).
+    session.defaultSession.setPermissionRequestHandler((_wc, _perm, callback) => callback(false))
+    session.defaultSession.setPermissionCheckHandler(() => false)
+    // Remove any orphaned HLS remux directories left behind by an unclean previous exit.
+    cleanupOrphanHlsDirs()
+
     electronApp.setAppUserModelId('io.github.charles331.tv2026')
 
     appLog.info('app', `TV2026 ${app.getVersion()} démarré (Electron ${process.versions.electron})`)
@@ -333,10 +382,6 @@ if (!gotLock) {
         mainWindow.setAlwaysOnTop(false)
       }
     })
-    // Remotes / mouse « back » button on Windows arrive as an app command.
-    mainWindow?.on('app-command', (_e, command) => {
-      if (command === 'browser-backward') emitTv(EventChannels.APP_BACK, {})
-    })
     onTvModeChange((on) => {
       playerController.setTvMode(on)
       if (mainWindow && (!startedInBackground || mainWindow.isVisible())) {
@@ -369,7 +414,7 @@ app.on('before-quit', () => {
     tray = null
   }
   releaseAllKeepAwake()
-  void remoteServer.stop()
+  remoteServer.disposeForShutdown()
   reminderScheduler.stop()
   playerController.disposeForShutdown()
   downloadManager.stop()

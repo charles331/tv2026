@@ -12,6 +12,8 @@ import { dirname, join } from 'path'
 
 export const SESSION_COOKIE_NAME = 'tv2026_remote'
 const SESSION_PURPOSE = 'tv2026-remote-session-v1'
+const PWA_LAUNCH_PURPOSE = 'tv2026-remote-pwa-v1'
+const TIZEN_OTA_KEY_PURPOSE = 'tv2026-tizen-ota-v1'
 const MEDIA_TOKEN_PURPOSE = 'tv2026-remote-media-v1:'
 const PIN_PURPOSE = 'tv2026-remote-pin-v1'
 /** 365-day sliding session cookie (refreshed on visits; instantly revoked on token rotation). */
@@ -106,6 +108,28 @@ export function generatePairingToken(): string {
 /** Derive the expected session cookie value from the active pairing token. */
 export function deriveSessionValue(token: string): string {
   return createHmac('sha256', token).update(SESSION_PURPOSE).digest('base64url')
+}
+
+/**
+ * Derive a dedicated non-reversible launch token for iOS Home Screen PWA `start_url`.
+ * Never exposes the master `pairingToken` (cannot derive PINs or sign media links).
+ */
+export function derivePwaLaunchToken(token: string): string {
+  return createHmac('sha256', token).update(PWA_LAUNCH_PURPOSE).digest('base64url')
+}
+
+/**
+ * Derive a dedicated 256-bit HMAC key for authenticating Samsung Tizen OTA bundles.
+ * Returned only once during `POST /pair-pin` (`bearer: true`).
+ */
+export function deriveTizenOtaKey(token: string): string {
+  return createHmac('sha256', token).update(TIZEN_OTA_KEY_PURPOSE).digest('hex')
+}
+
+/** True iff `provided` matches either the QR pairing token or the derived PWA launch token. */
+export function isValidLaunchToken(provided: string, token: string): boolean {
+  if (!token || !provided) return false
+  return constantTimeEqual(provided, token) || constantTimeEqual(provided, derivePwaLaunchToken(token))
 }
 
 /**

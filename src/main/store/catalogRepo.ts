@@ -153,7 +153,8 @@ export function listStreams(req: ListStreamsRequest): Page<VodStream> {
   const page = Math.max(1, req.page)
   const pageSize = Math.min(200, Math.max(1, req.pageSize))
   const offset = (page - 1) * pageSize
-  const sortCol = SORT_COLUMNS[req.sortBy ?? 'name'] ?? 'name COLLATE NOCASE'
+  const sortKey = req.sortBy ?? 'name'
+  const sortCol = Object.hasOwn(SORT_COLUMNS, sortKey) ? SORT_COLUMNS[sortKey] : 'name COLLATE NOCASE'
   const dir = req.sortDir === 'desc' ? 'DESC' : 'ASC'
 
   const where = req.categoryId ? 'WHERE s.category_id = ?' : ''
@@ -207,7 +208,8 @@ export function searchStreams(req: SearchRequest): Page<VodStream> {
   // Accent-insensitive, words in any order (see searchText.ts).
   const match = nameSearch('s.name', req.query)
   if (!match) return { items: [], page, pageSize, total: 0 }
-  const sortCol = SORT_COLUMNS[req.sortBy ?? 'name'] ?? 'name COLLATE NOCASE'
+  const sortKey = req.sortBy ?? 'name'
+  const sortCol = Object.hasOwn(SORT_COLUMNS, sortKey) ? SORT_COLUMNS[sortKey] : 'name COLLATE NOCASE'
   const dir = req.sortDir === 'desc' ? 'DESC' : 'ASC'
 
   const catClause = req.categoryId ? 'AND s.category_id = ?' : ''

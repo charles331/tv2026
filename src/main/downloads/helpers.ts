@@ -52,10 +52,13 @@ export function downloadSubfolder(kind: MediaFolderKind): string {
  * (\ / : * ? " < > |) plus control chars, collapse whitespace, and trim. Falls
  * back to `fallback` when the result is empty.
  */
+const WINDOWS_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
+
 export function sanitizeFileName(name: string, fallback = 'download'): string {
   // eslint-disable-next-line no-control-regex
   const cleaned = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/\s+/g, ' ').trim()
-  return cleaned || fallback
+  if (!cleaned) return fallback
+  return WINDOWS_RESERVED_NAME_RE.test(cleaned) ? `_${cleaned}` : cleaned
 }
 
 /** Filesystem-safe local timestamp for recording filenames: "2026-06-03 14-30-05". */

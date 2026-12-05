@@ -26,7 +26,7 @@ Pour que la TV retrouve toujours le PC sans ressaisir l’adresse :
 3. Associez l’adresse MAC de votre PC Windows à son IP actuelle (par exemple **`192.168.1.54`**).
 
 ### 2. Configurer TV2026 sur le PC
-Dans **TV2026 → Paramètres → Télécommande téléphone** :
+Dans **TV2026 → Réglages → Application → Télécommande sur téléphone** :
 1. Activez **Serveur de télécommande** (port par défaut **`8765`**).
 2. Activez **Réduire dans la barre des tâches à la fermeture**.
 3. Activez **Empêcher la mise en veille du PC** (recommandé pour que le PC reste joignable depuis le salon ou depuis l’iPhone).
@@ -110,7 +110,7 @@ npm run tizen:package
 
 1. Sur la TV Samsung, ouvrez l’application **TV2026** (dans **Apps**, puis vous pouvez l’épingler à l’écran d’accueil).
 2. **Onglet « 🖥 Serveur PC TV2026 (recommandé) »** :
-   - Saisissez l’**adresse IP du PC** (ex. `192.168.1.54`), laissez le port **`8765`**, puis entrez le **code PIN à 6 chiffres** affiché dans **TV2026 → Paramètres → Télécommande téléphone**.
+   - Saisissez l’**adresse IP du PC** (ex. `192.168.1.54`), laissez le port **`8765`**, puis entrez le **code PIN à 6 chiffres** affiché dans **TV2026 → Réglages → Application → Télécommande sur téléphone**.
    - Cliquez **Connecter au PC**.
 3. **Onglet « ⚡ Mode Autonome (PC éteint) »** *(optionnel mais recommandé pour regarder PC éteint)* :
    - Ouvrez **⚙ Connexion → Mode Autonome (PC éteint)**.

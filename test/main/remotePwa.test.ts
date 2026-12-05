@@ -129,16 +129,19 @@ describe('RemoteServer permanent iOS PWA & PIN pairing', () => {
     expect(unauthMan.display).toBe('standalone')
     expect(unauthMan.short_name).toBe('TV2026')
 
-    // 3. Paired Safari manifest embeds /?pair=<token> for zero-friction iOS Home Screen installation
+    // 3. Paired Safari manifest embeds a derived /?pair=<pwaLaunchToken> (NEVER the raw master pairingToken)
     const pairRes = await fetch(st.pairUrl!, { redirect: 'manual' })
+    const rawMasterToken = new URL(st.pairUrl!).searchParams.get('t')!
     const cookie = pairRes.headers.get('set-cookie')!.split(';')[0]!
     const authManRes = await fetch(`${st.baseUrl}/manifest.webmanifest`, { headers: { Cookie: cookie } })
     const authMan = (await authManRes.json()) as { start_url: string }
     expect(authMan.start_url).toMatch(/^\/\?pair=.+/)
+    expect(authMan.start_url).not.toContain(rawMasterToken)
 
-    // 4. Opening start_url directly (as an isolated iOS WebClip without cookies) returns 200 OK + 365d cookie
+    // 4. Opening start_url directly (as an isolated iOS WebClip without cookies) returns 200 OK + 365d cookie + CSP nonce
     const webclipRes = await fetch(`${st.baseUrl}${authMan.start_url}`, { redirect: 'manual' })
     expect(webclipRes.status).toBe(200)
+    expect(webclipRes.headers.get('content-security-policy')).toMatch(/script-src 'nonce-[^']+'/)
     const webclipCookie = webclipRes.headers.get('set-cookie') ?? ''
     expect(webclipCookie).toContain(`Max-Age=${COOKIE_MAX_AGE_SECS}`)
     expect(await webclipRes.text()).toContain('id="tabBrowse"')
@@ -200,9 +203,17 @@ describe('RemoteServer permanent iOS PWA & PIN pairing', () => {
     })
     expect(pinOk.status).toBe(200)
     expect(pinOk.headers.get('set-cookie')).toContain(`Max-Age=${COOKIE_MAX_AGE_SECS}`)
-    const pinBody = (await pinOk.json()) as { ok: boolean; sessionToken?: string }
+    const pinBody = (await pinOk.json()) as { ok: boolean; sessionToken?: string; otaKey?: string }
     expect(pinBody.ok).toBe(true)
     expect(pinBody.sessionToken).toBeTruthy()
+    expect(pinBody.otaKey).toMatch(/^[0-9a-f]{64}$/)
+
+    // Bearer-only client NEVER receives a launch token in /manifest.webmanifest
+    const bearerManRes = await fetch(`${st2.baseUrl}/manifest.webmanifest`, {
+      headers: { Authorization: `Bearer ${pinBody.sessionToken}` }
+    })
+    const bearerMan = (await bearerManRes.json()) as { start_url: string }
+    expect(bearerMan.start_url).toBe('/')
 
     // Bearer token authenticates /api/state AND /api/media-link
     const stateRes = await fetch(`${st2.baseUrl}/api/state`, {

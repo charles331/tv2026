@@ -250,6 +250,17 @@ export function validateTizenApp(appDir = APP_DIR) {
   return entries
 }
 
+export function stageTizenApp(stageDir, appDir = APP_DIR) {
+  const entries = validateTizenApp(appDir)
+  fs.mkdirSync(stageDir, { recursive: true })
+  for (const entry of entries) {
+    const dest = path.join(stageDir, entry.name)
+    fs.mkdirSync(path.dirname(dest), { recursive: true })
+    fs.writeFileSync(dest, entry.data)
+  }
+  return { stageDir, fileCount: entries.length }
+}
+
 export function buildWgt(appDir = APP_DIR, outFile = OUT_FILE) {
   const entries = validateTizenApp(appDir)
   const zipBuf = buildZipBuffer(entries)
@@ -259,11 +270,21 @@ export function buildWgt(appDir = APP_DIR, outFile = OUT_FILE) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-  const res = buildWgt()
-  console.log(
-    `[tizen:package] Paquet généré : ${res.outFile} (${res.fileCount} fichiers, ${(res.sizeBytes / 1024).toFixed(1)} Ko)`
-  )
-  console.log(
-    '[tizen:package] Étape suivante : signez et installez ce .wgt sur votre TV Samsung (voir docs/samsung-tizen-install.md).'
-  )
+  const stageIdx = process.argv.indexOf('--stage-dir')
+  if (stageIdx !== -1) {
+    const stageTarget = process.argv[stageIdx + 1]
+    if (!stageTarget) {
+      throw new Error('Usage : node tizen-app/build-wgt.mjs --stage-dir <repertoire>')
+    }
+    const staged = stageTizenApp(path.resolve(stageTarget))
+    console.log(`[tizen:stage] Dossier prêt (hash OTA injecté) : ${staged.stageDir} (${staged.fileCount} fichiers)`)
+  } else {
+    const res = buildWgt()
+    console.log(
+      `[tizen:package] Paquet généré : ${res.outFile} (${res.fileCount} fichiers, ${(res.sizeBytes / 1024).toFixed(1)} Ko)`
+    )
+    console.log(
+      '[tizen:package] Étape suivante : signez et installez ce .wgt sur votre TV Samsung (voir docs/samsung-tizen-install.md).'
+    )
+  }
 }

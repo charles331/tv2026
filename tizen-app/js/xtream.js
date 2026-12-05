@@ -154,6 +154,19 @@
     return clean || 'mp4';
   }
 
+  function sanitizeImgUrl(url, cfg) {
+    if (!url || typeof url !== 'string') return null;
+    var trimmed = url.trim();
+    if (!/^https?:\/\//i.test(trimmed)) return null;
+    if (/^https?:\/\/[^/]*@/i.test(trimmed)) return null;
+    if (cfg && cfg.password && cfg.password.length >= 3) {
+      if (trimmed.indexOf(cfg.password) !== -1) return null;
+      var encPass = encodeURIComponent(cfg.password);
+      if (encPass !== cfg.password && trimmed.indexOf(encPass) !== -1) return null;
+    }
+    return trimmed;
+  }
+
   function fetchJsonTimeout(url, timeoutMs) {
     return new Promise(function (resolve, reject) {
       var done = false;
@@ -270,7 +283,7 @@
           return {
             id: toNum(s.stream_id),
             title: String(s.name || 'Film'),
-            image: s.stream_icon || null,
+            image: sanitizeImgUrl(s.stream_icon, cfg),
             categoryId: cid,
             categoryName: mCatMap[cid] || '',
             rating: toNum(s.rating_5based ? Number(s.rating_5based) * 2 : s.rating),
@@ -297,11 +310,12 @@
         cache.series = (Array.isArray(sRes[1]) ? sRes[1] : []).map(function (s) {
           var sid = toNum(s.series_id);
           var cid = String(s.category_id || '');
-          if (s.cover) cache.seriesCoverById[sid] = s.cover;
+          var safeCover = sanitizeImgUrl(s.cover, cfg);
+          if (safeCover) cache.seriesCoverById[sid] = safeCover;
           return {
             id: sid,
             title: String(s.name || 'Série'),
-            image: s.cover || null,
+            image: safeCover,
             categoryId: cid,
             categoryName: sCatMap[cid] || '',
             rating: toNum(s.rating_5based ? Number(s.rating_5based) * 2 : s.rating),
@@ -330,7 +344,7 @@
         return {
           id: toNum(ch.stream_id),
           title: String(ch.name || 'Chaîne'),
-          image: ch.stream_icon || null,
+          image: sanitizeImgUrl(ch.stream_icon, cfg),
           categoryId: cid,
           categoryName: lCatMap[cid] || ''
         };
@@ -477,11 +491,10 @@
   async function handleSearch(cfg, q) {
     var needle = String(q || '').trim().toLowerCase();
     if (!needle) return { movies: [], series: [], live: [] };
-    await Promise.all([
-      ensureKindLoaded(cfg, 'movie').catch(function () {}),
-      ensureKindLoaded(cfg, 'series').catch(function () {}),
-      ensureKindLoaded(cfg, 'live').catch(function () {})
-    ]);
+    // Load sequentially to avoid spiking RAM / hitting provider rate limits on TU7000 TVs
+    try { await ensureKindLoaded(cfg, 'movie'); } catch (_e1) {}
+    try { await ensureKindLoaded(cfg, 'series'); } catch (_e2) {}
+    try { await ensureKindLoaded(cfg, 'live'); } catch (_e3) {}
     var match = function (list) {
       if (!Array.isArray(list)) return [];
       var out = [];
@@ -497,7 +510,7 @@
     };
   }
 
-  function handleFavoriteToggle(body) {
+  function handleFavoriteToggle(cfg, body) {
     var kind = body.kind === 'series' ? 'series' : body.kind === 'live' ? 'live' : 'movie';
     var id = Number(body.id);
     var want = Boolean(body.favorite);
@@ -509,7 +522,7 @@
       favs[kind].unshift({
         id: id,
         title: (src && src.title) || body.title || ('#' + id),
-        image: (src && src.image) || null,
+        image: (src && src.image) || sanitizeImgUrl(body.image, cfg) || null,
         categoryName: (src && src.categoryName) || '',
         rating: (src && src.rating) || 0,
         year: (src && src.year) || null
@@ -660,7 +673,7 @@
       return handleSearch(cfg, qs.q || '');
     }
     if (method === 'POST' && basePath === '/api/favorite') {
-      return handleFavoriteToggle(body || {});
+      return handleFavoriteToggle(cfg, body || {});
     }
     if (method === 'POST' && basePath === '/api/progress') {
       return handleSaveProgress(body || {});

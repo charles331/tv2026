@@ -133,7 +133,8 @@ export function listChannels(req: ListLiveRequest): Page<LiveStream> {
   const page = Math.max(1, req.page)
   const pageSize = Math.min(500, Math.max(1, req.pageSize))
   const offset = (page - 1) * pageSize
-  const sortCol = SORT_COLUMNS[req.sortBy ?? 'number'] ?? SORT_COLUMNS.number
+  const sortKey = req.sortBy ?? 'number'
+  const sortCol = Object.hasOwn(SORT_COLUMNS, sortKey) ? SORT_COLUMNS[sortKey] : SORT_COLUMNS.number
   const dir = req.sortDir === 'desc' ? 'DESC' : 'ASC'
 
   const where = req.categoryId ? 'WHERE category_id = ?' : ''
@@ -158,7 +159,8 @@ export function searchChannels(req: SearchLiveRequest): Page<LiveStream> {
   // Accent-insensitive, words in any order (see searchText.ts).
   const match = nameSearch('name', req.query)
   if (!match) return { items: [], page, pageSize, total: 0 }
-  const sortCol = SORT_COLUMNS[req.sortBy ?? 'name'] ?? SORT_COLUMNS.name
+  const sortKey = req.sortBy ?? 'name'
+  const sortCol = Object.hasOwn(SORT_COLUMNS, sortKey) ? SORT_COLUMNS[sortKey] : SORT_COLUMNS.name
   const dir = req.sortDir === 'desc' ? 'DESC' : 'ASC'
 
   const catClause = req.categoryId ? 'AND category_id = ?' : ''

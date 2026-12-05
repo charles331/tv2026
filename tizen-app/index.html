@@ -29,12 +29,12 @@
       <div class="pair-grid" id="pairPcPane">
         <div class="pair-fields">
           <label class="field-lbl" for="pairHost">Adresse IP du PC</label>
-          <input id="pairHost" class="tv-input focusable" type="text" value="192.168.1.54" placeholder="192.168.1.54" data-pair-field="host" />
+          <input id="pairHost" class="tv-input focusable" type="text" value="" placeholder="192.168.1.50" data-pair-field="host" />
 
           <label class="field-lbl" for="pairPort">Port réseau</label>
           <input id="pairPort" class="tv-input focusable" type="text" value="8765" placeholder="8765" data-pair-field="port" />
 
-          <label class="field-lbl" for="pairPin">Code PIN à 6 chiffres (TV2026 → Paramètres → Télécommande)</label>
+          <label class="field-lbl" for="pairPin">Code PIN à 6 chiffres (TV2026 → Réglages → Application → Télécommande sur téléphone)</label>
           <input id="pairPin" class="tv-input pin-input focusable" type="text" maxlength="6" placeholder="000000" data-pair-field="pin" />
 
           <button id="pairSubmit" class="tv-btn primary focusable" type="button">Connecter au PC</button>
@@ -63,7 +63,7 @@
       <div class="pair-direct-pane hidden" id="pairDirectPane">
         <div class="direct-note">
           Permet de regarder <strong>Films, Séries et Direct IPTV</strong> même quand le PC est éteint.
-          Si le PC est aussi configuré, la TV bascule automatiquement vers le PC dès qu’il est allumé (pour la Bibliothèque locale, la synchro et la conversion audio DTS).
+          Les identifiants Xtream sont stockés localement sur cette TV (effaçables en 1 clic). Si le PC est allumé, la TV bascule automatiquement vers le PC (Bibliothèque locale, synchro et audio DTS).
         </div>
         <div class="pair-fields" style="margin-right:0">
           <label class="field-lbl" for="directUrl">Adresse serveur Xtream (ex. http://serveur.com:8080)</label>

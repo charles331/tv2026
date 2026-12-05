@@ -30,8 +30,13 @@ if ! [[ "$TV_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
   exit 1
 fi
 IFS='.' read -r o1 o2 o3 o4 <<< "$TV_IP"
-if (( o1 > 255 || o2 > 255 || o3 > 255 || o4 > 255 )); then
+if (( 10#$o1 > 255 || 10#$o2 > 255 || 10#$o3 > 255 || 10#$o4 > 255 )); then
   echo "ERREUR : Octet IPv4 hors plage (0-255) dans '$TV_IP'"
+  exit 1
+fi
+
+if [[ -n "$PROFILE" ]] && ! [[ "$PROFILE" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+  echo "ERREUR : Nom de profil certificat invalide : '$PROFILE'"
   exit 1
 fi
 
@@ -75,12 +80,11 @@ echo "==> 3/4 Signature du paquet Tizen (.wgt)"
 mkdir -p "$DIST_DIR"
 rm -f "$DIST_DIR"/TV2026-signed.wgt
 
-# Exclure dist/ et build-wgt.mjs via copie propre et isoler la sortie signée
+# Préparer un répertoire propre avec js/loader.js stampé (EMBEDDED_HASH réel)
 STAGE_DIR="$(mktemp -d)"
 SIGNED_OUT_DIR="$(mktemp -d)"
 trap 'rm -rf "$STAGE_DIR" "$SIGNED_OUT_DIR"' EXIT
-cp "$TIZEN_APP_DIR/config.xml" "$TIZEN_APP_DIR/icon.png" "$TIZEN_APP_DIR/index.html" "$STAGE_DIR/"
-cp -R "$TIZEN_APP_DIR/css" "$TIZEN_APP_DIR/js" "$STAGE_DIR/"
+node "$TIZEN_APP_DIR/build-wgt.mjs" --stage-dir "$STAGE_DIR"
 
 if [[ -n "$PROFILE" ]]; then
   tizen package -t wgt -s "$PROFILE" -o "$SIGNED_OUT_DIR" -- "$STAGE_DIR"

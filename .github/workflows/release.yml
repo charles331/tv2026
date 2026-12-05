@@ -12,12 +12,10 @@ on:
       - main
   workflow_dispatch:
 
-# semantic-release a besoin d'écrire le tag/la release ; les autres permissions
-# servent aux commentaires de PR/issues éventuels.
+# Permission minimale : semantic-release crée le tag et la Release GitHub
+# (successComment/failComment sont désactivés dans .releaserc.json).
 permissions:
   contents: write
-  issues: write
-  pull-requests: write
 
 # Une seule release à la fois (évite deux runs concurrents sur main).
 concurrency:
@@ -55,18 +53,17 @@ jobs:
         # better-sqlite3 est fourni précompilé (N-API) : rien n'est compilé.
         run: pnpm install --frozen-lockfile
 
-      - name: Bundle mpv (best-effort)
-        # Récupère un build mpv Windows x64 dans resources/bin/win/ pour que la
-        # lecture vidéo marche dans l'app publiée. Non bloquant.
-        continue-on-error: true
+      - name: Bundle mpv (épinglé + SHA-256)
+        # Récupère un build mpv Windows x64 épinglé avec vérification SHA-256.
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path resources/bin/win | Out-Null
-          $headers = @{ 'User-Agent' = 'gh-actions'; 'Authorization' = "Bearer $env:GITHUB_TOKEN" }
-          $rel = Invoke-RestMethod -Headers $headers -Uri 'https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest'
-          $asset = $rel.assets | Where-Object { $_.name -like 'mpv-x86_64-*' -and $_.name -like '*.7z' } | Select-Object -First 1
-          Write-Host "mpv asset: $($asset.name)"
-          Invoke-WebRequest -Headers $headers -Uri $asset.browser_download_url -OutFile mpv.7z
+          $mpvUrl = 'https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-05-fada47d158/mpv-x86_64-20261205-git-fada47d158.7z'
+          $mpvSha = '935ee2c6eb948be19bb7188efc6db8bbab791fd0d427526ae3ae584cb48343b6'
+          Invoke-WebRequest -Headers @{ 'User-Agent' = 'gh-actions' } -Uri $mpvUrl -OutFile mpv.7z
+          $actual = (Get-FileHash mpv.7z -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $mpvSha) { throw "SHA-256 mpv inattendu : $actual (attendu $mpvSha)" }
           7z x mpv.7z -ompv-extract -y | Out-Null
           $exe = Get-ChildItem -Path mpv-extract -Recurse -Filter mpv.exe | Select-Object -First 1
           Copy-Item $exe.FullName -Destination resources/bin/win/mpv.exe -Force
@@ -75,8 +72,26 @@ jobs:
           Get-ChildItem -Path mpv-extract -Recurse -Include *LICENSE*,*COPYING*,*license*,*.txt |
             Copy-Item -Destination resources/bin/win/ -Force -ErrorAction SilentlyContinue
           Write-Host "mpv bundled:"; Get-ChildItem resources/bin/win/
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Bundle ffmpeg & ffprobe (épinglé + SHA-256)
+        # Nécessaire pour Safari HLS (iPhone) et la conversion audio DTS sur TV Samsung.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path resources/bin/win | Out-Null
+          $ffUrl = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-05-12-43/ffmpeg-n8.1.4-3-gdda796fddf-win64-gpl-8.1.zip'
+          $ffSha = '087c06d4a020bbce39d8834d0aeaa7a4c77f88344a9e10df4657655df25faea8'
+          Invoke-WebRequest -Headers @{ 'User-Agent' = 'gh-actions' } -Uri $ffUrl -OutFile ffmpeg.zip
+          $actual = (Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $ffSha) { throw "SHA-256 ffmpeg inattendu : $actual (attendu $ffSha)" }
+          Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg-extract -Force
+          $ffmpegExe = Get-ChildItem -Path ffmpeg-extract -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          $ffprobeExe = Get-ChildItem -Path ffmpeg-extract -Recurse -Filter ffprobe.exe | Select-Object -First 1
+          Copy-Item $ffmpegExe.FullName -Destination resources/bin/win/ffmpeg.exe -Force
+          Copy-Item $ffprobeExe.FullName -Destination resources/bin/win/ffprobe.exe -Force
+          $ffLic = Get-ChildItem -Path ffmpeg-extract -Recurse -Filter LICENSE.txt | Select-Object -First 1
+          if ($ffLic) { Copy-Item $ffLic.FullName -Destination resources/bin/win/FFMPEG-LICENSE.txt -Force }
+          Write-Host "ffmpeg/ffprobe bundled:"; Get-ChildItem resources/bin/win/
 
       - name: Semantic Release
         # Calcule la version, set la version dans package.json, build + package

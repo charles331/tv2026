@@ -15,6 +15,7 @@
     local: false,
     directXtream: false,
     fallbackStreamUrl: null,
+    hasPlayed: false,
     paused: false,
     positionSecs: 0,
     durationSecs: 0,
@@ -78,7 +79,7 @@
   }
 
   function syncProgress(force) {
-    if (!state.active || state.live || !state.payload || state.payload.type === 'live') return;
+    if (!state.active || !state.hasPlayed || state.live || !state.payload || state.payload.type === 'live') return;
     var now = Date.now();
     if (!force && now - state.lastProgressSentAt < 15000) return;
     if (state.positionSecs < 5) return;
@@ -90,7 +91,7 @@
       title: state.title,
       positionSecs: Math.floor(state.positionSecs),
       durationSecs: state.durationSecs > 0 ? Math.floor(state.durationSecs) : null
-    }, 6000, Boolean(force)).catch(function () {});
+    }, 6000).catch(function () {});
   }
 
   function stopHardwareEngines() {
@@ -121,7 +122,7 @@
     var sid = state.hlsSessionId;
     state.hlsSessionId = null;
     if (sid) {
-      window.TV2026Api.post('/api/hls/stop', { sessionId: sid }, 5000, true).catch(function () {});
+      window.TV2026Api.post('/api/hls/stop', { sessionId: sid }, 5000).catch(function () {});
     }
   }
 
@@ -173,9 +174,21 @@
     el('av-player').classList.remove('hidden');
 
     var av = window.webapis.avplay;
-    av.open(url);
-    av.setDisplayRect(0, 0, 1920, 1080);
-    av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX');
+    try {
+      av.open(url);
+      av.setDisplayRect(0, 0, 1920, 1080);
+      av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX');
+    } catch (_openErr) {
+      if (!state.directXtream && !state.usingHls && !state.triedHlsFallback) {
+        state.triedHlsFallback = true;
+        void startHlsPlayback(state.positionSecs || 0);
+        return;
+      }
+      hideSpinner();
+      if (state.onToast) state.onToast('Impossible d’initialiser le lecteur TV.');
+      stop();
+      return;
+    }
 
     av.setListener({
       onbufferingstart: function () { if (seq === state.playSeq) showSpinner('Mise en mémoire tampon…'); },
@@ -183,6 +196,7 @@
       onbufferingcomplete: function () { if (seq === state.playSeq) hideSpinner(); },
       oncurrentplaytime: function (ms) {
         if (!state.active || seq !== state.playSeq) return;
+        state.hasPlayed = true;
         var relSecs = Math.floor((ms || 0) / 1000);
         state.positionSecs = state.usingHls ? (state.hlsStartSecs + relSecs) : relSecs;
         updateProgressUi();
@@ -251,6 +265,7 @@
         }
         var startPlayback = function () {
           if (!state.active || seq !== state.playSeq) return;
+          state.hasPlayed = true;
           state.paused = false;
           el('osdToggle').textContent = '⏸ Pause';
           try { av.play(); } catch (_e) {}
@@ -311,6 +326,7 @@
       updateProgressUi();
     };
     fv.ontimeupdate = function () {
+      state.hasPlayed = true;
       var rel = Math.floor(fv.currentTime || 0);
       state.positionSecs = state.usingHls ? (state.hlsStartSecs + rel) : rel;
       updateProgressUi();
@@ -390,6 +406,7 @@
     state.local = false;
     state.directXtream = false;
     state.fallbackStreamUrl = null;
+    state.hasPlayed = false;
     state.paused = false;
     state.positionSecs = 0;
     state.durationSecs = 0;
@@ -473,8 +490,7 @@
     }
     if (state.usingAvplay && hasAvplay()) {
       try {
-        if (deltaSecs > 0) window.webapis.avplay.jumpForward(deltaSecs * 1000);
-        else window.webapis.avplay.jumpBackward(Math.abs(deltaSecs) * 1000);
+        window.webapis.avplay.seekTo(target * 1000, function () {}, function () {});
         state.positionSecs = target;
         updateProgressUi();
       } catch (_e) {}
@@ -564,6 +580,7 @@
 
   window.TV2026Player = {
     isActive: function () { return state.active; },
+    isOsdVisible: function () { return !el('playerOsd').classList.contains('osd-hidden'); },
     play: play,
     stop: stop,
     togglePause: togglePause,

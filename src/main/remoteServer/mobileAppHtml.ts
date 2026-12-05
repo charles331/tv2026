@@ -19,7 +19,8 @@ function escapeHtml(text: string): string {
 }
 
 /** Shown when a browser opens `/` without a valid paired session cookie. */
-export function renderUnpairedHtml(message?: string): string {
+export function renderUnpairedHtml(message?: string, cspNonce?: string): string {
+  const nonceAttr = cspNonce ? ` nonce="${escapeHtml(cspNonce)}"` : ''
   const msg = escapeHtml(
     message ??
       'Scannez le QR code dans TV2026 (Réglages → Application) ou saisissez le code PIN à 6 chiffres affiché sur le PC.'
@@ -83,7 +84,7 @@ export function renderUnpairedHtml(message?: string): string {
     </form>
     <div class="pin-err" id="pinErr" role="alert"></div>
   </div>
-<script>
+<script${nonceAttr}>
 const f = document.getElementById('pinForm');
 const inp = document.getElementById('pinInput');
 const btn = document.getElementById('pinBtn');
@@ -119,7 +120,8 @@ f.onsubmit = async (e) => {
 }
 
 /** Full interactive mobile remote + catalogue + iPhone player PWA. */
-export function renderMobileAppHtml(): string {
+export function renderMobileAppHtml(cspNonce?: string): string {
+  const nonceAttr = cspNonce ? ` nonce="${escapeHtml(cspNonce)}"` : ''
   return `<!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -889,7 +891,7 @@ export function renderMobileAppHtml(): string {
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script>
+<script${nonceAttr}>
 // Clean ephemeral ?pair=... from the URL bar once iOS standalone WebClip has opened.
 if (location.search && location.search.indexOf('pair=') !== -1) {
   try { history.replaceState(null, '', '/'); } catch {}
@@ -1050,9 +1052,10 @@ function connectSse() {
       if (
         S.hls && !S.hls.local && S.hls.started &&
         S.player.source === 'stream' &&
-        ['loading', 'playing'].includes(S.player.state) &&
-        !(prev.source === 'stream' && ['loading', 'playing'].includes(prev.state))
+        ['loading', 'reconnecting', 'playing'].includes(S.player.state) &&
+        !(prev.source === 'stream' && ['loading', 'reconnecting', 'playing'].includes(prev.state))
       ) {
+        S.hls.preemptedByTv = true;
         $('hlsStatus').style.display = 'block';
         $('hlsStatus').className = 'hls-note err';
         $('hlsStatus').textContent = 'Lecture interrompue car la TV utilise la connexion IPTV. Téléchargez cet épisode (⬇) pour regarder à deux.';
@@ -1249,7 +1252,7 @@ function cardHtml(kind, item, opts = {}) {
   const pct = opts.progressPct || 0;
   return '<button type="button" class="card" data-kind="' + kind + '" data-id="' + item.id + '" data-lib="' + (opts.libraryId ?? '') + '">' +
     '<div class="poster-box">' +
-      (item.image ? '<img src="' + esc(item.image) + '" loading="lazy" alt="" data-fb="' + esc(item.title) + '" onerror="_fbPoster(this)" />' : '<div class="poster-fallback">' + esc(item.title) + '</div>') +
+      (item.image ? '<img src="' + esc(item.image) + '" loading="lazy" alt="" data-fb="' + esc(item.title) + '" data-fb-kind="poster" />' : '<div class="poster-fallback">' + esc(item.title) + '</div>') +
       (badge ? '<span class="tag-tl">' + esc(badge) + '</span>' : '') +
       (item.rating > 0 ? '<span class="tag-tr">★ ' + Number(item.rating).toFixed(1) + '</span>' : '') +
       (pct > 0 ? '<div class="prog-track"><div class="prog-fill" style="width:' + pct + '%"></div></div>' : '') +
@@ -1264,7 +1267,7 @@ function liveRowHtml(ch) {
   const modeLbl = S.target === 'phone' ? '📱 iPhone' : '📺 TV';
   return '<div class="row-wrap"><div class="row-head">' +
     '<button type="button" class="live-row" data-live-id="' + ch.id + '" data-title="' + esc(ch.title) + '">' +
-      '<div class="live-logo">' + (ch.image ? '<img src="' + esc(ch.image) + '" loading="lazy" alt="" data-fb="' + esc(mono) + '" onerror="_fbLogo(this)" />' : esc(mono)) + '</div>' +
+      '<div class="live-logo">' + (ch.image ? '<img src="' + esc(ch.image) + '" loading="lazy" alt="" data-fb="' + esc(mono) + '" data-fb-kind="logo" />' : esc(mono)) + '</div>' +
       '<div class="live-meta"><div class="live-name">' + esc(ch.title) + '</div>' +
       (ch.categoryName ? '<div class="live-cat">' + esc(ch.categoryName) + '</div>' : '') + '</div>' +
       '<span class="mode-tag' + modeCls + '" data-auto-mode="1">' + modeLbl + '</span>' +
@@ -1749,7 +1752,7 @@ function openDetailContainer(title, bodyHtml, footHtml = '') {
 function openResumeEpisodeSheet(item) {
   const payload = { type: 'episode', id: item.id, seriesId: item.seriesId };
   let html = '<div class="detail-head">';
-  if (item.image) html += '<img class="detail-poster" src="' + esc(item.image) + '" onerror="_hideImg(this)" alt="" />';
+  if (item.image) html += '<img class="detail-poster" src="' + esc(item.image) + '" data-fb-kind="hide" alt="" />';
   html += '<div class="detail-meta"><h3>' + esc(item.title) + '</h3><div class="sub">Reprise à ' + fmtTime(item.positionSecs) + '</div></div></div>';
   if (S.target === 'phone') {
     if (S.hlsAvailable) html += '<button type="button" class="btn-hls" id="reHls" style="margin-bottom:8px">▶ Reprendre sur cet iPhone (' + fmtTime(item.positionSecs) + ')</button>';
@@ -1774,7 +1777,7 @@ function openLibraryMovie(libId) {
   if (!m) return;
   const payload = { type: 'library', id: libId };
   let html = '<div class="detail-head">';
-  if (m.image) html += '<img class="detail-poster" src="' + esc(m.image) + '" onerror="_hideImg(this)" alt="" />';
+  if (m.image) html += '<img class="detail-poster" src="' + esc(m.image) + '" data-fb-kind="hide" alt="" />';
   html += '<div class="detail-meta"><h3>' + esc(m.title) + '</h3><div class="sub">' + esc(fmtSize(m.sizeBytes)) + '</div><span class="badge badge-ok">Fichier local • Hors-ligne</span></div></div>';
   if (S.target === 'phone') {
     if (S.hlsAvailable) html += '<button type="button" class="btn-hls" id="libHlsBtn" style="margin-bottom:8px">▶ ' + (m.resumeSecs ? 'Reprendre sur cet iPhone (' + fmtTime(m.resumeSecs) + ')' : 'Regarder sur cet iPhone') + '</button>';
@@ -1799,7 +1802,7 @@ function openLibrarySeries(idx) {
   const modeCls = S.target === 'phone' ? ' phone' : '';
   const modeLbl = S.target === 'phone' ? '📱 iPhone' : '📺 TV';
   let html = '<div class="detail-head">';
-  if (s.image) html += '<img class="detail-poster" src="' + esc(s.image) + '" onerror="_hideImg(this)" alt="" />';
+  if (s.image) html += '<img class="detail-poster" src="' + esc(s.image) + '" data-fb-kind="hide" alt="" />';
   html += '<div class="detail-meta"><h3>' + esc(s.title) + '</h3><div class="sub">' + s.episodes.length + ' épisode(s) • ' + esc(fmtSize(s.totalSizeBytes)) + '</div><span class="badge badge-ok">Hors-ligne</span></div></div>';
   html += '<div class="ep-list">' + s.episodes.map((ep, i) => {
     const tag = ep.resumeSecs ? '<span class="mode-tag">' + fmtTime(ep.resumeSecs) + '</span>' : ep.watched ? '<span class="mode-tag ok">✓ Vu</span>' : '';
@@ -1856,7 +1859,7 @@ async function openMovieDetail(id) {
       ? '★ ' + m.tmdbRating + ' TMDB' + (m.tmdbVoteCount ? ' (' + m.tmdbVoteCount + ')' : '')
       : m.rating ? '★ ' + m.rating : null;
     let html = '<div class="detail-head">';
-    if (m.image) html += '<img class="detail-poster" src="' + esc(m.image) + '" onerror="_hideImg(this)" alt="" />';
+    if (m.image) html += '<img class="detail-poster" src="' + esc(m.image) + '" data-fb-kind="hide" alt="" />';
     html += '<div class="detail-meta"><h3>' + esc(m.title) + '</h3><div class="sub">' + [m.year, fmtDur(m.durationSecs), m.genre].filter(Boolean).map(esc).join(' • ') + '</div>';
     html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">';
     html += m.local ? '<span class="badge badge-ok">Téléchargé • Hors-ligne</span>' : '<span class="badge">Catalogue IPTV</span>';
@@ -1929,7 +1932,7 @@ async function openSeriesDetail(id) {
       const modeCls = S.target === 'phone' ? ' phone' : '';
       const modeLbl = S.target === 'phone' ? '📱 iPhone' : '📺 TV';
       let html = '<div class="detail-head">';
-      if (s.image) html += '<img class="detail-poster" src="' + esc(s.image) + '" onerror="_hideImg(this)" alt="" />';
+      if (s.image) html += '<img class="detail-poster" src="' + esc(s.image) + '" data-fb-kind="hide" alt="" />';
       html += '<div class="detail-meta"><h3>' + esc(s.title) + '</h3><div class="sub">' + [s.year, s.genre, s.rating ? '★ ' + s.rating : null].filter(Boolean).map(esc).join(' • ') + '</div>';
       html += '<button type="button" class="btn-sec" id="sFav" style="padding:8px 12px;font-size:13px">' + (s.favorite ? '★ Favori' : '☆ Ajouter aux favoris') + '</button></div></div>';
       if (s.plot) html += '<p class="meta-line" style="margin:0 0 10px">' + esc(s.plot) + '</p>';
@@ -2292,6 +2295,7 @@ function openSheet(id) {
   $(id).classList.add('open');
   document.body.classList.add('sheet-open');
 }
+let ignoreNextPopstate = 0;
 function closeSheets(fromPopstate = false, keepHistory = false) {
   const wasOpen = hasOpenSheet();
   const hlsWasOpen = $('hlsSheet').classList.contains('open');
@@ -2302,14 +2306,25 @@ function closeSheets(fromPopstate = false, keepHistory = false) {
   $('pwrConfirm').style.display = 'none';
   if (wasOpen && pushedSheetState && !fromPopstate && !keepHistory) {
     pushedSheetState = false;
-    try { history.back(); } catch {}
+    ignoreNextPopstate++;
+    try { history.back(); } catch { ignoreNextPopstate = Math.max(0, ignoreNextPopstate - 1); }
   } else if (fromPopstate) {
     pushedSheetState = false;
   }
 }
 window.addEventListener('popstate', () => {
+  if (ignoreNextPopstate > 0) { ignoreNextPopstate--; return; }
   if (hasOpenSheet()) closeSheets(true);
 });
+// Delegated image error fallback (CSP-safe: zero inline onerror handlers)
+document.addEventListener('error', (e) => {
+  const el = e.target;
+  if (!el || el.tagName !== 'IMG') return;
+  const kind = el.getAttribute('data-fb-kind');
+  if (kind === 'poster') _fbPoster(el);
+  else if (kind === 'logo') _fbLogo(el);
+  else if (kind === 'hide') _hideImg(el);
+}, true);
 
 // Close on backdrop only when both pointerdown & pointerup target the backdrop (no drag-out close)
 SHEET_IDS.forEach((id) => {
@@ -2482,20 +2497,21 @@ $('hlsOverlayBtn').onclick = () => {
     }
   };
   hv.onerror = () => {
-    if (!S.hls?.started) return;
+    if (!S.hls?.started || S.hls.preemptedByTv) return;
     $('hlsStatus').style.display = 'block';
     $('hlsStatus').className = 'hls-note err';
     $('hlsStatus').textContent = 'La lecture a été interrompue. Touchez « Réessayer » ou « Ouvrir dans VLC ».';
     $('hlsRetryBtn').style.display = 'flex';
   };
   hv.ontimeupdate = () => {
-    if (!S.hls || !S.hls.durationSecs) return;
+    if (!S.hls) return;
+    syncHlsProgress(false);
+    if (!S.hls.durationSecs) return;
     const abs = Math.min(S.hls.durationSecs, (S.hls.startSecs || 0) + Math.floor(hv.currentTime || 0));
     if (!hlsDragSeek) {
       hsb.value = String(abs);
       $('hlsTimeSummary').textContent = fmtTime(abs) + ' / ' + fmtTime(S.hls.durationSecs);
     }
-    syncHlsProgress(false);
   };
   const jumpHls = (delta) => {
     if (!S.hls?.payload || !S.hls.durationSecs) return;

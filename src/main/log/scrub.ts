@@ -12,10 +12,17 @@ export function scrubSecrets(text: string): string {
       // URL userinfo: http://user:pass@host → http://***:***@host
       .replace(/\b(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1***:***@')
       // Xtream stream paths embed credentials: /live/USER/PASS/123.ts (same for
-      // /movie/ and /series/).
-      .replace(/\/(live|movie|series)\/[^/\s]+\/[^/\s]+\//gi, '/$1/***/***/')
-      // Credential-ish query params: ?username=..&password=..&token=..&key=..
-      .replace(/([?&](?:username|user|password|pass|token|api_key|key|auth|secret)=)[^&\s]+/gi, '$1***')
+      // /movie/, /series/, and /timeshift/).
+      .replace(/\/(live|movie|series|timeshift)\/[^/\s]+\/[^/\s]+\//gi, '/$1/***/***/')
+      // Ephemeral remote media / HLS session paths
+      .replace(/\/(media|hls)\/[^/\s]+\//gi, '/$1/***/')
+      // Bearer authorization tokens
+      .replace(/\b(Bearer\s+)\S+/gi, '$1***')
+      // Credential-ish query params: ?username=..&password=..&token=..&pair=..&t=..
+      .replace(
+        /([?&](?:username|user|password|pass|token|api_key|key|auth|secret|pair|t)=)[^&\s]+/gi,
+        '$1***'
+      )
   )
 }
 
