@@ -17,6 +17,7 @@ export default tseslint.config(
       'dist/',
       'release/',
       'resources/',
+      'tizen-app/dist/',
       '**/*.config.*',
       'eslint.config.mjs'
     ]
@@ -49,6 +50,44 @@ export default tseslint.config(
         { prefer: 'type-imports', disallowTypeAnnotations: false }
       ],
       'no-console': 'off'
+    }
+  },
+  {
+    // Samsung Tizen 5.5 (2020 TU7xxx) runs Chromium 69 — enforce ES2017 syntax!
+    files: ['tizen-app/js/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 2017,
+      sourceType: 'script',
+      globals: {
+        ...globals.browser,
+        webapis: 'readonly',
+        tizen: 'readonly',
+        TV2026Api: 'writable',
+        TV2026Player: 'writable'
+      }
+    },
+    rules: {
+      '@typescript-eslint/no-unused-vars': 'off',
+      'no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }
+      ],
+      'no-empty': ['error', { allowEmptyCatch: true }]
+    }
+  },
+  {
+    files: ['tizen-app/build-wgt.mjs'],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: 'module',
+      globals: { ...globals.node }
+    },
+    rules: {
+      '@typescript-eslint/no-unused-vars': 'off',
+      'no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }
+      ]
     }
   },
   prettier

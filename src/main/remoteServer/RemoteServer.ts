@@ -63,7 +63,7 @@ import {
   verifyMediaToken,
   type RemoteMediaType
 } from './auth'
-import { HlsTranscodeManager } from './hlsSession'
+import { HlsTranscodeManager, needsTizenAudioTranscode, probeLocalMedia } from './hlsSession'
 import { APPLE_TOUCH_ICON_180_PNG, PWA_ICON_512_PNG } from './iconPng'
 import { proxyUpstreamMedia, safeUrlMediaFilename, serveLocalMediaFile } from './mediaStream'
 import { renderMobileAppHtml, renderUnpairedHtml } from './mobileAppHtml'
@@ -232,6 +232,26 @@ interface ResolvedMediaDescriptor {
   ext: string
   localPath: string | null
   remote?: { kind: 'live' | 'movie' | 'series'; streamId: number; containerExtension?: string }
+}
+
+function isPrivateLanIpv4(host: string): boolean {
+  const parts = host.split('.')
+  if (parts.length !== 4) return false
+  const nums = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : -1))
+  if (nums.some((n) => n < 0 || n > 255)) return false
+  const a = nums[0] ?? -1
+  const b = nums[1] ?? -1
+  return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || a === 127
+}
+
+function isAllowedCorsOrigin(origin: string | undefined): boolean {
+  if (!origin) return false
+  if (origin === 'null' || origin === 'file://') return true
+  const m = /^https?:\/\/([^:/]+)(?::\d{1,5})?$/i.exec(origin)
+  const rawHost = m?.[1]
+  if (!rawHost) return false
+  const host = rawHost.toLowerCase()
+  return host === 'localhost' || isPrivateLanIpv4(host)
 }
 
 function safeRequestOrigin(req: IncomingMessage, fallbackBaseUrl: string): string {
@@ -636,6 +656,21 @@ export class RemoteServer {
     }
 
     const method = req.method ?? 'GET'
+    const originHeader = req.headers.origin
+    if (isAllowedCorsOrigin(originHeader)) {
+      // Never set Access-Control-Allow-Credentials: Tizen/LAN clients use Bearer auth,
+      // so browsers cannot use Safari's HttpOnly session cookie cross-origin.
+      res.setHeader('Vary', 'Origin')
+      res.setHeader('Access-Control-Allow-Origin', '*')
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS')
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range')
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges')
+      if (method === 'OPTIONS') {
+        res.writeHead(204, { 'Cache-Control': 'no-store' })
+        res.end()
+        return
+      }
+    }
     let url: URL
     try {
       url = new URL(req.url ?? '/', 'http://localhost')
@@ -1352,13 +1387,37 @@ export class RemoteServer {
       const origin = safeRequestOrigin(req, fallbackBase)
       const streamUrl = `${origin}/media/${encodeURIComponent(mediaToken)}/${encodeURIComponent(filename)}`
       const standalone = body.standalone === true
+      const isTizen = body.client === 'tizen'
       const vlcIosUrl = standalone
         ? `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}`
         : `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}&x-success=${encodeURIComponent(origin + '/')}`
       const vlcAndroidUrl = `intent://${streamUrl.replace(/^https?:\/\//i, '')}#Intent;scheme=http;type=video/*;package=org.videolan.vlc;end`
+
+      let tizenMeta: Record<string, unknown> = {}
+      if (isTizen) {
+        let resumeSecs = 0
+        if (type === 'movie') resumeSecs = resumeStart(deps.getProgress('movie', id)) ?? 0
+        else if (type === 'episode') resumeSecs = resumeStart(deps.getProgress('series', id)) ?? 0
+        else if (type === 'library') {
+          const libEntry = deps.getLibraryItem(id)
+          if (libEntry?.streamId != null) {
+            const pk = libEntry.kind === 'episode' ? 'series' : libEntry.kind === 'movie' ? 'movie' : null
+            if (pk) resumeSecs = resumeStart(deps.getProgress(pk, libEntry.streamId)) ?? 0
+          }
+        }
+        const probe = local && desc.localPath ? await probeLocalMedia(desc.localPath) : null
+        tizenMeta = {
+          resumeSecs,
+          needsAudioTranscode: probe ? needsTizenAudioTranscode(probe.audioTracks) : false,
+          durationSecs: probe?.durationSecs ?? null,
+          videoCodec: probe?.videoCodec ?? null,
+          audioTracks: probe?.audioTracks ?? []
+        }
+      }
+
       deps.log(
         'info',
-        `Télécommande téléphone : lien VLC généré (${local ? 'local' : 'proxy'} — ${desc.title})`
+        `Télécommande ${isTizen ? 'Samsung Tizen' : 'téléphone'} : lien média généré (${local ? 'local' : 'proxy'} — ${desc.title})`
       )
       sendJson(res, 200, {
         ok: true,
@@ -1366,7 +1425,8 @@ export class RemoteServer {
         vlcIosUrl,
         vlcAndroidUrl,
         title: desc.title,
-        local
+        local,
+        ...tizenMeta
       })
       return
     }
@@ -1449,11 +1509,13 @@ export class RemoteServer {
       }
 
       try {
+        const client = body.client === 'tizen' ? 'tizen' : 'safari'
         const session = await this.hlsManager.start({
           source,
           local,
           live,
           title: desc.title,
+          client,
           startSecs,
           audioOrder,
           userAgent,
@@ -1562,7 +1624,7 @@ export class RemoteServer {
               itemId: id,
               seriesId,
               name: title,
-              image: existing?.image ?? null,
+              image: existing?.image ?? deps.getSeries(seriesId)?.cover ?? null,
               containerExtension: existing?.containerExtension ?? 'mkv',
               positionSecs: Math.floor(positionSecs),
               durationSecs,

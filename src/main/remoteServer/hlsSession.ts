@@ -49,12 +49,14 @@ export interface LocalMediaProbe {
 }
 
 export type HlsVideoMode = 'copy-ts' | 'copy-fmp4' | 'transcode-h264'
+export type HlsClientTarget = 'safari' | 'tizen'
 
 export interface HlsStartInput {
   source: string
   local: boolean
   live: boolean
   title: string
+  client?: HlsClientTarget
   startSecs?: number
   audioOrder?: number
   userAgent?: string
@@ -108,12 +110,37 @@ export function pickDefaultAudioTrack(tracks: HlsAudioTrack[]): number {
   return hit ? hit.audioOrder : tracks[0]!.audioOrder
 }
 
-/** Choose the lowest-CPU Safari-compatible video strategy for the detected codec. */
-export function chooseHlsVideoMode(videoCodec: string | null, local: boolean): HlsVideoMode {
+/** True for audio codecs dropped by Samsung 2018+ Tizen TVs (DTS / TrueHD). */
+export function isSamsungUnsupportedAudioCodec(codec: string | null | undefined): boolean {
+  const c = (codec ?? '').toLowerCase().trim()
+  return c === 'dts' || c === 'dca' || c === 'dts_hd' || c === 'truehd' || c === 'mlp'
+}
+
+/**
+ * True when a local file's preferred (French/default) audio track or all audio
+ * tracks are unsupported by Samsung 2018+ TVs (DTS/TrueHD), requiring lightweight
+ * audio-only HLS remuxing on the PC.
+ */
+export function needsTizenAudioTranscode(tracks: HlsAudioTrack[]): boolean {
+  if (tracks.length === 0) return false
+  const preferredOrder = pickDefaultAudioTrack(tracks)
+  const preferred = tracks.find((t) => t.audioOrder === preferredOrder) ?? tracks[0]
+  return isSamsungUnsupportedAudioCodec(preferred?.codec)
+}
+
+/** Choose the lowest-CPU target-compatible video strategy for the detected codec. */
+export function chooseHlsVideoMode(
+  videoCodec: string | null,
+  local: boolean,
+  client: HlsClientTarget = 'safari'
+): HlsVideoMode {
   if (!local) return 'transcode-h264'
   const c = (videoCodec ?? '').toLowerCase().trim()
   if (c === 'h264' || c === 'avc1') return 'copy-ts'
-  if (c === 'hevc' || c === 'h265' || c === 'hvc1') return 'copy-fmp4'
+  if (c === 'hevc' || c === 'h265' || c === 'hvc1') {
+    // Tizen 5.5 AVPlay plays HEVC cleanly in MPEG-TS HLS; Apple Safari requires fMP4 + hvc1.
+    return client === 'tizen' ? 'copy-ts' : 'copy-fmp4'
+  }
   return 'transcode-h264'
 }
 
@@ -131,6 +158,7 @@ export function buildFfmpegHlsArgs(opts: {
   startSecs: number
   audioOrder: number
   videoMode: HlsVideoMode
+  audioCodec?: 'aac' | 'ac3'
   userAgent?: string
   referrer?: string
 }): string[] {
@@ -180,7 +208,11 @@ export function buildFfmpegHlsArgs(opts: {
     )
   }
 
-  args.push('-c:a', 'aac', '-ac', '2', '-b:a', '192k', '-ar', '48000')
+  if (opts.audioCodec === 'ac3') {
+    args.push('-c:a', 'ac3', '-ac', '6', '-b:a', '384k', '-ar', '48000')
+  } else {
+    args.push('-c:a', 'aac', '-ac', '2', '-b:a', '192k', '-ar', '48000')
+  }
   args.push('-f', 'hls', '-hls_time', String(HLS_SEGMENT_SECS))
 
   if (opts.videoMode === 'copy-fmp4') {
@@ -337,7 +369,8 @@ export class HlsTranscodeManager {
       throw new Error('Session interrompue.')
     }
 
-    const videoMode = chooseHlsVideoMode(probe.videoCodec, input.local)
+    const client: HlsClientTarget = input.client === 'tizen' ? 'tizen' : 'safari'
+    const videoMode = chooseHlsVideoMode(probe.videoCodec, input.local, client)
     const selectedAudio =
       typeof input.audioOrder === 'number' &&
       Number.isInteger(input.audioOrder) &&
@@ -345,6 +378,9 @@ export class HlsTranscodeManager {
       (probe.audioTracks.length === 0 || input.audioOrder < probe.audioTracks.length)
         ? input.audioOrder
         : pickDefaultAudioTrack(probe.audioTracks)
+    const selectedTrack = probe.audioTracks.find((t) => t.audioOrder === selectedAudio)
+    const audioCodec: 'aac' | 'ac3' =
+      client === 'tizen' && (selectedTrack?.channels ?? 2) >= 6 ? 'ac3' : 'aac'
 
     const startSecs =
       !input.live && typeof input.startSecs === 'number' && Number.isFinite(input.startSecs) && input.startSecs > 0
@@ -369,6 +405,7 @@ export class HlsTranscodeManager {
       startSecs,
       audioOrder: selectedAudio,
       videoMode,
+      audioCodec,
       userAgent: input.userAgent,
       referrer: input.referrer
     })
