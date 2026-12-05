@@ -323,6 +323,14 @@ export const MIGRATIONS: readonly Migration[] = [
         value TEXT NOT NULL
       );
     `
+  },
+  {
+    version: 12,
+    description: 'M3U per-stream HTTP headers (#EXTVLCOPT:http-user-agent / http-referrer)',
+    up: /* sql */ `
+      ALTER TABLE m3u_stream_urls ADD COLUMN user_agent TEXT;
+      ALTER TABLE m3u_stream_urls ADD COLUMN referrer   TEXT;
+    `
   }
 ]
 

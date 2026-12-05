@@ -233,19 +233,26 @@ export function resolveM3uEpgUrl(): string | null {
   return m3uRepo.getPlaylistEpgUrl(streamUrlTransform)
 }
 
+export interface StreamTarget {
+  url: string
+  userAgent?: string
+  referrer?: string
+}
+
 /**
- * Unified stream URL resolver for PlayerController, RecordingController,
- * DownloadManager and movie quality checks.
+ * Unified stream target resolver (URL + optional per-stream HTTP headers from
+ * M3U `#EXTVLCOPT`) for PlayerController, RecordingController, DownloadManager
+ * and movie quality checks.
  *
- * - In M3U mode: decrypts and returns the direct stream URL from `m3u_stream_urls`.
+ * - In M3U mode: decrypts and returns the direct stream URL & headers from `m3u_stream_urls`.
  * - In Xtream mode: builds the canonical unsigned URL via `XtreamClient`.
  */
-export function resolveStreamUrl(req: {
+export function resolveStreamTarget(req: {
   kind: 'live' | 'movie' | 'series' | 'archive'
   streamId: number
   containerExtension?: string
   archive?: { start: string; durationMin: number }
-}): string {
+}): StreamTarget {
   if (isM3uSource()) {
     if (req.kind === 'archive') {
       throw new XtreamError(
@@ -253,32 +260,48 @@ export function resolveStreamUrl(req: {
         'Le rattrapage (timeshift) n’est pas pris en charge avec une playlist M3U.'
       )
     }
-    const url = m3uRepo.getStreamUrl(req.kind, req.streamId, streamUrlTransform)
-    if (!url || !/^https?:\/\//i.test(url)) {
+    const target = m3uRepo.getStreamTarget(req.kind, req.streamId, streamUrlTransform)
+    if (!target || !/^https?:\/\//i.test(target.url)) {
       throw new XtreamError(
         'NOT_FOUND',
         'Flux introuvable dans la playlist M3U — rafraîchissez le catalogue dans Réglages.'
       )
     }
-    return url
+    return {
+      url: target.url,
+      ...(target.userAgent ? { userAgent: target.userAgent } : {}),
+      ...(target.referrer ? { referrer: target.referrer } : {})
+    }
   }
 
   const client = getXtreamClient()
   try {
     if (req.kind === 'live') {
-      return client.buildLiveUrl(req.streamId, req.containerExtension ?? 'ts')
+      return { url: client.buildLiveUrl(req.streamId, req.containerExtension ?? 'ts') }
     }
     if (req.kind === 'archive') {
       if (!req.archive) {
         throw new XtreamError('MALFORMED', 'Programme à revoir manquant.')
       }
-      return client.buildTimeshiftUrl(req.streamId, req.archive.start, req.archive.durationMin)
+      return {
+        url: client.buildTimeshiftUrl(req.streamId, req.archive.start, req.archive.durationMin)
+      }
     }
     if (req.kind === 'series') {
-      return client.buildEpisodeUrl(req.streamId, req.containerExtension ?? 'mkv')
+      return { url: client.buildEpisodeUrl(req.streamId, req.containerExtension ?? 'mkv') }
     }
-    return client.buildMovieUrl(req.streamId, req.containerExtension ?? 'mkv')
+    return { url: client.buildMovieUrl(req.streamId, req.containerExtension ?? 'mkv') }
   } finally {
     void client.close().catch(() => undefined)
   }
+}
+
+/** Convenience wrapper returning only the canonical stream URL. */
+export function resolveStreamUrl(req: {
+  kind: 'live' | 'movie' | 'series' | 'archive'
+  streamId: number
+  containerExtension?: string
+  archive?: { start: string; durationMin: number }
+}): string {
+  return resolveStreamTarget(req).url
 }
