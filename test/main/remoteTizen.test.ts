@@ -369,4 +369,15 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
     fs.appendFileSync(path.join(tmp, 'js/api.js'), '\nvar bad = window?.location;\n')
     expect(() => validateTizenApp(tmp)).toThrow(/Tizen 5\.5/)
   })
+
+  it('rejects CSS flex gap incompatible with Samsung Tizen 5.5 Chromium 69', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-bad-css-'))
+    tmpDirs.push(tmp)
+    fs.cpSync(tizenDir, tmp, {
+      recursive: true,
+      filter: (src) => !src.includes(`${path.sep}dist`)
+    })
+    fs.appendFileSync(path.join(tmp, 'css/app.css'), '\n.broken { display: flex; gap: 12px; }\n')
+    expect(() => validateTizenApp(tmp)).toThrow(/Chromium 69/)
+  })
 })

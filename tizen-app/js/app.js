@@ -12,6 +12,8 @@
     favorites: null,
     searchQuery: '',
     detailOpen: false,
+    loadSeq: 0,
+    detailSeq: 0,
     lastGridFocus: null,
     activePairInput: 'pairPin'
   };
@@ -133,6 +135,8 @@
   /* --- Pairing screen --- */
   function showPairScreen(errMsg) {
     S.detailOpen = false;
+    S.detailSeq++;
+    S.loadSeq++;
     el('detailOverlay').classList.add('hidden');
     el('appShell').classList.add('hidden');
     el('pairScreen').classList.remove('hidden');
@@ -295,6 +299,7 @@
   }
 
   async function loadSection(sec, resetPage) {
+    var seq = ++S.loadSeq;
     S.section = sec;
     if (resetPage) { S.page = 1; S.items = []; }
     var navBtns = el('sideNav').querySelectorAll('.nav-btn');
@@ -329,7 +334,9 @@
 
     try {
       if (sec === 'library') {
-        S.library = await window.TV2026Api.get('/api/library');
+        var libRes = await window.TV2026Api.get('/api/library');
+        if (seq !== S.loadSeq) return;
+        S.library = libRes;
         var lib = S.library;
         if (!lib.movies.length && !lib.series.length && !lib.others.length) {
           box.innerHTML = '<div class="empty-msg">Aucun film ou série téléchargé dans votre Bibliothèque.<br/>Parcourez Films ou Séries dans le menu de gauche.</div>';
@@ -363,7 +370,9 @@
       }
 
       if (sec === 'resume') {
-        S.resume = await window.TV2026Api.get('/api/resume');
+        var resData = await window.TV2026Api.get('/api/resume');
+        if (seq !== S.loadSeq) return;
+        S.resume = resData;
         if (!S.resume.items.length) {
           box.innerHTML = '<div class="empty-msg">Aucune lecture à reprendre.</div>';
           return;
@@ -388,7 +397,9 @@
       }
 
       if (sec === 'favorites') {
-        S.favorites = await window.TV2026Api.get('/api/favorites');
+        var favData = await window.TV2026Api.get('/api/favorites');
+        if (seq !== S.loadSeq) return;
+        S.favorites = favData;
         var fav = S.favorites;
         if (!fav.movies.length && !fav.series.length && !fav.live.length) {
           box.innerHTML = '<div class="empty-msg">Aucun favori enregistré.</div>';
@@ -413,6 +424,7 @@
       var qs = 'kind=' + kind + '&page=' + S.page + '&pageSize=36';
       if (S.selectedCat) qs += '&categoryId=' + encodeURIComponent(S.selectedCat);
       var data = await window.TV2026Api.get('/api/browse?' + qs);
+      if (seq !== S.loadSeq) return;
       S.categories = data.categories || [];
       S.total = data.total || 0;
       S.items = resetPage ? data.items : S.items.concat(data.items);
@@ -434,6 +446,7 @@
         el('tvLoadMore').onclick = function () { S.page++; void loadSection(sec, false); };
       }
     } catch (err) {
+      if (seq !== S.loadSeq) return;
       if (err && err.code === 401) {
         showPairScreen(err.message);
         return;
@@ -485,6 +498,7 @@
 
   function closeDetail() {
     S.detailOpen = false;
+    S.detailSeq++;
     el('detailOverlay').classList.add('hidden');
     if (S.lastGridFocus && document.body.contains(S.lastGridFocus)) S.lastGridFocus.focus();
   }
@@ -541,9 +555,11 @@
   }
 
   async function openMovieDetail(id) {
+    var seq = ++S.detailSeq;
     openDetail('<div class="empty-msg">Chargement de la fiche…</div>');
     try {
       var m = await window.TV2026Api.get('/api/movie?id=' + id);
+      if (seq !== S.detailSeq || !S.detailOpen) return;
       var score = m.tmdbRating ? ('★ ' + m.tmdbRating + ' TMDB') : (m.rating ? ('★ ' + m.rating) : '');
       var imgSrc = safeImgUrl(m.image);
       var h = '<div class="detail-top">' +
@@ -588,14 +604,17 @@
       }
       el('dBack').onclick = closeDetail;
     } catch (e) {
+      if (seq !== S.detailSeq || !S.detailOpen) return;
       openDetail('<div class="empty-msg">' + esc(e.message) + '</div>');
     }
   }
 
   async function openSeriesDetail(id) {
+    var seq = ++S.detailSeq;
     openDetail('<div class="empty-msg">Chargement des saisons…</div>');
     try {
       var s = await window.TV2026Api.get('/api/series?id=' + id);
+      if (seq !== S.detailSeq || !S.detailOpen) return;
       var selSeason = s.seasons.length ? s.seasons[0].seasonNumber : 1;
       var queued = {};
       var draw = function () {
@@ -691,6 +710,7 @@
       };
       draw();
     } catch (e) {
+      if (seq !== S.detailSeq || !S.detailOpen) return;
       openDetail('<div class="empty-msg">' + esc(e.message) + '</div>');
     }
   }

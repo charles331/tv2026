@@ -25,6 +25,16 @@ fi
 TV_IP="$1"
 PROFILE="${2:-}"
 
+if ! [[ "$TV_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+  echo "ERREUR : Adresse IPv4 invalide : '$TV_IP' (exemple attendu : 192.168.1.42)"
+  exit 1
+fi
+IFS='.' read -r o1 o2 o3 o4 <<< "$TV_IP"
+if (( o1 > 255 || o2 > 255 || o3 > 255 || o4 > 255 )); then
+  echo "ERREUR : Octet IPv4 hors plage (0-255) dans '$TV_IP'"
+  exit 1
+fi
+
 # Ajouter les emplacements courants de Tizen Studio CLI si absent du PATH
 for candidate in \
   "$HOME/tizen-studio/tools/ide/bin" \
@@ -52,7 +62,7 @@ echo "==> 2/4 Connexion SDB à la TV Samsung ($TV_IP:26101)"
 sdb disconnect "$TV_IP:26101" >/dev/null 2>&1 || true
 sdb connect "$TV_IP:26101"
 
-DEVICE_ID="$(sdb devices | awk -v ip="$TV_IP" '$1 ~ ip && $2 == "device" { print $1; exit }')"
+DEVICE_ID="$(sdb devices | awk -v target="${TV_IP}:26101" '$1 == target && $2 == "device" { print $1; exit }')"
 if [[ -z "$DEVICE_ID" ]]; then
   echo "ERREUR : Impossible de détecter la TV $TV_IP dans 'sdb devices'."
   echo "Vérifiez que le Mode Développeur est activé sur la TV avec l'IP de ce PC et que la TV a été redémarrée."
@@ -65,27 +75,29 @@ echo "==> 3/4 Signature du paquet Tizen (.wgt)"
 mkdir -p "$DIST_DIR"
 rm -f "$DIST_DIR"/TV2026-signed.wgt
 
-# Exclure dist/ et build-wgt.mjs via copie propre dans un répertoire temporaire
+# Exclure dist/ et build-wgt.mjs via copie propre et isoler la sortie signée
 STAGE_DIR="$(mktemp -d)"
-trap 'rm -rf "$STAGE_DIR"' EXIT
+SIGNED_OUT_DIR="$(mktemp -d)"
+trap 'rm -rf "$STAGE_DIR" "$SIGNED_OUT_DIR"' EXIT
 cp "$TIZEN_APP_DIR/config.xml" "$TIZEN_APP_DIR/icon.png" "$TIZEN_APP_DIR/index.html" "$STAGE_DIR/"
 cp -R "$TIZEN_APP_DIR/css" "$TIZEN_APP_DIR/js" "$STAGE_DIR/"
 
 if [[ -n "$PROFILE" ]]; then
-  tizen package -t wgt -s "$PROFILE" -o "$DIST_DIR" -- "$STAGE_DIR"
+  tizen package -t wgt -s "$PROFILE" -o "$SIGNED_OUT_DIR" -- "$STAGE_DIR"
 else
-  tizen package -t wgt -o "$DIST_DIR" -- "$STAGE_DIR"
+  tizen package -t wgt -o "$SIGNED_OUT_DIR" -- "$STAGE_DIR"
 fi
 
-SIGNED_WGT="$(ls -t "$DIST_DIR"/*.wgt | head -n 1)"
+SIGNED_WGT="$(find "$SIGNED_OUT_DIR" -maxdepth 1 -name '*.wgt' -type f | head -n 1)"
 if [[ -z "$SIGNED_WGT" ]]; then
-  echo "ERREUR : Aucun fichier .wgt généré dans $DIST_DIR."
+  echo "ERREUR : Aucun fichier .wgt signé généré par tizen package."
   exit 4
 fi
-echo "    Paquet signé : $SIGNED_WGT"
+cp "$SIGNED_WGT" "$DIST_DIR/TV2026-signed.wgt"
+echo "    Paquet signé : $DIST_DIR/TV2026-signed.wgt"
 
 echo "==> 4/4 Installation sur la TV Samsung ($DEVICE_ID)"
-tizen install -n "$(basename "$SIGNED_WGT")" -t "$DEVICE_ID" -- "$DIST_DIR"
+tizen install -n "TV2026-signed.wgt" -t "$DEVICE_ID" -- "$DIST_DIR"
 
 echo ""
 echo "Installation terminée ! Ouvrez TV2026 dans le menu Apps de votre TV Samsung."

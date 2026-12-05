@@ -168,6 +168,20 @@ export function validateTizenApp(appDir = APP_DIR) {
       }
     }
 
+    if (rel.endsWith('.css')) {
+      const css = data.toString('utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+      // Chromium 69 (Samsung Tizen 5.5) does NOT support `gap` on Flexbox (added in Chromium 84).
+      // Use `grid-gap` on CSS Grid or explicit margins on Flex children instead.
+      const flexBlockRegex = /\{[^}]*display\s*:\s*flex\b[^}]*\}/gi
+      for (const block of css.match(flexBlockRegex) || []) {
+        if (/(?:^|[;\s{])gap\s*:/i.test(block)) {
+          throw new Error(
+            `${rel} utilise 'gap:' sur display:flex (incompatible Tizen 5.5 / Chromium 69). Utilisez des marges ou display:grid + grid-gap.`
+          )
+        }
+      }
+    }
+
     if (rel.endsWith('.js')) {
       const src = data.toString('utf8')
       // Verify valid JS syntax via Node VM parser

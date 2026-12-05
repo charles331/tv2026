@@ -88,7 +88,7 @@
       title: state.title,
       positionSecs: Math.floor(state.positionSecs),
       durationSecs: state.durationSecs > 0 ? Math.floor(state.durationSecs) : null
-    }).catch(function () {});
+    }, 6000, Boolean(force)).catch(function () {});
   }
 
   function stopHardwareEngines() {
@@ -119,13 +119,14 @@
     var sid = state.hlsSessionId;
     state.hlsSessionId = null;
     if (sid) {
-      window.TV2026Api.post('/api/hls/stop', { sessionId: sid }).catch(function () {});
+      window.TV2026Api.post('/api/hls/stop', { sessionId: sid }, 5000, true).catch(function () {});
     }
   }
 
   function refreshAvplayTracks() {
     state.audioTracks = [];
     state.subtitleTracks = [];
+    state.selectedAudioIdx = 0;
     state.selectedSubIdx = -1;
     if (!hasAvplay()) return;
     try {
@@ -146,17 +147,21 @@
           });
         }
       }
-      // Prefer French audio track automatically on Direct Play
-      for (var j = 0; j < state.audioTracks.length; j++) {
-        var l = String(state.audioTracks[j].lang || '').toLowerCase();
-        if (l === 'fre' || l === 'fra' || l === 'fr' || l.indexOf('french') !== -1) {
-          state.selectedAudioIdx = j;
-          try { window.webapis.avplay.setSelectTrack('AUDIO', state.audioTracks[j].index); } catch (_e2) {}
-          break;
-        }
-      }
     } catch (_e3) {
       // ignore
+    }
+  }
+
+  function selectPreferredFrenchAudio() {
+    if (!hasAvplay() || state.usingHls || state.audioTracks.length <= 1) return;
+    // Samsung AVPlay requires PLAYING or PAUSED state for setSelectTrack
+    for (var j = 0; j < state.audioTracks.length; j++) {
+      var l = String(state.audioTracks[j].lang || '').toLowerCase();
+      if (l === 'fre' || l === 'fra' || l === 'fr' || l.indexOf('french') !== -1) {
+        state.selectedAudioIdx = j;
+        try { window.webapis.avplay.setSelectTrack('AUDIO', state.audioTracks[j].index); } catch (_e) {}
+        break;
+      }
     }
   }
 
@@ -224,15 +229,24 @@
         if (!state.usingHls) {
           var durMs = av.getDuration();
           if (durMs > 0) state.durationSecs = Math.floor(durMs / 1000);
+          // Only probe container tracks in Direct Play; HLS keeps the full ffprobe track list
+          refreshAvplayTracks();
         }
-        refreshAvplayTracks();
+        var startPlayback = function () {
+          if (!state.active || seq !== state.playSeq) return;
+          state.paused = false;
+          el('osdToggle').textContent = '⏸ Pause';
+          try { av.play(); } catch (_e) {}
+          selectPreferredFrenchAudio();
+          showOsd();
+        };
         if (!state.usingHls && resumeMs > 10000) {
-          try { av.seekTo(resumeMs); } catch (_e) {}
+          try {
+            av.seekTo(resumeMs, startPlayback, startPlayback);
+            return;
+          } catch (_e2) {}
         }
-        state.paused = false;
-        el('osdToggle').textContent = '⏸ Pause';
-        av.play();
-        showOsd();
+        startPlayback();
       },
       function () {
         if (!state.active || seq !== state.playSeq) return;
@@ -364,6 +378,7 @@
       state.local = Boolean(link.local);
       if (link.durationSecs > 0) state.durationSecs = link.durationSecs;
       var resumeSecs = options.fromStart ? 0 : (link.resumeSecs || options.startSecs || 0);
+      state.positionSecs = resumeSecs;
       el('osdTitle').textContent = state.title;
 
       if (link.needsAudioTranscode) {

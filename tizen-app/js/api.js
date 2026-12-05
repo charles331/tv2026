@@ -103,6 +103,7 @@
       method: options.method || 'GET',
       headers: headers
     };
+    if (options.keepalive) fetchOpts.keepalive = true;
     if (options.body !== undefined) {
       fetchOpts.body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
       if (!headers['Content-Type']) headers['Content-Type'] = 'application/json';
@@ -129,8 +130,8 @@
     buildServerUrl: buildServerUrl,
     pairWithPin: pairWithPin,
     get: function (path) { return request(path); },
-    post: function (path, body, timeoutMs) {
-      return request(path, { method: 'POST', body: body, timeoutMs: timeoutMs });
+    post: function (path, body, timeoutMs, keepalive) {
+      return request(path, { method: 'POST', body: body, timeoutMs: timeoutMs, keepalive: Boolean(keepalive) });
     }
   };
 })();
