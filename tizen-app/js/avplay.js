@@ -13,6 +13,8 @@
     title: '',
     live: false,
     local: false,
+    directXtream: false,
+    fallbackStreamUrl: null,
     paused: false,
     positionSecs: 0,
     durationSecs: 0,
@@ -209,6 +211,21 @@
       },
       onerror: function (errType) {
         if (!state.active || seq !== state.playSeq) return;
+        if (state.directXtream) {
+          if (state.fallbackStreamUrl) {
+            var fb = state.fallbackStreamUrl;
+            state.fallbackStreamUrl = null;
+            stopHardwareEngines();
+            openInAvplay(fb, 0, seq);
+            return;
+          }
+          hideSpinner();
+          if (state.onToast) {
+            state.onToast('Flux ou codec non supporté en mode autonome (ex. DTS). Allumez le PC pour la conversion auto.');
+          }
+          stop();
+          return;
+        }
         // Automatic fallback to PC HLS audio/video remux if Direct Play hits an unsupported codec
         if (!state.usingHls && !state.triedHlsFallback) {
           state.triedHlsFallback = true;
@@ -250,6 +267,21 @@
       },
       function () {
         if (!state.active || seq !== state.playSeq) return;
+        if (state.directXtream) {
+          if (state.fallbackStreamUrl) {
+            var fb = state.fallbackStreamUrl;
+            state.fallbackStreamUrl = null;
+            stopHardwareEngines();
+            openInAvplay(fb, 0, seq);
+            return;
+          }
+          hideSpinner();
+          if (state.onToast) {
+            state.onToast('Impossible d’ouvrir le flux en mode autonome (allumez le PC pour les formats DTS/MKV).');
+          }
+          stop();
+          return;
+        }
         if (!state.usingHls && !state.triedHlsFallback) {
           state.triedHlsFallback = true;
           void startHlsPlayback(state.positionSecs || 0);
@@ -356,6 +388,8 @@
     state.title = options.title || 'Lecture';
     state.live = payload.type === 'live';
     state.local = false;
+    state.directXtream = false;
+    state.fallbackStreamUrl = null;
     state.paused = false;
     state.positionSecs = 0;
     state.durationSecs = 0;
@@ -376,18 +410,24 @@
       if (!state.active || seq !== state.playSeq) return;
       state.title = link.title || state.title;
       state.local = Boolean(link.local);
+      state.directXtream = Boolean(link.directXtream);
+      state.fallbackStreamUrl = link.fallbackStreamUrl || null;
       if (link.durationSecs > 0) state.durationSecs = link.durationSecs;
       var resumeSecs = options.fromStart ? 0 : (link.resumeSecs || options.startSecs || 0);
       state.positionSecs = resumeSecs;
       el('osdTitle').textContent = state.title;
 
-      if (link.needsAudioTranscode) {
+      if (!state.directXtream && link.needsAudioTranscode) {
         if (state.onToast) state.onToast('Piste DTS détectée → conversion audio AC3/AAC sur le PC');
         await startHlsPlayback(resumeSecs);
         return;
       }
 
-      el('osdMode').textContent = state.local ? 'Direct Play (PC local · 0 % CPU)' : 'Streaming Direct via le PC';
+      el('osdMode').textContent = state.directXtream
+        ? 'Mode autonome (Direct Xtream · PC éteint)'
+        : state.local
+          ? 'Direct Play (PC local · 0 % CPU)'
+          : 'Streaming Direct via le PC';
       if (hasAvplay()) openInAvplay(link.streamUrl, resumeSecs * 1000, seq);
       else openInFallbackVideo(link.streamUrl, resumeSecs);
     } catch (e) {

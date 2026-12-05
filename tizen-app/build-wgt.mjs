@@ -26,6 +26,7 @@ const REQUIRED_FILES = [
   'icon.png',
   'index.html',
   'css/app.css',
+  'js/xtream.js',
   'js/api.js',
   'js/avplay.js',
   'js/app.js'

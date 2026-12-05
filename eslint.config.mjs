@@ -63,6 +63,7 @@ export default tseslint.config(
         webapis: 'readonly',
         tizen: 'readonly',
         TV2026Api: 'writable',
+        TV2026Xtream: 'writable',
         TV2026Player: 'writable'
       }
     },

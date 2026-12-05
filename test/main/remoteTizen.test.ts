@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import vm from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PlayerStatus, WatchProgress } from '@shared/index'
 import {
@@ -336,6 +337,7 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
       'icon.png',
       'index.html',
       'css/app.css',
+      'js/xtream.js',
       'js/api.js',
       'js/avplay.js',
       'js/app.js'
@@ -349,7 +351,7 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
       sizeBytes: number
       fileCount: number
     }
-    expect(built.fileCount).toBe(7)
+    expect(built.fileCount).toBe(8)
     expect(built.sizeBytes).toBeGreaterThan(20_000)
 
     const buf = fs.readFileSync(outPath)
@@ -379,5 +381,161 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
     })
     fs.appendFileSync(path.join(tmp, 'css/app.css'), '\n.broken { display: flex; gap: 12px; }\n')
     expect(() => validateTizenApp(tmp)).toThrow(/Chromium 69/)
+  })
+
+  it('supports standalone Xtream mode and automatic PC-offline fallback in tizen-app/js', async () => {
+    const store = new Map<string, string>()
+    const localStorage = {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k)
+    }
+
+    let pcOnline = false
+    const mockFetch = async (url: string) => {
+      if (url.startsWith('http://192.168.1.54:8765/')) {
+        if (!pcOnline) throw new Error('ECONNREFUSED')
+        return { ok: true, status: 200, json: async () => ({ ok: true }) }
+      }
+      if (url.includes('player_api.php')) {
+        if (url.includes('password=bad')) {
+          return { ok: true, status: 200, json: async () => ({ user_info: { auth: 0 } }) }
+        }
+        if (url.includes('action=get_vod_categories')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [{ category_id: '10', category_name: 'Sci-Fi' }]
+          }
+        }
+        if (url.includes('action=get_vod_streams')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                stream_id: 777,
+                name: 'Dune 2021',
+                stream_icon: 'https://img.example/dune.jpg',
+                category_id: '10',
+                rating_5based: 4.5,
+                container_extension: 'mkv'
+              }
+            ]
+          }
+        }
+        if (url.includes('action=get_live_categories')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [{ category_id: '1', category_name: 'FR' }]
+          }
+        }
+        if (url.includes('action=get_live_streams')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [{ stream_id: 101, name: 'Arte HD', category_id: '1' }]
+          }
+        }
+        if (url.includes('action=get_series_categories') || url.includes('action=get_series')) {
+          return { ok: true, status: 200, json: async () => [] }
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ user_info: { auth: 1, status: 'Active' } })
+        }
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    }
+
+    const win: Record<string, unknown> = { localStorage, fetch: mockFetch }
+    const ctx = vm.createContext({
+      window: win,
+      localStorage,
+      fetch: mockFetch,
+      setTimeout,
+      clearTimeout,
+      encodeURIComponent,
+      decodeURIComponent,
+      URL,
+      Object,
+      Array,
+      Number,
+      String,
+      Boolean,
+      Math,
+      Date,
+      JSON,
+      Error,
+      Promise,
+      isFinite
+    })
+
+    vm.runInContext(fs.readFileSync(path.join(tizenDir, 'js/xtream.js'), 'utf8'), ctx)
+    vm.runInContext(fs.readFileSync(path.join(tizenDir, 'js/api.js'), 'utf8'), ctx)
+
+    const xtream = win.TV2026Xtream as {
+      testAndSave: (u: string, user: string, pass: string) => Promise<{ status: string }>
+    }
+    const api = win.TV2026Api as {
+      saveConfig: (url: string, tok: string) => void
+      detectBestMode: () => Promise<{ mode: string; fallbackFromPc?: boolean }>
+      get: (p: string) => Promise<Record<string, unknown>>
+      post: (p: string, b: unknown) => Promise<Record<string, unknown>>
+      isDirectMode: () => boolean
+    }
+
+    // 1. Rejects invalid Xtream credentials
+    await expect(xtream.testAndSave('http://iptv.test:8080', 'alice', 'bad')).rejects.toThrow(
+      /refusés/
+    )
+
+    // 2. Saves valid Xtream credentials
+    const saved = await xtream.testAndSave('http://iptv.test:8080/', 'alice', 's3cr3t')
+    expect(saved.status).toBe('Active')
+
+    // 3. Configure PC + simulate PC powered off -> automatic fallback to direct standalone mode
+    api.saveConfig('http://192.168.1.54:8765', 'tok123')
+    pcOnline = false
+    const bestOffline = await api.detectBestMode()
+    expect(bestOffline).toEqual({ mode: 'direct', fallbackFromPc: true })
+    expect(api.isDirectMode()).toBe(true)
+
+    // 4. Browse movies, search, save favorite/progress, and resolve direct stream URLs
+    const lib = await api.get('/api/library')
+    expect(lib.standaloneOffline).toBe(true)
+
+    const movies = (await api.get('/api/browse?kind=movie&page=1&pageSize=36')) as {
+      total: number
+      items: Array<{ id: number; title: string }>
+    }
+    expect(movies.total).toBe(1)
+    expect(movies.items[0]?.title).toBe('Dune 2021')
+
+    const movieLink = await api.post('/api/media-link', { type: 'movie', id: 777 })
+    expect(movieLink.directXtream).toBe(true)
+    expect(movieLink.streamUrl).toBe('http://iptv.test:8080/movie/alice/s3cr3t/777.mkv')
+
+    const liveLink = await api.post('/api/media-link', { type: 'live', id: 101 })
+    expect(liveLink.streamUrl).toBe('http://iptv.test:8080/live/alice/s3cr3t/101.ts')
+    expect(liveLink.fallbackStreamUrl).toBe('http://iptv.test:8080/live/alice/s3cr3t/101.m3u8')
+
+    await api.post('/api/progress', {
+      type: 'movie',
+      id: 777,
+      title: 'Dune 2021',
+      positionSecs: 600,
+      durationSecs: 9000
+    })
+    const resume = (await api.get('/api/resume')) as { items: Array<{ id: number }> }
+    expect(resume.items[0]?.id).toBe(777)
+
+    // 5. When PC comes back online -> detectBestMode prefers PC automatically
+    pcOnline = true
+    const bestOnline = await api.detectBestMode()
+    expect(bestOnline).toEqual({ mode: 'pc' })
+    expect(api.isDirectMode()).toBe(false)
   })
 })

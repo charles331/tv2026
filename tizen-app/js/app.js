@@ -132,8 +132,18 @@
     }
   }
 
-  /* --- Pairing screen --- */
-  function showPairScreen(errMsg) {
+  /* --- Pairing & Standalone Xtream screen --- */
+  function selectPairTab(tab) {
+    var isDirect = tab === 'direct';
+    el('tabPc').classList.toggle('active', !isDirect);
+    el('tabDirect').classList.toggle('active', isDirect);
+    el('pairPcPane').classList.toggle('hidden', isDirect);
+    el('pairDirectPane').classList.toggle('hidden', !isDirect);
+    if (isDirect) el('directUrl').focus();
+    else el('pairPin').focus();
+  }
+
+  function showPairScreen(errMsg, initialTab) {
     S.detailOpen = false;
     S.detailSeq++;
     S.loadSeq++;
@@ -141,6 +151,8 @@
     el('appShell').classList.add('hidden');
     el('pairScreen').classList.remove('hidden');
     el('pairErr').textContent = errMsg || '';
+    el('directErr').textContent = '';
+
     var cfg = window.TV2026Api.loadConfig();
     if (cfg && cfg.serverUrl) {
       var m = /^https?:\/\/([^:/]+)(?::(\d+))?/i.exec(cfg.serverUrl);
@@ -149,18 +161,88 @@
         if (m[2]) el('pairPort').value = m[2];
       }
     }
-    el('pairPin').focus();
+
+    var dCfg = window.TV2026Xtream ? window.TV2026Xtream.loadConfig() : null;
+    if (dCfg) {
+      el('directUrl').value = dCfg.baseUrl;
+      el('directUser').value = dCfg.username;
+      el('directPass').value = '';
+      el('directPass').placeholder = 'Mot de passe enregistré (laisser vide pour conserver)';
+      el('directClear').classList.remove('hidden');
+    } else {
+      el('directPass').value = '';
+      el('directPass').placeholder = 'votre_mot_de_passe';
+      el('directClear').classList.add('hidden');
+    }
+
+    selectPairTab(initialTab || (window.TV2026Api.isDirectMode() && !cfg ? 'direct' : 'pc'));
   }
 
-  function showAppShell() {
-    var cfg = window.TV2026Api.loadConfig();
-    el('serverBadge').textContent = cfg ? cfg.serverUrl.replace(/^https?:\/\//i, '') : 'Connecté';
+  function refreshModeUi() {
+    var isDirect = window.TV2026Api.isDirectMode();
+    var hasPc = Boolean(window.TV2026Api.loadConfig());
+    var hasDirect = window.TV2026Api.hasDirectConfig();
+    var badge = el('serverBadge');
+    if (isDirect) {
+      badge.textContent = '⚡ Mode autonome (PC éteint)';
+      badge.classList.add('direct');
+    } else {
+      var cfg = window.TV2026Api.loadConfig();
+      badge.textContent = cfg ? ('PC · ' + cfg.serverUrl.replace(/^https?:\/\//i, '')) : 'PC connecté';
+      badge.classList.remove('direct');
+    }
+    var sw = el('modeSwitchBtn');
+    if (isDirect && hasPc) {
+      sw.textContent = '🔄 Reconnecter au PC';
+      sw.classList.remove('hidden');
+    } else if (!isDirect && hasDirect) {
+      sw.textContent = '⚡ Passer en mode autonome';
+      sw.classList.remove('hidden');
+    } else {
+      sw.classList.add('hidden');
+    }
+  }
+
+  function showAppShell(initialSection) {
+    refreshModeUi();
     el('pairScreen').classList.add('hidden');
     el('appShell').classList.remove('hidden');
-    void loadSection('library', true);
-    var firstNav = el('sideNav').querySelector('.nav-btn');
-    if (firstNav) firstNav.focus();
+    var startSec = initialSection || (window.TV2026Api.isDirectMode() ? 'movies' : 'library');
+    void loadSection(startSec, true);
+    var activeNav = el('sideNav').querySelector('[data-sec="' + startSec + '"]') || el('sideNav').querySelector('.nav-btn');
+    if (activeNav) activeNav.focus();
   }
+
+  el('tabPc').onclick = function () { selectPairTab('pc'); };
+  el('tabDirect').onclick = function () { selectPairTab('direct'); };
+
+  el('modeSwitchBtn').onclick = async function () {
+    var sw = el('modeSwitchBtn');
+    if (window.TV2026Api.isDirectMode()) {
+      sw.disabled = true;
+      sw.textContent = 'Recherche du PC…';
+      var ping = await window.TV2026Api.pingPc(2500);
+      sw.disabled = false;
+      if (ping.ok) {
+        window.TV2026Api.setMode('pc');
+        refreshModeUi();
+        toast('Reconnecté au serveur TV2026 sur le PC !');
+        void loadSection(S.section === 'settings' ? 'library' : S.section, true);
+      } else if (ping.reason === '401') {
+        showPairScreen('Session PC expirée — saisissez le nouveau code PIN.', 'pc');
+      } else {
+        refreshModeUi();
+        toast('Le PC est toujours éteint ou TV2026 n’est pas lancé.');
+      }
+      return;
+    }
+    if (window.TV2026Api.hasDirectConfig()) {
+      window.TV2026Api.setMode('direct');
+      refreshModeUi();
+      toast('Mode autonome activé (connexion directe Xtream).');
+      void loadSection(S.section === 'library' ? 'movies' : S.section, true);
+    }
+  };
 
   ['pairHost', 'pairPort', 'pairPin'].forEach(function (id) {
     el(id).onfocus = function () { S.activePairInput = id; };
@@ -192,12 +274,46 @@
       await window.TV2026Api.pairWithPin(host, port, pin);
       el('pairPin').value = '';
       toast('TV Samsung connectée à TV2026 !');
-      showAppShell();
+      showAppShell('library');
     } catch (err) {
       el('pairErr').textContent = err.message || 'Échec de connexion.';
     } finally {
       el('pairSubmit').disabled = false;
     }
+  };
+
+  el('directSubmit').onclick = async function () {
+    var url = el('directUrl').value.trim();
+    var user = el('directUser').value.trim();
+    var pass = el('directPass').value.trim();
+    var existing = window.TV2026Xtream.loadConfig();
+    if (!pass && existing) pass = existing.password;
+    el('directSubmit').disabled = true;
+    el('directErr').textContent = 'Vérification des accès Xtream…';
+    try {
+      await window.TV2026Xtream.testAndSave(url, user, pass);
+      el('directPass').value = '';
+      window.TV2026Api.setMode('direct');
+      toast('Mode autonome activé ! La TV fonctionne même PC éteint.');
+      showAppShell('movies');
+    } catch (err) {
+      el('directErr').textContent = err.message || 'Identifiants Xtream invalides.';
+    } finally {
+      el('directSubmit').disabled = false;
+    }
+  };
+
+  el('directClear').onclick = function () {
+    window.TV2026Xtream.clearConfig();
+    el('directUrl').value = '';
+    el('directUser').value = '';
+    el('directPass').value = '';
+    el('directClear').classList.add('hidden');
+    el('directErr').textContent = 'Accès autonomes effacés de la TV.';
+    if (window.TV2026Api.loadConfig()) {
+      window.TV2026Api.setMode('pc');
+    }
+    refreshModeUi();
   };
 
   /* --- Main catalogue sections --- */
@@ -338,6 +454,19 @@
         if (seq !== S.loadSeq) return;
         S.library = libRes;
         var lib = S.library;
+        if (lib.standaloneOffline) {
+          var hasPcCfg = Boolean(window.TV2026Api.loadConfig());
+          box.innerHTML = '<div class="empty-msg">' +
+            'La <strong>Bibliothèque locale</strong> (films téléchargés) se trouve sur votre PC.<br/>' +
+            'En mode autonome, parcourez vos <strong>Films</strong>, <strong>Séries</strong> et <strong>Chaînes en direct</strong> ci-contre.' +
+            '<div class="empty-actions">' +
+              (hasPcCfg ? '<button type="button" class="tv-btn primary focusable" id="libRetryPc">🔄 Reconnecter au PC</button>' : '') +
+              '<button type="button" class="tv-btn focusable" id="libGoMovies">🎬 Ouvrir les Films</button>' +
+            '</div></div>';
+          if (el('libRetryPc')) el('libRetryPc').onclick = function () { el('modeSwitchBtn').click(); };
+          if (el('libGoMovies')) el('libGoMovies').onclick = function () { void loadSection('movies', true); };
+          return;
+        }
         if (!lib.movies.length && !lib.series.length && !lib.others.length) {
           box.innerHTML = '<div class="empty-msg">Aucun film ou série téléchargé dans votre Bibliothèque.<br/>Parcourez Films ou Séries dans le menu de gauche.</div>';
           return;
@@ -448,10 +577,28 @@
     } catch (err) {
       if (seq !== S.loadSeq) return;
       if (err && err.code === 401) {
-        showPairScreen(err.message);
+        showPairScreen(err.message, 'pc');
         return;
       }
-      box.innerHTML = '<div class="empty-msg">' + esc(err.message || 'Erreur réseau.') + '</div>';
+      var canFallback = !window.TV2026Api.isDirectMode() && err && err.networkError;
+      if (canFallback && window.TV2026Api.hasDirectConfig()) {
+        window.TV2026Api.setMode('direct');
+        refreshModeUi();
+        toast('PC injoignable — bascule automatique en mode autonome IPTV.');
+        void loadSection(sec === 'library' ? 'movies' : sec, true);
+        return;
+      }
+      var errHtml = '<div class="empty-msg">' + esc(err.message || 'Erreur réseau.');
+      if (canFallback) {
+        errHtml += '<div class="empty-actions">' +
+          '<button type="button" class="tv-btn primary focusable" id="errRetry">🔄 Réessayer le PC</button>' +
+          '<button type="button" class="tv-btn focusable" id="errSetupDirect">⚡ Configurer le mode autonome (PC éteint)</button>' +
+          '</div>';
+      }
+      errHtml += '</div>';
+      box.innerHTML = errHtml;
+      if (el('errRetry')) el('errRetry').onclick = function () { void loadSection(sec, true); };
+      if (el('errSetupDirect')) el('errSetupDirect').onclick = function () { showPairScreen('', 'direct'); };
     }
   }
 
@@ -574,7 +721,7 @@
           '<button type="button" id="dPlay" class="tv-btn primary focusable">▶ ' + (m.resumeSecs ? ('Reprendre (' + fmtTime(m.resumeSecs) + ')') : 'Lire le film') + '</button>' +
           (m.resumeSecs ? '<button type="button" id="dStart" class="tv-btn focusable">Depuis le début</button>' : '') +
           '<button type="button" id="dFav" class="tv-btn focusable">' + (m.favorite ? '★ Favori' : '☆ Favori') + '</button>' +
-          (m.local ? '' : '<button type="button" id="dDl" class="tv-btn focusable">⬇ Télécharger (PC)</button>') +
+          (m.local || window.TV2026Api.isDirectMode() ? '' : '<button type="button" id="dDl" class="tv-btn focusable">⬇ Télécharger (PC)</button>') +
           '<button type="button" id="dBack" class="tv-btn focusable">← Retour</button>' +
         '</div>' +
         (m.plot ? '<p class="detail-plot">' + esc(m.plot) + '</p>' : '') +
@@ -636,7 +783,7 @@
           '<div class="detail-sub">' + [s.year, s.genre, s.rating ? ('★ ' + s.rating) : ''].filter(Boolean).map(esc).join(' · ') + '</div>' +
           '<div class="detail-actions">' +
             '<button type="button" id="sFav" class="tv-btn focusable">' + (s.favorite ? '★ Favori' : '☆ Favori') + '</button>' +
-            (season ? '<button type="button" id="sDlSeason" class="tv-btn focusable">⬇ Télécharger saison ' + season.seasonNumber + '</button>' : '') +
+            (season && !window.TV2026Api.isDirectMode() ? '<button type="button" id="sDlSeason" class="tv-btn focusable">⬇ Télécharger saison ' + season.seasonNumber + '</button>' : '') +
             '<button type="button" id="dBack" class="tv-btn focusable">← Retour</button>' +
           '</div>' +
           (s.plot ? '<p class="detail-plot">' + esc(s.plot) + '</p>' : '') +
@@ -653,7 +800,7 @@
             var tag = ep.resumeSecs ? ('(' + fmtTime(ep.resumeSecs) + ')') : ep.watched ? '✓ Vu' : (ep.local ? 'Local' : '▶');
             return '<div class="ep-row-wrap">' +
               '<button type="button" class="ep-play-btn focusable" data-ep-idx="' + i + '"><span><strong>' + code + '</strong> — ' + esc(ep.title) + '</span><span style="color:#a5b4fc">' + esc(tag) + '</span></button>' +
-              '<button type="button" class="ep-dl-btn focusable' + (isDone ? ' done' : '') + '" data-ep-dl="' + esc(ep.id) + '"' + (isDone ? ' disabled' : '') + '>' + (ep.local ? '✓ Local' : queued[ep.id] ? '✓ En file' : '⬇ PC') + '</button>' +
+              (window.TV2026Api.isDirectMode() ? '' : ('<button type="button" class="ep-dl-btn focusable' + (isDone ? ' done' : '') + '" data-ep-dl="' + esc(ep.id) + '"' + (isDone ? ' disabled' : '') + '>' + (ep.local ? '✓ Local' : queued[ep.id] ? '✓ En file' : '⬇ PC') + '</button>')) +
               '</div>';
           }).join('') + '</div>';
         }
@@ -750,8 +897,8 @@
     if (k === 10009 || k === 27) {
       e.preventDefault();
       if (S.detailOpen) { closeDetail(); return; }
-      if (!el('pairScreen').classList.contains('hidden') && window.TV2026Api.loadConfig()) {
-        showAppShell();
+      if (!el('pairScreen').classList.contains('hidden') && (window.TV2026Api.loadConfig() || window.TV2026Api.hasDirectConfig())) {
+        showAppShell(S.section === 'settings' ? (window.TV2026Api.isDirectMode() ? 'movies' : 'library') : S.section);
         return;
       }
       try {
@@ -786,9 +933,21 @@
   });
 
   registerSamsungKeys();
-  if (window.TV2026Api.loadConfig()) {
-    showAppShell();
-  } else {
-    showPairScreen('');
-  }
+  (async function boot() {
+    var best = await window.TV2026Api.detectBestMode();
+    if (best.mode === 'pair') {
+      showPairScreen(best.reason || '', 'pc');
+      return;
+    }
+    if (best.mode === 'direct') {
+      showAppShell('movies');
+      if (best.fallbackFromPc) {
+        toast(best.pcAuthExpired
+          ? 'Session PC expirée — mode autonome activé.'
+          : 'PC éteint — bascule automatique en mode autonome IPTV.');
+      }
+      return;
+    }
+    showAppShell('library');
+  })();
 })();

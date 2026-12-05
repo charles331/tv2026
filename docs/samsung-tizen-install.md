@@ -6,16 +6,14 @@ Ce guide explique comment installer le client dédié **TV2026** directement sur
 
 ## Avant de commencer : est-ce que mon PC devra rester allumé ?
 
-**Oui.** Votre PC Windows joue le rôle de **serveur domestique** (exactement comme un serveur Plex ou Jellyfin) :
+**Non, plus obligatoirement !** L’application Samsung **TV2026** fonctionne désormais en **mode hybride** :
 
-- Vos films téléchargés (Bibliothèque locale) sont stockés sur le disque dur du PC.
-- Vos identifiants IPTV et le verrou « 1 seule connexion fournisseur à la fois » restent en sécurité sur le PC (jamais copiés sur la TV).
-- Les pistes audio **DTS / TrueHD** (que les TV Samsung ne décodent plus depuis 2018) sont converties à la volée en Dolby Digital 5.1 / AAC par `ffmpeg` sur le PC (~2 % CPU, vidéo 4K HDR intacte).
+| Mode | Quand il s’active | Ce qui fonctionne |
+|---|---|---|
+| **🖥 Mode PC (recommandé)** | Automatique dès que le PC est allumé (TV2026 réduit dans la barre des tâches, écran PC éteint possible) | **Tout** : Bibliothèque locale (films téléchargés sur le PC), catalogue IPTV, synchro Reprendre/Favoris avec PC & iPhone, conversion audio **DTS / TrueHD → Dolby 5.1 / AAC** sur le PC (~2 % CPU), verrou 1 connexion. |
+| **⚡ Mode Autonome (PC éteint)** | Automatique si le PC est éteint (ou seul sans jamais configurer de PC), après saisie unique de vos accès Xtream dans `⚙ Connexion` | **Films, Séries et Direct IPTV** en direct depuis votre fournisseur, recherche, Favoris & Reprendre locaux sur la TV. *(Limites PC éteint : pas d’accès aux fichiers du disque dur PC, pistes audio uniquement DTS/TrueHD non décodées par Samsung 2020.)* |
 
-**En pratique, c’est transparent :**
-- Vous pouvez **éteindre l’écran/moniteur du PC** et fermer la fenêtre TV2026 — l’app reste discrètement dans la **barre des tâches** (à côté de l’horloge Windows).
-- Activez l’option **« Réduire dans la barre des tâches à la fermeture »** et **« Empêcher la mise en veille du PC »** dans TV2026 : le PC ne s’endort pas quand vous regardez un film sur la TV.
-- Si le PC est éteint ou en veille prolongée, la TV affiche simplement *« PC injoignable — vérifiez que le PC est allumé et TV2026 ouvert »*.
+Vous pouvez basculer ou **Reconnecter au PC** en 1 clic depuis le menu latéral de la TV dès que vous rallumez le PC.
 
 ---
 
@@ -108,15 +106,17 @@ npm run tizen:package
 
 ---
 
-## Étape 3 : Connecter la TV à votre PC (30 secondes)
+## Étape 3 : Connecter la TV (PC et/ou Mode Autonome PC éteint)
 
-1. Sur la TV Samsung, ouvrez l’application **TV2026** (dans **Apps**, puis vous pouvez l’ajouter à l’écran d’accueil).
-2. À l’écran **Connexion au PC TV2026** :
-   - Saisissez l’**adresse IP du PC** (ex. `192.168.1.54`) avec le pavé numérique à l’écran ou la télécommande.
-   - Laissez le port **`8765`**.
-   - Saisissez le **code PIN à 6 chiffres** affiché sur votre PC dans **TV2026 → Paramètres → Télécommande téléphone**.
-   - Appuyez sur **Connecter cette TV**.
-3. C’est terminé ! La TV mémorise la connexion de façon permanente — vous n’aurez plus jamais besoin de ressaisir le PIN (sauf si vous cliquez sur « Régénérer » sur le PC).
+1. Sur la TV Samsung, ouvrez l’application **TV2026** (dans **Apps**, puis vous pouvez l’épingler à l’écran d’accueil).
+2. **Onglet « 🖥 Serveur PC TV2026 (recommandé) »** :
+   - Saisissez l’**adresse IP du PC** (ex. `192.168.1.54`), laissez le port **`8765`**, puis entrez le **code PIN à 6 chiffres** affiché dans **TV2026 → Paramètres → Télécommande téléphone**.
+   - Cliquez **Connecter au PC**.
+3. **Onglet « ⚡ Mode Autonome (PC éteint) »** *(optionnel mais recommandé pour regarder PC éteint)* :
+   - Ouvrez **⚙ Connexion → Mode Autonome (PC éteint)**.
+   - Saisissez l’**adresse serveur Xtream**, votre **identifiant** et votre **mot de passe** *(astuce : avec l’app gratuite Samsung SmartThings sur votre iPhone, le clavier du téléphone s’ouvre automatiquement pour coller l’URL en 2 secondes !)*
+   - Cliquez **Tester & Activer le mode autonome**.
+4. **Au quotidien** : à chaque lancement, la TV vérifie en 2 secondes si le PC est allumé. Si oui → mode PC complet ; sinon → bascule automatique en mode autonome IPTV !
 
 ---
 
