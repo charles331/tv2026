@@ -181,7 +181,17 @@
     }
   }
 
+  function isSafeMediaUrl(url) {
+    return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
+  }
+
   function openInAvplay(url, resumeMs, seq) {
+    if (!isSafeMediaUrl(url)) {
+      hideSpinner();
+      if (state.onToast) state.onToast('URL média invalide.');
+      stop();
+      return;
+    }
     state.usingAvplay = true;
     el('fallbackVideo').classList.add('hidden');
     el('av-player').classList.remove('hidden');
@@ -323,11 +333,17 @@
   }
 
   function openInFallbackVideo(url, resumeSecs) {
+    if (!isSafeMediaUrl(url)) {
+      hideSpinner();
+      if (state.onToast) state.onToast('URL média invalide.');
+      stop();
+      return;
+    }
     state.usingAvplay = false;
     el('av-player').classList.add('hidden');
     var fv = el('fallbackVideo');
     fv.classList.remove('hidden');
-    fv.src = url;
+    fv.setAttribute('src', url.trim());
     fv.onloadedmetadata = function () {
       hideSpinner();
       if (!state.usingHls && fv.duration && isFinite(fv.duration)) {
