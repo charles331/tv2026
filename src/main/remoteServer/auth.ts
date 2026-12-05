@@ -12,7 +12,89 @@ import { dirname, join } from 'path'
 
 export const SESSION_COOKIE_NAME = 'tv2026_remote'
 const SESSION_PURPOSE = 'tv2026-remote-session-v1'
+const MEDIA_TOKEN_PURPOSE = 'tv2026-remote-media-v1:'
 const COOKIE_MAX_AGE_SECS = 60 * 60 * 24 * 30 // 30 days
+/** Default validity of a VLC media link (6 hours: covers long movies + pauses). */
+export const MEDIA_TOKEN_TTL_SECS = 6 * 60 * 60
+
+export type RemoteMediaType = 'library' | 'movie' | 'episode' | 'live'
+
+export interface MediaTokenPayload {
+  type: RemoteMediaType
+  id: number
+  seriesId?: number
+  exp: number
+}
+
+/** Mint a short-lived HMAC-signed token scoped to ONE media item (for external players like VLC). */
+export function signMediaToken(
+  pairingToken: string,
+  input: { type: RemoteMediaType; id: number; seriesId?: number },
+  ttlSecs = MEDIA_TOKEN_TTL_SECS,
+  nowSecs = Math.floor(Date.now() / 1000)
+): string {
+  const payloadObj: Record<string, unknown> = {
+    t: input.type,
+    i: input.id,
+    exp: nowSecs + ttlSecs
+  }
+  if (typeof input.seriesId === 'number' && Number.isInteger(input.seriesId) && input.seriesId > 0) {
+    payloadObj.s = input.seriesId
+  }
+  const payloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url')
+  const sig = createHmac('sha256', pairingToken)
+    .update(MEDIA_TOKEN_PURPOSE + payloadB64)
+    .digest('base64url')
+  return `${payloadB64}.${sig}`
+}
+
+/** Verify and decode an ephemeral VLC media token. Returns null if invalid, tampered or expired. */
+export function verifyMediaToken(
+  pairingToken: string,
+  rawToken: string,
+  nowSecs = Math.floor(Date.now() / 1000)
+): MediaTokenPayload | null {
+  if (!pairingToken || !rawToken) return null
+  const dot = rawToken.indexOf('.')
+  if (dot <= 0 || dot === rawToken.length - 1 || rawToken.indexOf('.', dot + 1) !== -1) {
+    return null
+  }
+  const payloadB64 = rawToken.slice(0, dot)
+  const providedSig = rawToken.slice(dot + 1)
+  const expectedSig = createHmac('sha256', pairingToken)
+    .update(MEDIA_TOKEN_PURPOSE + payloadB64)
+    .digest('base64url')
+  if (!constantTimeEqual(providedSig, expectedSig)) return null
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      t?: unknown
+      i?: unknown
+      s?: unknown
+      exp?: unknown
+    }
+    if (
+      parsed.t !== 'library' &&
+      parsed.t !== 'movie' &&
+      parsed.t !== 'episode' &&
+      parsed.t !== 'live'
+    ) {
+      return null
+    }
+    if (typeof parsed.i !== 'number' || !Number.isInteger(parsed.i) || parsed.i <= 0) return null
+    if (typeof parsed.exp !== 'number' || !Number.isFinite(parsed.exp) || parsed.exp <= nowSecs) {
+      return null
+    }
+    const out: MediaTokenPayload = { type: parsed.t, id: parsed.i, exp: parsed.exp }
+    if (parsed.s !== undefined) {
+      if (typeof parsed.s !== 'number' || !Number.isInteger(parsed.s) || parsed.s <= 0) return null
+      out.seriesId = parsed.s
+    }
+    return out
+  } catch {
+    return null
+  }
+}
 
 /** Generate a fresh 192-bit URL-safe pairing token. */
 export function generatePairingToken(): string {

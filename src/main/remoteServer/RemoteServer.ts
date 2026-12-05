@@ -14,7 +14,10 @@
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import type { AddressInfo } from 'net'
+import { extname } from 'path'
+import type { LockHolder, LockToken } from '../lock/ConnectionLock'
 import { scrubSecrets } from '../log/scrub'
+import type { StreamTarget } from '../m3u/m3uService'
 import {
   displayName,
   EventChannels,
@@ -49,8 +52,12 @@ import {
   buildSessionSetCookie,
   constantTimeEqual,
   isAuthorizedCookie,
-  PairingTokenStore
+  PairingTokenStore,
+  signMediaToken,
+  verifyMediaToken,
+  type RemoteMediaType
 } from './auth'
+import { proxyUpstreamMedia, safeUrlMediaFilename, serveLocalMediaFile } from './mediaStream'
 import { renderMobileAppHtml, renderUnpairedHtml } from './mobileAppHtml'
 import { pickLanUrls } from './network'
 import { renderQrSvg } from './qrSvg'
@@ -58,6 +65,10 @@ import { cleanRating, sanitizeRemoteImage } from './sanitize'
 
 const MAX_BODY_BYTES = 32 * 1024
 const SSE_HEARTBEAT_MS = 25_000
+const PROXY_LOCK_GRACE_MS = 3_000
+const PROXY_LOCK_ACQUIRE_TIMEOUT_MS = 8_000
+const TV_BUSY_MSG =
+  'La TV utilise déjà la connexion IPTV. Arrêtez la lecture sur la TV ou téléchargez le contenu (⬇) pour regarder à deux en même temps.'
 const VALID_NAV_ACTIONS = new Set<RemoteNavAction>([
   'up',
   'down',
@@ -191,6 +202,38 @@ export interface RemoteServerDeps {
 
   /** Executes quit / sleep / shutdown. Returns error string when unsupported. */
   runPowerAction: (action: PowerAction) => { ok: true } | { ok: false; message: string }
+
+  /** Resolve upstream provider stream URL + optional M3U headers for VLC phone proxy. */
+  resolveMediaStream?: (req: {
+    kind: 'live' | 'movie' | 'series'
+    streamId: number
+    containerExtension?: string
+  }) => StreamTarget
+
+  /** Optional connection-lock hooks enforcing the single simultaneous provider connection. */
+  streamLock?: {
+    current: () => LockHolder | null
+    acquire: () => Promise<LockToken>
+    release: (token: LockToken) => void
+  }
+}
+
+interface ResolvedMediaDescriptor {
+  title: string
+  ext: string
+  localPath: string | null
+  remote?: { kind: 'live' | 'movie' | 'series'; streamId: number; containerExtension?: string }
+}
+
+function safeRequestOrigin(req: IncomingMessage, fallbackBaseUrl: string): string {
+  const rawHost = req.headers.host?.trim()
+  if (rawHost && /^[a-zA-Z0-9._-]+(:\d{1,5})?$/.test(rawHost)) {
+    return `http://${rawHost}`
+  }
+  if (rawHost && /^\[[0-9a-fA-F:]+\](:\d{1,5})?$/.test(rawHost)) {
+    return `http://${rawHost}`
+  }
+  return fallbackBaseUrl
 }
 
 interface HttpError {
@@ -279,6 +322,14 @@ export class RemoteServer {
   /** Serializes configure()/stop() transitions so concurrent toggles never leave an orphan server. */
   private opChain: Promise<void> = Promise.resolve()
 
+  /** Ref-counted ConnectionLock lease & abort handles for VLC remote stream proxying. */
+  private proxyLockToken: LockToken | null = null
+  private proxyLockAcquiring: Promise<LockToken | null> | null = null
+  private proxyActiveStreams = 0
+  private proxyReleaseTimer: ReturnType<typeof setTimeout> | null = null
+  private proxyGeneration = 0
+  private activeProxyAborts = new Set<AbortController>()
+
   constructor(userDataDir: string | null = null, bindHost = '0.0.0.0') {
     this.tokenStore = new PairingTokenStore(userDataDir)
     this.bindHost = bindHost
@@ -336,6 +387,7 @@ export class RemoteServer {
     this.tokenStore.regenerate()
     this.cachedQrForUrl = null
     this.closeAllSse()
+    this.abortAllProxies()
     this.deps?.log('info', 'Télécommande téléphone : QR code régénéré (appareils déconnectés)')
     this.emitStatus()
     return this.getStatus()
@@ -481,6 +533,7 @@ export class RemoteServer {
       this.heartbeatTimer = null
     }
     this.closeAllSse()
+    this.abortAllProxies()
     const srv = this.server
     this.server = null
     if (!srv) return
@@ -556,6 +609,12 @@ export class RemoteServer {
       return
     }
 
+    // 2b. Ephemeral HMAC-signed media route for external phone players (VLC)
+    if ((method === 'GET' || method === 'HEAD') && path.startsWith('/media/')) {
+      await this.handleMediaStream(method, path, token, req, res, deps)
+      return
+    }
+
     // 3. Everything else requires a valid paired session cookie
     if (!authed) {
       sendJson(res, 401, { error: 'Appareil non appairé. Scannez le QR code dans TV2026.' })
@@ -569,7 +628,7 @@ export class RemoteServer {
     }
 
     try {
-      await this.handleApi(method, path, url, req, res, deps)
+      await this.handleApi(method, path, url, token, req, res, deps)
     } catch (e) {
       if (isHttpError(e)) {
         sendJson(res, e.status, { error: e.message })
@@ -603,6 +662,7 @@ export class RemoteServer {
     method: string,
     path: string,
     url: URL,
+    pairingToken: string,
     req: IncomingMessage,
     res: ServerResponse,
     deps: RemoteServerDeps
@@ -1044,6 +1104,55 @@ export class RemoteServer {
       return
     }
 
+    // POST /api/media-link — mint a signed VLC playback link (local file preferred, proxy fallback)
+    if (method === 'POST' && path === '/api/media-link') {
+      const body = await readJsonBody(req)
+      const type = body.type
+      const id = Number(body.id)
+      const seriesId = body.seriesId != null ? Number(body.seriesId) : undefined
+      if (
+        (type !== 'library' && type !== 'movie' && type !== 'episode' && type !== 'live') ||
+        !Number.isInteger(id) ||
+        id <= 0
+      ) {
+        throw { status: 400, message: 'Identifiant média invalide.' } satisfies HttpError
+      }
+      const desc = await this.resolveMediaDescriptor(deps, { type, id, seriesId })
+      const local = desc.localPath !== null
+      if (!local) {
+        if (!deps.resolveMediaStream) {
+          throw { status: 503, message: 'Lecture sur téléphone non disponible.' } satisfies HttpError
+        }
+        if (this.isExternalPlaybackBusy(deps)) {
+          throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
+        }
+      }
+      const mediaToken = signMediaToken(pairingToken, {
+        type,
+        id,
+        ...(type === 'episode' && seriesId ? { seriesId } : {})
+      })
+      const filename = safeUrlMediaFilename(desc.title, desc.ext)
+      const fallbackBase = this.getStatus().baseUrl ?? `http://127.0.0.1:${this.boundPort}`
+      const origin = safeRequestOrigin(req, fallbackBase)
+      const streamUrl = `${origin}/media/${encodeURIComponent(mediaToken)}/${encodeURIComponent(filename)}`
+      const vlcIosUrl = `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}`
+      const vlcAndroidUrl = `intent://${streamUrl.replace(/^https?:\/\//i, '')}#Intent;scheme=http;type=video/*;package=org.videolan.vlc;end`
+      deps.log(
+        'info',
+        `Télécommande téléphone : lien VLC généré (${local ? 'local' : 'proxy'} — ${desc.title})`
+      )
+      sendJson(res, 200, {
+        ok: true,
+        streamUrl,
+        vlcIosUrl,
+        vlcAndroidUrl,
+        title: desc.title,
+        local
+      })
+      return
+    }
+
     // POST /api/player
     if (method === 'POST' && path === '/api/player') {
       const body = await readJsonBody(req)
@@ -1393,6 +1502,300 @@ export class RemoteServer {
     }
 
     throw { status: 400, message: 'Type de média invalide.' } satisfies HttpError
+  }
+
+  private abortAllProxies(): void {
+    this.proxyGeneration++
+    if (this.proxyReleaseTimer) {
+      clearTimeout(this.proxyReleaseTimer)
+      this.proxyReleaseTimer = null
+    }
+    for (const ctrl of this.activeProxyAborts) {
+      try {
+        ctrl.abort()
+      } catch {
+        // ignore
+      }
+    }
+    this.activeProxyAborts.clear()
+    this.proxyActiveStreams = 0
+    const tok = this.proxyLockToken
+    this.proxyLockToken = null
+    if (tok) {
+      this.deps?.streamLock?.release(tok)
+    }
+  }
+
+  private isExternalPlaybackBusy(deps: RemoteServerDeps): boolean {
+    const st = deps.player.getStatus()
+    if (
+      st.source === 'stream' &&
+      (st.state === 'loading' ||
+        st.state === 'reconnecting' ||
+        st.state === 'playing' ||
+        st.state === 'paused')
+    ) {
+      return true
+    }
+    if (
+      deps.streamLock &&
+      !this.proxyLockToken &&
+      !this.proxyLockAcquiring &&
+      deps.streamLock.current() === 'playback'
+    ) {
+      return true
+    }
+    return false
+  }
+
+  private async acquireProxyLease(deps: RemoteServerDeps): Promise<number> {
+    if (this.isExternalPlaybackBusy(deps)) {
+      throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
+    }
+    if (this.proxyReleaseTimer) {
+      clearTimeout(this.proxyReleaseTimer)
+      this.proxyReleaseTimer = null
+    }
+    const gen = this.proxyGeneration
+    if (!deps.streamLock || this.proxyLockToken) {
+      this.proxyActiveStreams++
+      return gen
+    }
+
+    if (!this.proxyLockAcquiring) {
+      const lock = deps.streamLock
+      let timedOut = false
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const rawAcquire = lock
+        .acquire()
+        .then(
+          (tok) => {
+            if (timedOut || gen !== this.proxyGeneration) {
+              lock.release(tok)
+              return null
+            }
+            return tok
+          },
+          () => null
+        )
+        .finally(() => {
+          if (timer) {
+            clearTimeout(timer)
+            timer = null
+          }
+        })
+      const timeoutP = new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          resolve(null)
+        }, PROXY_LOCK_ACQUIRE_TIMEOUT_MS)
+        timer.unref?.()
+      })
+      this.proxyLockAcquiring = Promise.race([rawAcquire, timeoutP])
+        .then((tok) => {
+          if (tok && gen === this.proxyGeneration) {
+            this.proxyLockToken = tok
+            return tok
+          }
+          if (tok) lock.release(tok)
+          return null
+        })
+        .finally(() => {
+          this.proxyLockAcquiring = null
+        })
+    }
+
+    const tok = await this.proxyLockAcquiring
+    if (!tok || gen !== this.proxyGeneration) {
+      throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
+    }
+    if (this.proxyReleaseTimer) {
+      clearTimeout(this.proxyReleaseTimer)
+      this.proxyReleaseTimer = null
+    }
+    this.proxyActiveStreams++
+    return gen
+  }
+
+  private releaseProxyLease(deps: RemoteServerDeps, leaseGen: number): void {
+    if (leaseGen !== this.proxyGeneration) return
+    this.proxyActiveStreams = Math.max(0, this.proxyActiveStreams - 1)
+    if (this.proxyActiveStreams > 0 || !this.proxyLockToken) return
+    if (this.proxyReleaseTimer) clearTimeout(this.proxyReleaseTimer)
+    this.proxyReleaseTimer = setTimeout(() => {
+      this.proxyReleaseTimer = null
+      if (this.proxyActiveStreams > 0 || leaseGen !== this.proxyGeneration) return
+      const tok = this.proxyLockToken
+      this.proxyLockToken = null
+      if (tok) deps.streamLock?.release(tok)
+    }, PROXY_LOCK_GRACE_MS)
+    this.proxyReleaseTimer.unref?.()
+  }
+
+  private async resolveMediaDescriptor(
+    deps: RemoteServerDeps,
+    input: { type: RemoteMediaType; id: number; seriesId?: number }
+  ): Promise<ResolvedMediaDescriptor> {
+    if (input.type === 'library') {
+      const entry = deps.getLibraryItem(input.id)
+      if (!entry) throw { status: 404, message: 'Entrée de bibliothèque introuvable.' } satisfies HttpError
+      const validPath = await deps.resolveLibraryFile(entry.filePath)
+      if (!validPath) {
+        throw { status: 404, message: 'Fichier introuvable sur le disque.' } satisfies HttpError
+      }
+      const ext = extname(validPath).replace(/^\.+/, '') || entry.containerExtension || 'mkv'
+      return { title: displayName(entry.title), ext, localPath: validPath }
+    }
+
+    if (input.type === 'movie') {
+      const movie = deps.getVodStream(input.id)
+      if (!movie) throw { status: 404, message: 'Film introuvable.' } satisfies HttpError
+      const localPath = await this.resolveLocalForStream(deps, input.id, 'movie')
+      const ext =
+        (localPath ? extname(localPath).replace(/^\.+/, '') : '') ||
+        movie.containerExtension ||
+        'mkv'
+      return {
+        title: displayName(movie.name),
+        ext,
+        localPath,
+        remote: {
+          kind: 'movie',
+          streamId: movie.streamId,
+          containerExtension: movie.containerExtension
+        }
+      }
+    }
+
+    if (input.type === 'episode') {
+      const seriesId = input.seriesId
+      if (!seriesId || !Number.isInteger(seriesId) || seriesId <= 0) {
+        throw { status: 400, message: 'Identifiant de série requis.' } satisfies HttpError
+      }
+      const info = await deps.getSeriesInfo(seriesId)
+      let ep: SeriesInfo['seasons'][number]['episodes'][number] | undefined
+      for (const s of info.seasons) {
+        const hit = s.episodes.find((e) => e.episodeId === input.id)
+        if (hit) {
+          ep = hit
+          break
+        }
+      }
+      if (!ep) throw { status: 404, message: 'Épisode introuvable.' } satisfies HttpError
+      const localPath = await this.resolveLocalForStream(deps, input.id, 'series')
+      const pad = (n: number): string => String(n).padStart(2, '0')
+      const title = `${displayName(info.name)} S${pad(ep.season)}E${pad(ep.episodeNum)}`
+      const ext =
+        (localPath ? extname(localPath).replace(/^\.+/, '') : '') || ep.containerExtension || 'mkv'
+      return {
+        title,
+        ext,
+        localPath,
+        remote: {
+          kind: 'series',
+          streamId: ep.episodeId,
+          containerExtension: ep.containerExtension
+        }
+      }
+    }
+
+    const ch = deps.getLiveChannel(input.id)
+    if (!ch) throw { status: 404, message: 'Chaîne introuvable.' } satisfies HttpError
+    return {
+      title: displayName(ch.name),
+      ext: 'ts',
+      localPath: null,
+      remote: { kind: 'live', streamId: ch.streamId, containerExtension: 'ts' }
+    }
+  }
+
+  private async handleMediaStream(
+    _method: string,
+    path: string,
+    pairingToken: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+    deps: RemoteServerDeps
+  ): Promise<void> {
+    const match = /^\/media\/([^/]+)(?:\/[^/]*)?$/.exec(path)
+    const encodedToken = match?.[1]
+    if (!encodedToken) {
+      sendJson(res, 404, { error: 'Flux introuvable.' })
+      return
+    }
+    let rawToken: string
+    try {
+      rawToken = decodeURIComponent(encodedToken)
+    } catch {
+      sendJson(res, 400, { error: 'Jeton média malformé.' })
+      return
+    }
+
+    const payload = verifyMediaToken(pairingToken, rawToken)
+    if (!payload) {
+      sendJson(res, 401, { error: 'Lien de lecture expiré ou invalide.' })
+      return
+    }
+
+    let desc: ResolvedMediaDescriptor
+    try {
+      desc = await this.resolveMediaDescriptor(deps, {
+        type: payload.type,
+        id: payload.id,
+        seriesId: payload.seriesId
+      })
+    } catch (e) {
+      if (isHttpError(e)) sendJson(res, e.status, { error: e.message })
+      else {
+        deps.log('warn', `Télécommande /media : ${scrubSecrets((e as Error).message)}`)
+        sendJson(res, 500, { error: 'Erreur interne.' })
+      }
+      return
+    }
+
+    if (desc.localPath) {
+      await serveLocalMediaFile(req, res, desc.localPath)
+      return
+    }
+
+    if (!desc.remote || !deps.resolveMediaStream) {
+      sendJson(res, 503, { error: 'Streaming vers le téléphone indisponible.' })
+      return
+    }
+
+    let leaseGen: number
+    try {
+      leaseGen = await this.acquireProxyLease(deps)
+    } catch (e) {
+      if (isHttpError(e)) sendJson(res, e.status, { error: e.message })
+      else sendJson(res, 409, { error: TV_BUSY_MSG })
+      return
+    }
+
+    const abortController = new AbortController()
+    this.activeProxyAborts.add(abortController)
+    try {
+      let target: StreamTarget
+      try {
+        target = deps.resolveMediaStream(desc.remote)
+      } catch (e) {
+        deps.log('warn', `Télécommande /media : ${scrubSecrets((e as Error).message)}`)
+        sendJson(res, 502, { error: 'Flux indisponible auprès du fournisseur.' })
+        return
+      }
+      await proxyUpstreamMedia(req, res, {
+        url: target.url,
+        userAgent: target.userAgent,
+        referrer: target.referrer,
+        fallbackExt: desc.ext,
+        allowRange: desc.remote.kind !== 'live',
+        abortController,
+        onErrorLog: (msg) => deps.log('warn', `Télécommande /media proxy : ${msg}`)
+      })
+    } finally {
+      this.activeProxyAborts.delete(abortController)
+      this.releaseProxyLease(deps, leaseGen)
+    }
   }
 
   private async handlePlayerAction(

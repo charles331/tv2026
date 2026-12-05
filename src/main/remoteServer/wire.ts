@@ -11,7 +11,9 @@ import { downloadManager } from '../downloads/DownloadManager'
 import { downloadSubfolder, sanitizeFileName } from '../downloads/helpers'
 import { assertPathWithin } from '../ipc/validate'
 import { resolveLibraryFile } from '../library/scanLibrary'
+import { connectionLock } from '../lock/ConnectionLock'
 import { appLog } from '../log/logger'
+import { resolveStreamTarget } from '../m3u/m3uService'
 import { playerController } from '../player/PlayerController'
 import * as credentials from '../secrets/credentials'
 import {
@@ -168,6 +170,14 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
         })
       }, 150)
       return { ok: true }
+    },
+
+    resolveMediaStream: (req) => resolveStreamTarget(req),
+
+    streamLock: {
+      current: () => connectionLock.current(),
+      acquire: () => connectionLock.acquire('playback'),
+      release: (token) => connectionLock.release(token)
     }
   })
 }

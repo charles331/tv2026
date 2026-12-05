@@ -9,7 +9,9 @@ import {
   isAuthorizedCookie,
   PairingTokenStore,
   parseCookies,
-  SESSION_COOKIE_NAME
+  SESSION_COOKIE_NAME,
+  signMediaToken,
+  verifyMediaToken
 } from '@main/remoteServer/auth'
 
 const dirs: string[] = []
@@ -78,5 +80,28 @@ describe('remoteServer auth', () => {
     const t2 = storeB.regenerate()
     expect(t2).not.toBe(t1)
     expect(new PairingTokenStore(dir).getToken()).toBe(t2)
+  })
+
+  it('signs and verifies scoped VLC media tokens, rejecting tampering, expiry and rotation', () => {
+    const pairing1 = generatePairingToken()
+    const now = 1_700_000_000
+    const tok = signMediaToken(pairing1, { type: 'episode', id: 101, seriesId: 7 }, 3600, now)
+
+    const decoded = verifyMediaToken(pairing1, tok, now + 100)
+    expect(decoded).toEqual({ type: 'episode', id: 101, seriesId: 7, exp: now + 3600 })
+
+    // Expired
+    expect(verifyMediaToken(pairing1, tok, now + 3600)).toBeNull()
+    expect(verifyMediaToken(pairing1, tok, now + 4000)).toBeNull()
+
+    // Tampered payload or signature
+    const [payload, sig] = tok.split('.')
+    expect(verifyMediaToken(pairing1, `${payload}.${sig!.slice(0, -1)}X`, now + 10)).toBeNull()
+    expect(verifyMediaToken(pairing1, `AAAA.${sig}`, now + 10)).toBeNull()
+    expect(verifyMediaToken(pairing1, 'not-a-valid-token', now + 10)).toBeNull()
+
+    // Rotating pairing token immediately revokes all media tokens
+    const pairing2 = generatePairingToken()
+    expect(verifyMediaToken(pairing2, tok, now + 10)).toBeNull()
   })
 })
