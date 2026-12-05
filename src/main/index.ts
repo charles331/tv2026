@@ -47,13 +47,17 @@ let unwireLock: (() => void) | null = null
 let startedInBackground = false
 
 function showMainWindow(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow(true)
+    return
+  }
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.show()
   mainWindow.focus()
 }
 
 function syncTray(): void {
+  if (isAppQuitting()) return
   const settings = settingsRepo.getSettings()
   const shouldShowTray = settings.minimizeToTray || startedInBackground
   if (!shouldShowTray) {
@@ -123,7 +127,7 @@ function installCsp(): void {
   })
 }
 
-function createWindow(): void {
+function createWindow(forceShow = false): void {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -146,11 +150,11 @@ function createWindow(): void {
   })
 
   mainWindow.on('ready-to-show', () => {
-    if (!startedInBackground) mainWindow?.show()
+    if (forceShow || !startedInBackground) mainWindow?.show()
   })
 
   mainWindow.on('close', (event) => {
-    if (!isAppQuitting() && settingsRepo.getSettings().minimizeToTray) {
+    if (!isAppQuitting() && (settingsRepo.getSettings().minimizeToTray || startedInBackground)) {
       event.preventDefault()
       mainWindow?.hide()
       syncTray()

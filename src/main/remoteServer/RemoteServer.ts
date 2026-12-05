@@ -766,7 +766,7 @@ export class RemoteServer {
     if (method === 'GET' && path === '/') {
       const pairParam = url.searchParams.get('pair')
       if (pairParam !== null) {
-        if (constantTimeEqual(pairParam, token)) {
+        if (constantTimeEqual(pairParam, token) || authed) {
           sendHtml(res, 200, renderMobileAppHtml(), {
             'Set-Cookie': buildSessionSetCookie(token)
           })

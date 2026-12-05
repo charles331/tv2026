@@ -133,18 +133,27 @@ export function isAuthorizedBearer(authHeader: string | undefined, token: string
   return constantTimeEqual(m[1], deriveSessionValue(token))
 }
 
-/** Simple in-memory rate limiter for 6-digit PIN pairing attempts (brute-force guard). */
+/** Simple in-memory rate limiter for 6-digit PIN pairing attempts (per-IP + global brute-force guard). */
 export class PinRateLimiter {
   private readonly failures = new Map<string, number[]>()
+  private globalFailures: number[] = []
   private readonly maxAttempts: number
+  private readonly maxGlobalAttempts: number
   private readonly windowMs: number
 
-  constructor(maxAttempts = 5, windowMs = 5 * 60 * 1000) {
+  constructor(maxAttempts = 5, windowMs = 5 * 60 * 1000, maxGlobalAttempts = 20) {
     this.maxAttempts = maxAttempts
     this.windowMs = windowMs
+    this.maxGlobalAttempts = maxGlobalAttempts
   }
 
   check(key: string, now = Date.now()): { allowed: true } | { allowed: false; retryAfterSecs: number } {
+    this.pruneGlobal(now)
+    if (this.globalFailures.length >= this.maxGlobalAttempts) {
+      const oldest = this.globalFailures[0]!
+      const retryAfterSecs = Math.max(1, Math.ceil((oldest + this.windowMs - now) / 1000))
+      return { allowed: false, retryAfterSecs }
+    }
     const recent = this.prune(key, now)
     if (recent.length >= this.maxAttempts) {
       const oldest = recent[0]!
@@ -155,10 +164,11 @@ export class PinRateLimiter {
   }
 
   recordFailure(key: string, now = Date.now()): void {
+    this.pruneGlobal(now)
+    this.globalFailures.push(now)
     const recent = this.prune(key, now)
     recent.push(now)
     this.failures.set(key, recent)
-    // Cap tracked keys to avoid unbounded growth
     if (this.failures.size > 128) {
       const firstKey = this.failures.keys().next().value
       if (firstKey !== undefined) this.failures.delete(firstKey)
@@ -166,8 +176,19 @@ export class PinRateLimiter {
   }
 
   reset(key?: string): void {
-    if (key) this.failures.delete(key)
-    else this.failures.clear()
+    if (key) {
+      this.failures.delete(key)
+    } else {
+      this.failures.clear()
+      this.globalFailures = []
+    }
+  }
+
+  private pruneGlobal(now: number): void {
+    const cutoff = now - this.windowMs
+    if (this.globalFailures.length > 0 && this.globalFailures[0]! <= cutoff) {
+      this.globalFailures = this.globalFailures.filter((ts) => ts > cutoff)
+    }
   }
 
   private prune(key: string, now: number): number[] {

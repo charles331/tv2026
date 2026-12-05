@@ -148,11 +148,22 @@ describe('RemoteServer permanent iOS PWA & PIN pairing', () => {
     expect(visitRes.status).toBe(200)
     expect(visitRes.headers.get('set-cookie')).toContain(`Max-Age=${COOKIE_MAX_AGE_SECS}`)
 
-    // 6. Invalid /?pair= returns unpaired PIN screen without setting any cookie
+    // 6. Invalid /?pair= WITHOUT valid cookie returns unpaired PIN screen without setting any cookie
     const badPair = await fetch(`${st.baseUrl}/?pair=invalid-token`)
     expect(badPair.status).toBe(200)
     expect(badPair.headers.get('set-cookie')).toBeNull()
     expect(await badPair.text()).toContain('id="pinForm"')
+
+    // 7. Stale iOS Home Screen start_url (/?pair=old-token) WITH a valid cookie (re-paired via PIN after QR rotation)
+    //    MUST still open the full mobile app instead of looping on the PIN screen!
+    const staleStartUrlWithValidCookie = await fetch(`${st.baseUrl}/?pair=old-rotated-token`, {
+      headers: { Cookie: cookie }
+    })
+    expect(staleStartUrlWithValidCookie.status).toBe(200)
+    expect(staleStartUrlWithValidCookie.headers.get('set-cookie')).toContain(
+      `Max-Age=${COOKIE_MAX_AGE_SECS}`
+    )
+    expect(await staleStartUrlWithValidCookie.text()).toContain('id="tabBrowse"')
   })
 
   it('pairs via 6-digit PIN with Bearer option, rate-limits brute force, and omits VLC x-success in standalone mode', async () => {

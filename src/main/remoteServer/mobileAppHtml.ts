@@ -1140,24 +1140,7 @@ function updateTargetUi() {
 function setTarget(next) {
   S.target = next === 'phone' ? 'phone' : 'tv';
   try { localStorage.setItem('tv2026_target', S.target); } catch {}
-  $('brandReconnect').onclick = () => {
-  connectSse();
-  void loadState();
-  toast('Reconnexion à TV2026…');
-};
-{
-  const ua = navigator.userAgent || '';
-  const isIosSafari = /iPhone|iPad|iPod/i.test(ua) && !isStandalonePwa();
-  let dismissed = false;
-  try { dismissed = localStorage.getItem('tv2026_a2hs_dismissed') === '1'; } catch {}
-  if (isIosSafari && !dismissed) $('a2hsTip').classList.add('show');
-  $('a2hsDismiss').onclick = () => {
-    $('a2hsTip').classList.remove('show');
-    try { localStorage.setItem('tv2026_a2hs_dismissed', '1'); } catch {}
-  };
-}
-
-updateTargetUi();
+  updateTargetUi();
   toast(S.target === 'phone' ? 'Mode iPhone : la lecture s’ouvre ici' : 'Mode TV : la lecture se lance sur la TV');
 }
 

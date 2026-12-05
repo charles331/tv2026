@@ -128,7 +128,7 @@ describe('remoteServer auth', () => {
     expect(isAuthorizedBearer('Bearer bogus', token)).toBe(false)
     expect(isAuthorizedBearer(undefined, token)).toBe(false)
 
-    const limiter = new PinRateLimiter(3, 60_000)
+    const limiter = new PinRateLimiter(3, 60_000, 5)
     const t0 = 1_000_000
     expect(limiter.check('192.168.1.9', t0)).toEqual({ allowed: true })
     limiter.recordFailure('192.168.1.9', t0)
@@ -136,7 +136,11 @@ describe('remoteServer auth', () => {
     limiter.recordFailure('192.168.1.9', t0 + 2000)
     const blocked = limiter.check('192.168.1.9', t0 + 3000)
     expect(blocked.allowed).toBe(false)
-    limiter.reset('192.168.1.9')
-    expect(limiter.check('192.168.1.9', t0 + 3000)).toEqual({ allowed: true })
+    // Global cap blocks even rotating source IPs
+    limiter.recordFailure('fe80::1', t0 + 3100)
+    limiter.recordFailure('fe80::2', t0 + 3200)
+    expect(limiter.check('fe80::3', t0 + 3300).allowed).toBe(false)
+    limiter.reset()
+    expect(limiter.check('192.168.1.9', t0 + 3400)).toEqual({ allowed: true })
   })
 })
