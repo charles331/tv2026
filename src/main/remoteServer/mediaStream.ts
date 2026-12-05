@@ -239,7 +239,15 @@ const MAX_UPSTREAM_REDIRECTS = 5
 
 function isPrivateOrLoopbackHost(hostname: string): boolean {
   const h = hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  if (h === 'localhost' || h === '::1' || h.endsWith('.local')) return true
+  if (h === 'localhost' || h === '::1' || h === '::' || h === '0.0.0.0' || h.endsWith('.local')) {
+    return true
+  }
+  if (h.startsWith('::ffff:')) {
+    const mapped = h.slice('::ffff:'.length)
+    // Reject IPv4-mapped IPv6 addresses (dotted-quad or hex form like ::ffff:7f00:1)
+    if (mapped.includes(':')) return true
+    return isPrivateOrLoopbackHost(mapped)
+  }
   if (/^127\./.test(h) || /^10\./.test(h) || /^169\.254\./.test(h) || /^192\.168\./.test(h)) {
     return true
   }
@@ -267,7 +275,11 @@ async function fetchUpstreamSafe(
   for (let hop = 0; hop <= MAX_UPSTREAM_REDIRECTS; hop++) {
     const hopAbort = new AbortController()
     const onOuterAbort = (): void => hopAbort.abort()
-    signal.addEventListener('abort', onOuterAbort, { once: true })
+    if (signal.aborted) {
+      hopAbort.abort()
+    } else {
+      signal.addEventListener('abort', onOuterAbort, { once: true })
+    }
     const timer = setTimeout(() => hopAbort.abort(), UPSTREAM_CONNECT_TIMEOUT_MS)
     try {
       const res = await fetch(currentUrl, {

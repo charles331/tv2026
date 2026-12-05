@@ -175,9 +175,11 @@ export function buildFfmpegHlsArgs(opts: {
     args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5')
   }
 
-  if (opts.local && !opts.live) {
-    // Pace local remux to 1.5x realtime after a 16s initial burst so 4K MKVs never flood tmpfs/SSD.
-    args.push('-readrate', '1.5', '-readrate_initial_burst', '16')
+  if (!opts.live) {
+    // Pace ALL VOD remux (local and remote) at 1.02x realtime after a 16s initial burst:
+    // keeps startup instant, prevents 4K MKVs from flooding tmpfs/SSD, and stays well inside
+    // the 12-minute sliding window (HLS_VOD_LIST_SIZE = 180) even on 4-hour movies.
+    args.push('-readrate', '1.02', '-readrate_initial_burst', '16')
   }
 
   if (!opts.live && opts.startSecs > 0) {
@@ -250,7 +252,7 @@ export function buildFfmpegHlsArgs(opts: {
 }
 
 const HLS_TMP_PREFIX = 'tv2026-hls-'
-const HLS_VOD_LIST_SIZE = 150
+const HLS_VOD_LIST_SIZE = 180
 
 /** Best-effort startup sweep removing orphaned `tv2026-hls-*` temp dirs after an unclean exit. */
 export function cleanupOrphanHlsDirs(tmpRoot = tmpdir()): void {

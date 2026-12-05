@@ -8,7 +8,7 @@
  * - Event emitters push typed payloads to the focused window's webContents.
  */
 
-import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { app, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import type { EventContract } from '@shared/index'
 import { InvokeChannels, EventChannels, err } from '@shared/index'
 import { scrubSecrets } from '../log/scrub'
@@ -22,7 +22,7 @@ function isTrustedSender(event: IpcMainInvokeEvent): boolean {
   const frameUrl = event.senderFrame?.url
   if (!frameUrl) return false
   if (frameUrl.startsWith('file://')) return true
-  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  const devUrl = !app.isPackaged ? process.env['ELECTRON_RENDERER_URL'] : undefined
   if (devUrl) {
     try {
       return new URL(frameUrl).origin === new URL(devUrl).origin

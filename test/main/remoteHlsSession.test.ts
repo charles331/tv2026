@@ -280,7 +280,20 @@ describe('HLS pure helpers', () => {
     expect(localH264).toContain('0:a:1?')
     expect(localH264).toContain('copy')
     expect(localH264).toContain('-readrate')
+    expect(localH264).toContain('1.02')
     expect(localH264).toContain('delete_segments+independent_segments+temp_file')
+
+    const remoteVod = buildFfmpegHlsArgs({
+      source: 'https://provider.example/movie/u/p/42.mkv',
+      outDir: '/tmp/hls-rvod',
+      local: false,
+      live: false,
+      startSecs: 0,
+      audioOrder: 0,
+      videoMode: 'transcode-h264'
+    })
+    expect(remoteVod).toContain('-readrate')
+    expect(remoteVod).toContain('1.02')
 
     const localHevc = buildFfmpegHlsArgs({
       source: '/dl/4k.mkv',
