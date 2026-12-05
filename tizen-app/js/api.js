@@ -126,6 +126,9 @@
   }
 
   async function detectBestMode() {
+    if (window.TV2026Xtream && window.TV2026Xtream.hydrateConfig) {
+      await window.TV2026Xtream.hydrateConfig();
+    }
     var hasPc = Boolean(loadConfig());
     var hasDirect = hasDirectConfig();
 

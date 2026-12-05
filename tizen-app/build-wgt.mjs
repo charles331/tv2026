@@ -154,11 +154,20 @@ export function validateTizenApp(appDir = APP_DIR) {
 
   for (const rel of REQUIRED_FILES) {
     const abs = path.join(appDir, rel)
-    if (!fs.existsSync(abs)) {
+    let fd
+    try {
+      fd = fs.openSync(abs, 'r')
+    } catch {
       throw new Error(`Fichier Tizen manquant : ${rel}`)
     }
-    const stat = fs.statSync(abs)
-    const data = fs.readFileSync(abs)
+    let stat
+    let data
+    try {
+      stat = fs.fstatSync(fd)
+      data = fs.readFileSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
 
     if (rel === 'icon.png') {
       const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])

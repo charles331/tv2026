@@ -236,9 +236,13 @@ describe('RemoteServer permanent iOS PWA & PIN pairing', () => {
 
   it('renders valid inline JS for both unpaired PIN page and mobile PWA', () => {
     for (const html of [renderUnpairedHtml(), renderMobileAppHtml()]) {
-      const m = /<script>([\s\S]*?)<\/script>/.exec(html)
-      expect(m?.[1]).toBeTruthy()
-      expect(() => new vm.Script(m![1]!)).not.toThrow()
+      const startTag = html.indexOf('<script')
+      const bodyStart = html.indexOf('>', startTag) + 1
+      const bodyEnd = html.indexOf('</script>', bodyStart)
+      expect(startTag).toBeGreaterThan(-1)
+      expect(bodyEnd).toBeGreaterThan(bodyStart)
+      const js = html.slice(bodyStart, bodyEnd)
+      expect(() => new vm.Script(js)).not.toThrow()
       expect(html).toContain('/manifest.webmanifest')
       expect(html).toContain('/apple-touch-icon.png')
     }

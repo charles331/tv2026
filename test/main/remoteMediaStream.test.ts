@@ -592,9 +592,12 @@ describe('RemoteServer VLC media links & streaming', () => {
 
   it('renders syntactically valid mobile app inline JavaScript with VLC controls', () => {
     const html = renderMobileAppHtml()
-    const match = /<script>([\s\S]*?)<\/script>/.exec(html)
-    expect(match?.[1]).toBeTruthy()
-    expect(() => new vm.Script(match![1]!)).not.toThrow()
+    const startTag = html.indexOf('<script')
+    const bodyStart = html.indexOf('>', startTag) + 1
+    const bodyEnd = html.indexOf('</script>', bodyStart)
+    expect(startTag).toBeGreaterThan(-1)
+    expect(bodyEnd).toBeGreaterThan(bodyStart)
+    expect(() => new vm.Script(html.slice(bodyStart, bodyEnd))).not.toThrow()
     expect(html).toContain('id="vlcSheet"')
     expect(html).toContain('/api/media-link')
     expect(html).toContain('watchInVlc')

@@ -234,18 +234,20 @@ export function constantTimeEqual(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB)
 }
 
-/** Parse an HTTP Cookie header into key -> value pairs. */
+/** Parse an HTTP Cookie header into key -> value pairs (prototype-pollution safe). */
 export function parseCookies(header: string | undefined): Record<string, string> {
-  const out: Record<string, string> = {}
-  if (!header) return out
+  const entries = new Map<string, string>()
+  if (!header) return Object.create(null) as Record<string, string>
   for (const part of header.split(';')) {
     const idx = part.indexOf('=')
     if (idx <= 0) continue
     const key = part.slice(0, idx).trim()
     const val = part.slice(idx + 1).trim()
-    if (key) out[key] = val
+    if (key && key !== '__proto__' && key !== 'constructor' && key !== 'prototype') {
+      entries.set(key, val)
+    }
   }
-  return out
+  return Object.assign(Object.create(null) as Record<string, string>, Object.fromEntries(entries))
 }
 
 /** True iff the request's Cookie header carries a valid session for `token`. */

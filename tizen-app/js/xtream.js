@@ -4,9 +4,12 @@
  * Credentials are stored only in TV localStorage and never printed in UI/error messages.
  */
 (function () {
-  var DIRECT_KEY = 'tv2026_tizen_direct_v1';
+  var LEGACY_DIRECT_KEY = 'tv2026_tizen_direct_v1';
+  var DIRECT_ENC_KEY = 'tv2026_tizen_direct_v2';
+  var DEVICE_KEY_STORAGE = 'tv2026_tizen_dk_v1';
   var FAVS_KEY = 'tv2026_tizen_local_favs_v1';
   var PROG_KEY = 'tv2026_tizen_local_prog_v1';
+  var memoryConfig = null;
 
   var cache = {
     moviesCats: null,
@@ -42,43 +45,140 @@
     return s;
   }
 
+  function bytesToB64(bytes) {
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  function b64ToBytes(b64) {
+    var bin = atob(b64);
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function encodeUtf8(str) {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str);
+    var utf8 = unescape(encodeURIComponent(str));
+    var out = new Uint8Array(utf8.length);
+    for (var i = 0; i < utf8.length; i++) out[i] = utf8.charCodeAt(i);
+    return out;
+  }
+
+  function decodeUtf8(buf) {
+    var bytes = new Uint8Array(buf);
+    if (typeof TextDecoder !== 'undefined') return new TextDecoder().decode(bytes);
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return decodeURIComponent(escape(bin));
+  }
+
+  async function getOrCreateAesKey() {
+    if (!window.crypto || !window.crypto.subtle) return null;
+    var rawB64 = null;
+    try { rawB64 = localStorage.getItem(DEVICE_KEY_STORAGE); } catch (_e) {}
+    var rawBytes = null;
+    if (rawB64) {
+      try {
+        rawBytes = b64ToBytes(rawB64);
+        if (rawBytes.length !== 32) rawBytes = null;
+      } catch (_e2) {
+        rawBytes = null;
+      }
+    }
+    if (!rawBytes) {
+      rawBytes = new Uint8Array(32);
+      window.crypto.getRandomValues(rawBytes);
+      try { localStorage.setItem(DEVICE_KEY_STORAGE, bytesToB64(rawBytes)); } catch (_e3) {}
+    }
+    return window.crypto.subtle.importKey('raw', rawBytes, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  }
+
+  function isValidConfigObj(parsed) {
+    return Boolean(
+      parsed &&
+      typeof parsed.baseUrl === 'string' &&
+      typeof parsed.username === 'string' &&
+      typeof parsed.password === 'string' &&
+      parsed.baseUrl &&
+      parsed.username &&
+      parsed.password
+    );
+  }
+
   function loadConfig() {
+    return memoryConfig;
+  }
+
+  async function hydrateConfig() {
+    if (memoryConfig) return memoryConfig;
     try {
-      var raw = localStorage.getItem(DIRECT_KEY);
-      if (!raw) return null;
-      var parsed = JSON.parse(raw);
-      if (
-        parsed &&
-        typeof parsed.baseUrl === 'string' &&
-        typeof parsed.username === 'string' &&
-        typeof parsed.password === 'string' &&
-        parsed.baseUrl &&
-        parsed.username &&
-        parsed.password
-      ) {
-        return parsed;
+      var encRaw = localStorage.getItem(DIRECT_ENC_KEY);
+      if (encRaw) {
+        var box = JSON.parse(encRaw);
+        var key = await getOrCreateAesKey();
+        if (key && box && box.iv && box.ct) {
+          var plainBuf = await window.crypto.subtle.decrypt(
+            { name: 'AES-GCM', iv: b64ToBytes(box.iv) },
+            key,
+            b64ToBytes(box.ct)
+          );
+          var parsed = JSON.parse(decodeUtf8(plainBuf));
+          if (isValidConfigObj(parsed)) {
+            memoryConfig = parsed;
+            return memoryConfig;
+          }
+        }
+      }
+      // Migrate any legacy v1 entry into AES-GCM encrypted v2 and wipe v1 immediately
+      var legacyRaw = localStorage.getItem(LEGACY_DIRECT_KEY);
+      if (legacyRaw) {
+        localStorage.removeItem(LEGACY_DIRECT_KEY);
+        var leg = JSON.parse(legacyRaw);
+        if (isValidConfigObj(leg)) {
+          await saveConfig(leg.baseUrl, leg.username, leg.password);
+          return memoryConfig;
+        }
       }
     } catch (_e) {}
     return null;
   }
 
-  function saveConfig(baseUrl, username, password) {
+  async function saveConfig(baseUrl, username, password) {
     clearCache();
     var clean = {
       baseUrl: normalizeBaseUrl(baseUrl),
       username: String(username || '').trim(),
       password: String(password || '').trim()
     };
+    memoryConfig = clean;
     try {
-      localStorage.setItem(DIRECT_KEY, JSON.stringify(clean));
+      localStorage.removeItem(LEGACY_DIRECT_KEY);
+      var key = await getOrCreateAesKey();
+      if (key) {
+        var iv = new Uint8Array(12);
+        window.crypto.getRandomValues(iv);
+        var ctBuf = await window.crypto.subtle.encrypt(
+          { name: 'AES-GCM', iv: iv },
+          key,
+          encodeUtf8(JSON.stringify(clean))
+        );
+        localStorage.setItem(
+          DIRECT_ENC_KEY,
+          JSON.stringify({ v: 2, iv: bytesToB64(iv), ct: bytesToB64(new Uint8Array(ctBuf)) })
+        );
+      }
     } catch (_e) {}
     return clean;
   }
 
   function clearConfig() {
     clearCache();
+    memoryConfig = null;
     try {
-      localStorage.removeItem(DIRECT_KEY);
+      localStorage.removeItem(LEGACY_DIRECT_KEY);
+      localStorage.removeItem(DIRECT_ENC_KEY);
     } catch (_e) {}
   }
 
@@ -241,7 +341,7 @@
     if (!probe || !probe.user_info || Number(probe.user_info.auth) !== 1) {
       throw new Error('Identifiants Xtream refusés par le fournisseur.');
     }
-    saveConfig(cleanUrl, u, p);
+    await saveConfig(cleanUrl, u, p);
     return { baseUrl: cleanUrl, status: probe.user_info.status || 'Active' };
   }
 
@@ -692,6 +792,7 @@
 
   window.TV2026Xtream = {
     normalizeBaseUrl: normalizeBaseUrl,
+    hydrateConfig: hydrateConfig,
     loadConfig: loadConfig,
     saveConfig: saveConfig,
     clearConfig: clearConfig,

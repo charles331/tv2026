@@ -483,11 +483,20 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
       throw new Error(`Unexpected URL: ${url}`)
     }
 
-    const win: Record<string, unknown> = { localStorage, fetch: mockFetch }
+    const win: Record<string, unknown> = {
+      localStorage,
+      fetch: mockFetch,
+      crypto: crypto.webcrypto
+    }
     const ctx = vm.createContext({
       window: win,
       localStorage,
       fetch: mockFetch,
+      TextEncoder,
+      TextDecoder,
+      Uint8Array,
+      btoa,
+      atob,
       setTimeout,
       clearTimeout,
       encodeURIComponent,

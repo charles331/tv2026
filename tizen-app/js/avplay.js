@@ -45,6 +45,19 @@
     return h > 0 ? ((h < 10 ? '0' : '') + h + ':' + mm + ':' + ss) : (mm + ':' + ss);
   }
 
+  function stripMarkup(input) {
+    var src = String(input || '');
+    var out = '';
+    var inTag = false;
+    for (var i = 0; i < src.length; i++) {
+      var ch = src.charAt(i);
+      if (ch === '<') { inTag = true; continue; }
+      if (ch === '>') { inTag = false; continue; }
+      if (!inTag) out += ch;
+    }
+    return out.trim();
+  }
+
   function showSpinner(text) {
     el('playerSpinnerTxt').textContent = text || 'Chargement…';
     el('playerSpinner').classList.remove('hidden');
@@ -205,7 +218,7 @@
       onsubtitlechange: function (_dur, text) {
         if (!state.active || seq !== state.playSeq) return;
         var box = el('subBox');
-        var clean = String(text || '').replace(/<[^>]+>/g, '').trim();
+        var clean = stripMarkup(text);
         if (clean && state.selectedSubIdx >= 0) {
           box.textContent = clean;
           box.classList.remove('hidden');

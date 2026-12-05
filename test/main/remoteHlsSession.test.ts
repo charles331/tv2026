@@ -355,9 +355,12 @@ describe('RemoteServer Safari HLS integration', () => {
 
   it('renders syntactically valid mobile app JS including Safari HLS controls', () => {
     const html = renderMobileAppHtml()
-    const match = /<script>([\s\S]*?)<\/script>/.exec(html)
-    expect(match?.[1]).toBeTruthy()
-    expect(() => new vm.Script(match![1]!)).not.toThrow()
+    const startTag = html.indexOf('<script')
+    const bodyStart = html.indexOf('>', startTag) + 1
+    const bodyEnd = html.indexOf('</script>', bodyStart)
+    expect(startTag).toBeGreaterThan(-1)
+    expect(bodyEnd).toBeGreaterThan(bodyStart)
+    expect(() => new vm.Script(html.slice(bodyStart, bodyEnd))).not.toThrow()
     expect(html).toContain('id="hlsSheet"')
     expect(html).toContain('/api/hls/start')
     expect(html).toContain('watchInSafari')
