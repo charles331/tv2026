@@ -12,7 +12,7 @@
  *    raw filesystem paths accepted from clients (media is played strictly by ID).
  *  - Power actions require `confirm: true` in the request body.
  */
-import { randomBytes } from 'crypto'
+import { createCipheriv, createHmac, randomBytes } from 'crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import type { AddressInfo } from 'net'
 import { extname } from 'path'
@@ -303,6 +303,9 @@ export interface RemoteServerDeps {
     acquire: () => Promise<LockToken>
     release: (token: LockToken) => void
   }
+
+  /** Optional Xtream credentials for AES-256-GCM auto-provisioning of Samsung TV Standalone Mode (Bearer-only). */
+  getXtreamCredentials?: () => { baseUrl: string; username: string; password: string } | null
 }
 
 interface ResolvedMediaDescriptor {
@@ -1290,8 +1293,12 @@ export class RemoteServer {
       return
     }
 
-    // POST /api/tizen/poll — Samsung Tizen TV heartbeat, player telemetry & instant command long-poll
+    // POST /api/tizen/poll — Samsung Tizen TV heartbeat, player telemetry & instant command long-poll (Bearer-only)
     if (method === 'POST' && path === '/api/tizen/poll') {
+      if (!isAuthorizedBearer(req.headers.authorization, pairingToken)) {
+        sendJson(res, 403, { error: 'Accès réservé au client TV Samsung appairé.' })
+        return
+      }
       const body = await readJsonBody(req)
       if (body.offline === true) {
         this.markTizenOffline()
@@ -1299,6 +1306,10 @@ export class RemoteServer {
         return
       }
       this.touchTizenClient(body.player)
+      if (body.telemetryOnly === true) {
+        sendJson(res, 200, { ok: true, commands: [] })
+        return
+      }
       const pending = this.drainTizenCommands()
       if (pending.length > 0) {
         sendJson(res, 200, { ok: true, commands: pending })
@@ -1351,6 +1362,44 @@ export class RemoteServer {
         truncated: result.truncated,
         guideFetchedAt: result.guideFetchedAt,
         guideProgrammes: result.guideProgrammes
+      })
+      return
+    }
+
+    // POST /api/tizen/direct-config — AES-256-GCM encrypted Xtream credentials for Samsung TV Standalone Mode (Bearer-only)
+    if (method === 'POST' && path === '/api/tizen/direct-config') {
+      if (!isAuthorizedBearer(req.headers.authorization, pairingToken)) {
+        sendJson(res, 403, { error: 'Accès réservé au client TV Samsung appairé.' })
+        return
+      }
+      const creds = deps.getXtreamCredentials?.() ?? null
+      if (!creds || !creds.baseUrl || !creds.username || !creds.password) {
+        sendJson(res, 200, { ok: true, available: false })
+        return
+      }
+      const key = createHmac('sha256', Buffer.from(deriveTizenOtaKey(pairingToken), 'utf8'))
+        .update('tv2026-tizen-direct-config-v1')
+        .digest()
+      const iv = randomBytes(12)
+      const cipher = createCipheriv('aes-256-gcm', key, iv)
+      const plaintext = Buffer.from(
+        JSON.stringify({
+          baseUrl: creds.baseUrl,
+          username: creds.username,
+          password: creds.password
+        }),
+        'utf8'
+      )
+      const enc = Buffer.concat([cipher.update(plaintext), cipher.final()])
+      const ctWithTag = Buffer.concat([enc, cipher.getAuthTag()])
+      sendJson(res, 200, {
+        ok: true,
+        available: true,
+        encrypted: {
+          v: 1,
+          iv: iv.toString('base64'),
+          ct: ctWithTag.toString('base64')
+        }
       })
       return
     }

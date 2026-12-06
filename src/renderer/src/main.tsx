@@ -1,6 +1,7 @@
 import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { api } from './lib/ipc'
 import { startRemote } from './lib/remote/RemoteRuntime'
 import './assets/main.css'
@@ -30,6 +31,8 @@ if (!container) throw new Error('#root element not found')
 
 createRoot(container).render(
   <React.StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </React.StrictMode>
 )

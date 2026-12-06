@@ -204,6 +204,9 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
       current: () => connectionLock.current(),
       acquire: () => connectionLock.acquire('playback'),
       release: (token) => connectionLock.release(token)
-    }
+    },
+
+    getXtreamCredentials: () =>
+      settingsRepo.getSettings().sourceType === 'xtream' ? credentials.getCredentials() : null
   })
 }

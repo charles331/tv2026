@@ -1,0 +1,3 @@
+* text=auto
+tizen-app/** text eol=lf
+scripts/*.sh text eol=lf

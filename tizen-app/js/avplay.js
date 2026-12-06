@@ -540,7 +540,7 @@
     if (!state.active || state.live) return;
     showOsd();
     var target = Math.max(0, Math.floor(targetSecs || 0));
-    if (state.durationSecs > 0) target = Math.min(state.durationSecs - 2, target);
+    if (state.durationSecs > 2) target = Math.min(state.durationSecs - 2, target);
 
     if (state.usingHls) {
       var curTrack = state.audioTracks[state.selectedAudioIdx];

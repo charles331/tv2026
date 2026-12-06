@@ -1005,4 +1005,168 @@ describe('Phone -> Samsung TV cast bridge & Guide TV search', () => {
     expect(html).toContain('/api/guide/search')
     expect(html).not.toMatch(/\bonerror\s*=\s*["']/i)
   })
+
+  it('auto-provisions encrypted Xtream credentials on POST /api/tizen/direct-config for Bearer TV clients only', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-tizen-direct-'))
+    tmpDirs.push(dir)
+    const server = new RemoteServer(dir, '127.0.0.1')
+    servers.push(server)
+    server.attach(
+      makeDeps({
+        getXtreamCredentials: () => ({
+          baseUrl: 'http://iptv.example.com:8080',
+          username: 'charles',
+          password: 'super-secret-password'
+        })
+      })
+    )
+    const status = await server.configure({ enabled: true, port: 0 })
+    const pairRes = await fetch(`${status.baseUrl}/pair-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: status.pairingPin, bearer: true })
+    })
+    const pairBody = (await pairRes.json()) as { sessionToken: string; otaKey: string }
+    const cookie = (pairRes.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+
+    // Cookie-only phone session MUST be rejected with 403
+    const cookieRes = await fetch(`${status.baseUrl}/api/tizen/direct-config`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: '{}'
+    })
+    expect(cookieRes.status).toBe(403)
+
+    // Bearer TV client receives AES-256-GCM ciphertext (never plaintext password)
+    const tvRes = await fetch(`${status.baseUrl}/api/tizen/direct-config`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${pairBody.sessionToken}`, 'Content-Type': 'application/json' },
+      body: '{}'
+    })
+    expect(tvRes.status).toBe(200)
+    const rawText = await tvRes.text()
+    expect(rawText).not.toContain('super-secret-password')
+    const data = JSON.parse(rawText) as {
+      ok: boolean
+      available: boolean
+      encrypted: { v: number; iv: string; ct: string }
+    }
+    expect(data.available).toBe(true)
+    expect(data.encrypted.v).toBe(1)
+
+    // Decrypt using WebCrypto subtle with domain-separated HMAC-SHA256 key (exact same path as tizen-app/js/xtream.js)
+    const hmacKey = await crypto.webcrypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(pairBody.otaKey),
+      { name: 'HMAC', hash: { name: 'SHA-256' } },
+      false,
+      ['sign']
+    )
+    const keyBytes = await crypto.webcrypto.subtle.sign(
+      'HMAC',
+      hmacKey,
+      new TextEncoder().encode('tv2026-tizen-direct-config-v1')
+    )
+    const aesKey = await crypto.webcrypto.subtle.importKey(
+      'raw',
+      keyBytes,
+      { name: 'AES-GCM' },
+      false,
+      ['decrypt']
+    )
+    const plainBuf = await crypto.webcrypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: Buffer.from(data.encrypted.iv, 'base64') },
+      aesKey,
+      Buffer.from(data.encrypted.ct, 'base64')
+    )
+    expect(JSON.parse(new TextDecoder().decode(plainBuf))).toEqual({
+      baseUrl: 'http://iptv.example.com:8080',
+      username: 'charles',
+      password: 'super-secret-password'
+    })
+  })
+
+  it('enforces Bearer-only on /api/tizen/poll, preserves queued commands on telemetryOnly, and hides direct-config when unavailable', async () => {
+    const { baseUrl, bearer, cookie } = await startAuthedServer({
+      getXtreamCredentials: () => null
+    })
+
+    // Cookie-only phone session MUST be rejected on /api/tizen/poll
+    const cookiePoll = await fetch(`${baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ waitMs: 0 })
+    })
+    expect(cookiePoll.status).toBe(403)
+
+    // TV comes online
+    expect(
+      (
+        await fetch(`${baseUrl}/api/tizen/poll`, {
+          method: 'POST',
+          headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ waitMs: 0 })
+        })
+      ).status
+    ).toBe(200)
+
+    // direct-config returns available: false when PC has no Xtream credentials (e.g. M3U mode)
+    const noDirectRes = await fetch(`${baseUrl}/api/tizen/direct-config`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: '{}'
+    })
+    expect(noDirectRes.status).toBe(200)
+    expect(await noDirectRes.json()).toEqual({ ok: true, available: false })
+
+    // Phone enqueues a command, then TV pushes telemetryOnly=true -> command MUST NOT be drained
+    expect(
+      (
+        await fetch(`${baseUrl}/api/nav`, {
+          method: 'POST',
+          headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target: 'samsung', action: 'ok' })
+        })
+      ).status
+    ).toBe(200)
+
+    const teleRes = await fetch(`${baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        telemetryOnly: true,
+        waitMs: 0,
+        player: { active: true, state: 'paused', title: 'Test', positionSecs: 42, durationSecs: 100 }
+      })
+    })
+    expect(teleRes.status).toBe(200)
+    expect(((await teleRes.json()) as { commands: unknown[] }).commands).toEqual([])
+
+    // Regular poll still receives the queued command!
+    const drainRes = await fetch(`${baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ waitMs: 0 })
+    })
+    expect(((await drainRes.json()) as { commands: unknown[] }).commands).toEqual([
+      { type: 'nav', action: 'ok' }
+    ])
+  })
+
+  it('produces identical Tizen OTA bundle hashes across CRLF and LF line endings', () => {
+    const lfBundle = loadTizenOtaBundle()
+    expect(lfBundle).not.toBeNull()
+
+    const crlfDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-tizen-crlf-'))
+    tmpDirs.push(crlfDir)
+    fs.mkdirSync(path.join(crlfDir, 'css'), { recursive: true })
+    fs.mkdirSync(path.join(crlfDir, 'js'), { recursive: true })
+    const srcDir = path.resolve(process.cwd(), 'tizen-app')
+    for (const rel of ['index.html', 'css/app.css', 'js/xtream.js', 'js/api.js', 'js/avplay.js', 'js/app.js']) {
+      const content = fs.readFileSync(path.join(srcDir, rel), 'utf8').replace(/\r?\n/g, '\r\n')
+      fs.writeFileSync(path.join(crlfDir, rel), content, 'utf8')
+    }
+    const crlfBundle = loadTizenOtaBundle(crlfDir)
+    expect(crlfBundle?.hash).toBe(lfBundle?.hash)
+  })
 })

@@ -142,6 +142,8 @@
     window.__TV2026_OTA_UPDATED__ = Boolean(wasUpdated);
     window.__TV2026_APP_BOOTED__ = false;
 
+    var root = document.getElementById('tv2026Root');
+    var origRootHtml = root ? root.innerHTML : '';
     try {
       var baseCss = document.getElementById('tv2026BaseCss');
       if (baseCss) baseCss.disabled = true;
@@ -153,7 +155,6 @@
       style.textContent = bundle.css;
       document.head.appendChild(style);
 
-      var root = document.getElementById('tv2026Root');
       if (!root) throw new Error('Missing root');
       root.innerHTML = bundle.bodyHtml;
 
@@ -184,6 +185,7 @@
         if (bCss) bCss.disabled = false;
         var oStyle = document.getElementById('tv2026OtaCss');
         if (oStyle && oStyle.parentNode) oStyle.parentNode.removeChild(oStyle);
+        if (root && origRootHtml) root.innerHTML = origRootHtml;
         loadEmbeddedSequential(0);
       }
     }
@@ -240,6 +242,18 @@
   }
 
   (async function start() {
+    // 0. Local desktop browser preview (unstamped dev copy served on localhost/127.0.0.1):
+    // boot live local source files directly instead of pulling an older OTA bundle from the PC.
+    if (
+      typeof window.location === 'object' &&
+      window.location &&
+      (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost') &&
+      EMBEDDED_HASH === '__TV2026_EMBEDDED_HASH__'
+    ) {
+      loadEmbeddedSequential(0);
+      return;
+    }
+
     // 1. Crash-loop protection: if a previous OTA boot did not finish cleanly,
     // blacklist that hash and immediately boot the safe embedded .wgt copy.
     var bootingHash = safeGet(BOOTING_KEY);

@@ -1,6 +1,6 @@
-# Installer TV2026 sur une TV Samsung (Tizen 5.5 — ex. Samsung 7 Series 50" / TU7000)
+# Installer TV2026 sur une TV Samsung (Tizen 5.0+)
 
-Ce guide explique comment installer le client dédié **TV2026** directement sur votre téléviseur Samsung **Tizen 5.5** (modèles 2020 **TU7000 / TU7100**, firmware `T-KTSU2DEUC`, ou tout téléviseur Samsung Tizen 5.0+) pour lire vos films téléchargés, vos séries et vos chaînes en direct directement avec la télécommande Samsung.
+Ce guide explique comment installer le client dédié **TV2026** directement sur votre téléviseur Samsung **Tizen 5.0+** (modèles 2019 et suivants) pour lire vos films téléchargés, vos séries et vos chaînes en direct directement avec la télécommande Samsung.
 
 ---
 
@@ -23,7 +23,7 @@ Vous pouvez basculer ou **Reconnecter au PC** en 1 clic depuis le menu latéral 
 Pour que la TV retrouve toujours le PC sans ressaisir l’adresse :
 1. Ouvrez l’interface d’administration de votre box (Proximus / Livebox / Freebox / Bbox).
 2. Allez dans **Réseau local → DHCP statique / Baux statiques**.
-3. Associez l’adresse MAC de votre PC Windows à son IP actuelle (par exemple **`192.168.1.54`**).
+3. Associez l’adresse MAC de votre PC Windows à son IP actuelle (par exemple **`192.168.1.50`**).
 
 ### 2. Configurer TV2026 sur le PC
 Dans **TV2026 → Réglages → Application → Télécommande sur téléphone** :
@@ -51,7 +51,7 @@ New-NetFirewallRule -DisplayName "TV2026 Serveur Local" -Direction Inbound -Prot
    - Sur une télécommande Samsung Smart Remote sans pavé numérique : appuyez sur la touche **`123`** pour afficher les chiffres à l’écran, puis cliquez **`1` `2` `3` `4` `5`**.
 4. Une fenêtre **Developer mode** s’ouvre :
    - Passez **Developer mode** sur **ON**.
-   - Dans **Host PC IP**, saisissez l’IP de votre PC Windows (ex. **`192.168.1.54`**).
+   - Dans **Host PC IP**, saisissez l’IP de votre PC Windows (ex. **`192.168.1.50`**).
    - Validez avec **OK**.
 5. **Redémarrez complètement la TV** (obligatoire !) :
    - Maintenez la touche **Power** de la télécommande enfoncée pendant ~5 secondes jusqu’à l’apparition du logo **Samsung** (ou débranchez la TV 10 secondes puis rebranchez).
@@ -63,34 +63,39 @@ New-NetFirewallRule -DisplayName "TV2026 Serveur Local" -Direction Inbound -Prot
 
 Samsung impose que toute application installée sur un téléviseur soit signée avec un **certificat développeur Samsung gratuit** lié à l’identifiant matériel (DUID) de votre TV.
 
-### Méthode recommandée sur Windows : Tizen Studio
+### Méthode recommandée sur Windows : Extension Tizen pour VS Code + CLI (`tz` / `sdb`)
 
-1. **Installer Tizen Studio** :
-   - Téléchargez **Tizen Studio with IDE installer** (gratuit) depuis [developer.tizen.org](https://developer.tizen.org/development/tizen-studio/download).
-   - À la fin de l’installation, **Package Manager** s’ouvre automatiquement :
-     - Dans l’onglet **Main SDK**, installez **Tizen SDK tools** (déjà coché).
-     - Dans l’onglet **Extension SDK**, installez **TV Extensions** (version 5.5 ou supérieure) et **Samsung Certificate Extension**.
+1. **Installer les outils Tizen (gratuit)** :
+   - Installez l’extension officielle **Tizen** dans **Visual Studio Code** (elle installe automatiquement `sdb`, `tz` et `Certificate Manager` dans `%USERPROFILE%\.tizen-extension-platform\server\sdktools\data\tools\`).
+   - *(Alternative classique : **Tizen Studio** depuis [developer.tizen.org](https://developer.tizen.org/development/tizen-studio/download).)*
 
-2. **Connecter Tizen Studio à votre TV Samsung** :
-   - Ouvrez **Tizen Studio → Tools → Device Manager**.
-   - Cliquez sur l’icône **Remote Device Manager** (en haut à droite) → **+** :
-     - Name : `Samsung-Salon`
-     - IP : l’adresse IP de votre TV (ex. `192.168.1.42`)
-     - Port : `26101`
-   - Activez le bouton **ON** à côté de `Samsung-Salon`. La TV apparaît dans Device Manager.
+2. **Connecter votre PC à la TV Samsung et récupérer son DUID** (dans PowerShell) :
+   ```powershell
+   $sdb = "$env:USERPROFILE\.tizen-extension-platform\server\sdktools\data\tools\sdb.exe"
+   & $sdb connect 192.168.1.42
+   & $sdb -s 192.168.1.42:26101 shell 0 getduid
+   ```
 
 3. **Créer votre certificat Samsung (valable 1 an)** :
-   - Ouvrez **Tizen Studio → Tools → Certificate Manager**.
-   - Cliquez sur **+** → choisissez **Samsung** (très important : *pas* « Tizen »).
-   - Type d’appareil : **TV**.
-   - Nom du profil : par exemple `TV2026Cert`.
-   - Créez un nouveau **Author Certificate** (connectez-vous avec votre compte Samsung gratuit).
-   - Créez un nouveau **Distributor Certificate** : le **DUID** de votre TV connectée est rempli automatiquement ! Validez **Finish**.
+   - Gardez **VS Code ouvert** (le serveur Tizen en arrière-plan dépend de VS Code).
+   - Ouvrez la palette (`Ctrl + Shift + P`) → **`Certificate Manager`**.
+   - Cliquez sur **+** → choisissez **Samsung** (très important : *pas* « Tizen ») → **TV**.
+   - Nom du profil : par exemple `TV2026`.
+   - Créez un **Author Certificate** (connectez-vous avec votre compte Samsung gratuit).
+   - Créez un **Distributor Certificate** (**Public**), ajoutez le **DUID** récupéré à l’étape 2 → **Finish**.
 
-4. **Importer et installer le dossier `tizen-app/`** :
-   - Dans Tizen Studio : **File → Import → Tizen → Tizen Project → Root directory** → sélectionnez le dossier `tizen-app` de ce dépôt.
-   - Faites un clic droit sur le projet **TV2026** → **Run As → Tizen Web Application**.
-   - Tizen Studio signe automatiquement l’app avec `TV2026Cert` et l’installe sur la TV en 5 secondes ! L’app **TV2026** se lance immédiatement à l’écran.
+4. **Générer, signer et installer `TV2026.wgt`** :
+   ```powershell
+   # Génère le paquet brut tizen-app/dist/TV2026.wgt
+   npm run tizen:package
+
+   # Signe, installe et lance TV2026 sur la TV
+   $tz  = "$env:USERPROFILE\.tizen-extension-platform\server\sdktools\data\tools\tizen-core\tz.exe"
+   $sdb = "$env:USERPROFILE\.tizen-extension-platform\server\sdktools\data\tools\sdb.exe"
+   & $tz pack -t wgt -s TV2026 -b "tizen-app\dist\TV2026.wgt" -o "TV2026-signed.wgt"
+   & $tz install -p "TV2026-signed.wgt" -e "192.168.1.42:26101"
+   & $sdb -s 192.168.1.42:26101 shell 0 execute TV2026App0.TV2026
+   ```
 
 ### Méthode alternative en ligne de commande (Linux / WSL2 / Git Bash)
 
@@ -110,12 +115,11 @@ npm run tizen:package
 
 1. Sur la TV Samsung, ouvrez l’application **TV2026** (dans **Apps**, puis vous pouvez l’épingler à l’écran d’accueil).
 2. **Onglet « 🖥 Serveur PC TV2026 (recommandé) »** :
-   - Saisissez l’**adresse IP du PC** (ex. `192.168.1.54`), laissez le port **`8765`**, puis entrez le **code PIN à 6 chiffres** affiché dans **TV2026 → Réglages → Application → Télécommande sur téléphone**.
+   - Saisissez l’**adresse IP du PC** (ex. `192.168.1.50`), laissez le port **`8765`**, puis entrez le **code PIN à 6 chiffres** affiché dans **TV2026 → Réglages → Application → Télécommande sur téléphone**.
    - Cliquez **Connecter au PC**.
-3. **Onglet « ⚡ Mode Autonome (PC éteint) »** *(optionnel mais recommandé pour regarder PC éteint)* :
-   - Ouvrez **⚙ Connexion → Mode Autonome (PC éteint)**.
-   - Saisissez l’**adresse serveur Xtream**, votre **identifiant** et votre **mot de passe** *(astuce : avec l’app gratuite Samsung SmartThings sur votre iPhone, le clavier du téléphone s’ouvre automatiquement pour coller l’URL en 2 secondes !)*
-   - Cliquez **Tester & Activer le mode autonome**.
+   - **Bonus automatique** : dès la connexion au PC réussie, vos accès Xtream sont synchronisés automatiquement (chiffrés en AES-256-GCM) pour que le **Mode Autonome (PC éteint)** fonctionne tout seul sans rien ressaisir !
+3. **Onglet « ⚡ Mode Autonome (PC éteint — sans PC) »** :
+   - Si vous utilisez la TV sans jamais la connecter à un PC, ouvrez **⚙ Connexion → Mode Autonome** et saisissez manuellement votre serveur Xtream, identifiant et mot de passe.
 4. **Au quotidien** : à chaque lancement, la TV vérifie en 2 secondes si le PC est allumé. Si oui → mode PC complet ; sinon → bascule automatique en mode autonome IPTV !
 
 ---
