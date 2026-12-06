@@ -1110,8 +1110,8 @@ export function SettingsScreen({
       <section className="rounded-xl border border-white/10 bg-surface-raised p-5">
         <h2 className="text-base font-medium text-gray-100">Catalogue</h2>
         <p className="mt-1 text-xs text-gray-500">
-          Récupère les catégories et l’ensemble des films (~26 680) depuis le fournisseur vers le
-          cache local. L’opération peut durer plusieurs minutes.
+          Récupère les catégories et l’ensemble des films depuis votre fournisseur vers le cache
+          local. L’opération peut durer plusieurs minutes selon la taille du catalogue.
         </p>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <Button
@@ -1516,6 +1516,26 @@ export function SettingsScreen({
               : `Afficher les versions précédentes (${CHANGELOG.length - RECENT_VERSIONS})`}
           </Button>
         )}
+      </section>
+      )}
+
+      {/* Mentions légales & Confidentialité */}
+      {tab === 'application' && (
+      <section className="rounded-xl border border-white/10 bg-surface-raised p-5">
+        <h2 className="text-base font-medium text-gray-100">
+          Mentions légales &amp; Confidentialité
+        </h2>
+        <p className="mt-1.5 text-xs leading-relaxed text-gray-400">
+          <strong>TV2026</strong> est un lecteur multimédia générique (Xtream Codes &amp; M3U) :
+          l’application ne fournit, n’héberge ni ne recommande aucun flux, chaîne ou contenu. Chaque
+          utilisateur est responsable des sources qu’il configure.
+        </p>
+        <p className="mt-2 text-xs leading-relaxed text-gray-500">
+          Aucune télémétrie ni donnée personnelle n’est collectée ou envoyée à un serveur tiers :
+          vos identifiants restent chiffrés localement sur votre appareil, et les échanges réseau se
+          limitent à votre fournisseur, à TMDB (si vous renseignez une clé) et à votre réseau local
+          (télécommande téléphone / TV Samsung).
+        </p>
       </section>
       )}
 

@@ -217,7 +217,7 @@
     getMode: function () { return runtimeMode; },
     isDirectMode: function () { return runtimeMode === 'direct'; },
     setMode: function (m) { runtimeMode = (m === 'direct') ? 'direct' : 'pc'; },
-    get: function (path) { return request(path); },
+    get: function (path, timeoutMs) { return request(path, { timeoutMs: timeoutMs }); },
     post: function (path, body, timeoutMs) {
       return request(path, { method: 'POST', body: body, timeoutMs: timeoutMs });
     }

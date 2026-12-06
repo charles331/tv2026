@@ -31,6 +31,30 @@ distribué est disponible aux liens ci-dessus.
 
 ---
 
+## FFmpeg & ffprobe (remux HLS / conversion audio) — GPLv3
+
+L’installeur Windows embarque **FFmpeg** (`ffmpeg.exe` et `ffprobe.exe`) pour
+l’analyse des pistes audio (détection DTS/TrueHD sur TV Samsung) et le remuxage
+HLS à la volée (lecture sur Safari iPhone et conversion audio TV). **FFmpeg n’est
+PAS couvert par la licence MIT de TV2026** : il est distribué **tel quel, comme
+exécutable séparé** invoqué en sous-processus au runtime (aucune liaison
+statique ou dynamique), sous licence **GNU GPLv3**.
+
+- Site / sources FFmpeg : <https://ffmpeg.org> — code source : <https://github.com/FFmpeg/FFmpeg>
+- Les binaires Windows embarqués (`ffmpeg-n8.1.4-...-win64-gpl-8.1.zip`, vérifiés
+  par SHA-256 dans les workflows CI/Release) proviennent des builds officiels
+  **FFmpeg-Builds** : <https://github.com/FFmpeg-Builds/FFmpeg-Builds> (qui
+  publient les scripts de build et les sources correspondantes).
+- Le texte de licence (`FFMPEG-LICENSE.txt`) est inclus dans l’installeur Windows
+  dans `resources/bin/` aux côtés des binaires.
+- Sous Linux (`.deb`), `ffmpeg` n’est pas embarqué : il est installé séparément
+  par le gestionnaire de paquets (`Recommends: mpv, ffmpeg`).
+
+Conformément à la GPLv3, le code source correspondant aux binaires distribués
+est disponible aux liens ci-dessus.
+
+---
+
 ## TMDB (notes des films) — attribution requise
 
 La fonctionnalité de note communautaire utilise l'API de **The Movie Database

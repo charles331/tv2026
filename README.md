@@ -1,13 +1,10 @@
 # TV2026
 
-Application de bureau (**Windows** et **Linux**) pour parcourir, **télécharger** et lire les films
-à la demande (VOD) d'un abonnement **IPTV de type Xtream Codes**.
+Lecteur multimédia et gestionnaire de téléchargements hors-ligne (**Windows** et **Linux**)
+pour sources **Xtream Codes** et **playlists M3U**, accompagné d’une **télécommande / lecteur PWA mobile (iPhone / Android)** et d’un **client TV Samsung (Tizen 5.0+)**.
 
-Conçue autour d'un besoin simple : pouvoir **télécharger un film** pour le regarder
-hors-ligne, plutôt que de dépendre du streaming.
-
-> Construite avec Electron + React + TypeScript. Voir [`PLAN.md`](PLAN.md) et
-> [`ARCHITECTURE.md`](ARCHITECTURE.md) pour les détails techniques.
+> Construit avec Electron + React + TypeScript. Voir [`ARCHITECTURE.md`](ARCHITECTURE.md),
+> [`PRIVACY.md`](PRIVACY.md) et [`THIRD-PARTY.md`](THIRD-PARTY.md).
 
 ---
 
@@ -39,22 +36,15 @@ consultez un professionnel du droit.*
 
 ## Fonctionnalités
 
-- 🔐 Connexion à un panel Xtream Codes (identifiants **chiffrés** localement, jamais
-  stockés en clair).
-- 🎬 **Films (VOD)** : catégories, recherche, posters, fiches détaillées
-  (synopsis, casting, bande-annonce).
-- 📺 **Séries** : navigation par catégories, fiche série avec **saisons et
-  épisodes**, lecture et téléchargement **par épisode**.
-- 📡 **Direct (TV)** : chaînes par catégories, **guide des programmes (EPG)**
-  en cours / à suivre, lecture en direct.
-- ⭐ **Notes** : note du fournisseur + (optionnel) **note TMDB en direct** et
-  **lien IMDb** sur les fiches films (nécessite une clé API TMDB gratuite).
-- ⬇️ **Téléchargement** de films et d'épisodes : file d'attente, **reprise après
-  coupure**, progression temps réel (vitesse / ETA), nommage propre des fichiers.
-- ▶️ Lecture via **mpv** (fichier téléchargé hors-ligne, ou streaming direct).
-- 🔄 **Mises à jour intégrées** de l'application (via GitHub Releases) :
-  notification quand une version est disponible, téléchargement et installation
-  **à votre demande** + bouton « Vérifier les mises à jour ».
+- 🔐 **Xtream Codes & Playlists M3U** : identifiants **chiffrés** localement via le trousseau OS (`safeStorage`), jamais stockés en clair.
+- 🎬 **Films (VOD)** : catégories, tri, recherche rapide, posters, fiches détaillées (synopsis, casting, bande-annonce, note TMDB & lien IMDb optionnels).
+- 📺 **Séries** : saisons et épisodes, lecture et téléchargement par épisode ou par saison.
+- 📡 **Direct (TV) & Guide TV (EPG)** : chaînes par catégories, programme en cours / à suivre et **recherche plein texte dans le guide TV**.
+- ⬇️ **Téléchargement hors-ligne** : file d’attente séquentielle, reprise après coupure, gestion de la bibliothèque locale.
+- 📱 **Télécommande & lecteur mobile (PWA iPhone / Android)** : appairage par QR code ou code PIN à 6 chiffres, lecteur Safari HLS intégré (avec repli VLC), recherche dans le Guide TV, lancement et pilotage direct sur la **TV Samsung**, le **PC** ou le **téléphone**.
+- 📺 **Client TV Samsung (Tizen 5.0+)** : lecture 4K HDR native (`webapis.avplay`), conversion audio DTS/TrueHD automatique via le PC, mode hybride (PC + mode autonome PC éteint auto-configuré), mises à jour automatiques OTA depuis le PC. *(Installation par sideload développeur — voir [`docs/samsung-tizen-install.md`](docs/samsung-tizen-install.md).)*
+- ▶️ **Lecture PC via mpv** et remux HLS / audio via **FFmpeg** (embarqués sous Windows, voir [`THIRD-PARTY.md`](THIRD-PARTY.md)).
+- 🔄 **Mises à jour intégrées** de l’application (via GitHub Releases) sur demande de l’utilisateur.
 
 > ℹ️ **Contrainte importante** : la plupart des abonnements n'autorisent
 > **qu'une seule connexion simultanée**. L'app en tient compte : les

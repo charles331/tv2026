@@ -488,13 +488,33 @@
     var page = Math.max(1, Number(qs.page) || 1);
     var pageSize = Math.max(1, Math.min(100, Number(qs.pageSize) || 36));
     var catId = qs.categoryId || '';
+    var sortBy = qs.sortBy || '';
+    var sortDir = qs.sortDir === 'asc' ? 1 : -1;
 
     await ensureKindLoaded(cfg, kind);
     var all = kind === 'movie' ? cache.movies : kind === 'series' ? cache.series : cache.live;
     var cats = kind === 'movie' ? cache.moviesCats : kind === 'series' ? cache.seriesCats : cache.liveCats;
     var filtered = catId
       ? all.filter(function (it) { return it.categoryId === catId; })
-      : all;
+      : all.slice();
+
+    if (sortBy === 'name') {
+      filtered.sort(function (a, b) {
+        return String(a.title || '').localeCompare(String(b.title || '')) * sortDir;
+      });
+    } else if (sortBy === 'rating') {
+      filtered.sort(function (a, b) {
+        return ((Number(a.rating) || 0) - (Number(b.rating) || 0)) * sortDir;
+      });
+    } else if (sortBy === 'year') {
+      filtered.sort(function (a, b) {
+        return ((Number(a.year) || 0) - (Number(b.year) || 0)) * sortDir;
+      });
+    } else if (sortBy === 'addedAt' || sortBy === 'lastModified') {
+      filtered.sort(function (a, b) {
+        return ((Number(a.added) || 0) - (Number(b.added) || 0)) * sortDir;
+      });
+    }
 
     var start = (page - 1) * pageSize;
     return {
@@ -524,7 +544,7 @@
     return {
       id: id,
       title: title,
-      image: info.movie_image || info.cover_big || (item ? item.image : null),
+      image: sanitizeImgUrl(info.movie_image || info.cover_big, cfg) || (item ? item.image : null),
       year: extractYear(title, info.releasedate || info.year || (item ? item.year : null)),
       genre: info.genre || null,
       rating: toNum(info.rating || (item ? item.rating : 0)),
@@ -544,13 +564,14 @@
     var raw = await callXtream(cfg, 'get_series_info', { series_id: id }, 20000);
     var info = (raw && raw.info && typeof raw.info === 'object') ? raw.info : {};
     var rawEps = (raw && raw.episodes && typeof raw.episodes === 'object') ? raw.episodes : {};
-    var cover = info.cover || (item ? item.image : null);
+    var cover = sanitizeImgUrl(info.cover, cfg) || (item ? item.image : null);
     if (cover) cache.seriesCoverById[id] = cover;
 
     var seasonKeys = Object.keys(rawEps).sort(function (a, b) { return Number(a) - Number(b); });
     var seasons = [];
     for (var i = 0; i < seasonKeys.length; i++) {
-      var sn = Number(seasonKeys[i]) || (i + 1);
+      var rawSn = Number(seasonKeys[i]);
+      var sn = isFinite(rawSn) ? rawSn : (i + 1);
       var arr = Array.isArray(rawEps[seasonKeys[i]]) ? rawEps[seasonKeys[i]] : [];
       var eps = [];
       for (var j = 0; j < arr.length; j++) {
@@ -790,11 +811,60 @@
     throw new Error('Action non supportée en mode autonome.');
   }
 
+  async function importEncryptedFromPc(box, otaKey) {
+    if (
+      !box ||
+      typeof box.iv !== 'string' ||
+      typeof box.ct !== 'string' ||
+      typeof otaKey !== 'string' ||
+      otaKey.length < 32 ||
+      !window.crypto ||
+      !window.crypto.subtle
+    ) {
+      return { ok: false, changed: false, hadBefore: false };
+    }
+    try {
+      var hmacKey = await window.crypto.subtle.importKey(
+        'raw',
+        encodeUtf8(otaKey),
+        { name: 'HMAC', hash: { name: 'SHA-256' } },
+        false,
+        ['sign']
+      );
+      var keyBytes = await window.crypto.subtle.sign(
+        'HMAC',
+        hmacKey,
+        encodeUtf8('tv2026-tizen-direct-config-v1')
+      );
+      var key = await window.crypto.subtle.importKey('raw', keyBytes, { name: 'AES-GCM' }, false, ['decrypt']);
+      var plainBuf = await window.crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: b64ToBytes(box.iv) },
+        key,
+        b64ToBytes(box.ct)
+      );
+      var parsed = JSON.parse(decodeUtf8(plainBuf));
+      if (!isValidConfigObj(parsed)) return { ok: false, changed: false, hadBefore: false };
+      var normUrl = normalizeBaseUrl(parsed.baseUrl);
+      var normUser = String(parsed.username).trim();
+      var normPass = String(parsed.password || '').trim();
+      var prev = loadConfig();
+      var hadBefore = Boolean(prev);
+      var changed = !prev || prev.baseUrl !== normUrl || prev.username !== normUser || prev.password !== normPass;
+      if (changed) {
+        await saveConfig(normUrl, normUser, normPass);
+      }
+      return { ok: true, changed: changed, hadBefore: hadBefore };
+    } catch (_e) {
+      return { ok: false, changed: false, hadBefore: false };
+    }
+  }
+
   window.TV2026Xtream = {
     normalizeBaseUrl: normalizeBaseUrl,
     hydrateConfig: hydrateConfig,
     loadConfig: loadConfig,
     saveConfig: saveConfig,
+    importEncryptedFromPc: importEncryptedFromPc,
     clearConfig: clearConfig,
     clearCache: clearCache,
     testAndSave: testAndSave,

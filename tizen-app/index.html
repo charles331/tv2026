@@ -17,7 +17,7 @@
         <img src="icon.png" alt="TV2026" class="pair-logo" />
         <div>
           <h1>TV2026 sur Samsung TV</h1>
-          <p class="muted">Connectez votre TV au serveur TV2026 allumé sur votre PC (même réseau).</p>
+          <p class="muted">Connectez votre TV au serveur TV2026 sur votre PC, ou utilisez vos propres accès Xtream en mode autonome. TV2026 est un lecteur multimédia vide et ne fournit aucun contenu.</p>
         </div>
       </div>
 
@@ -101,6 +101,7 @@
         <button type="button" class="nav-btn focusable" data-sec="movies">🎬 Films</button>
         <button type="button" class="nav-btn focusable" data-sec="series">📺 Séries</button>
         <button type="button" class="nav-btn focusable" data-sec="live">📡 Direct</button>
+        <button type="button" class="nav-btn focusable" data-sec="guide">📅 Guide TV</button>
         <button type="button" class="nav-btn focusable" data-sec="favorites">★ Favoris</button>
         <button type="button" class="nav-btn focusable" data-sec="search">🔍 Recherche</button>
         <button type="button" class="nav-btn focusable" data-sec="settings">⚙ Connexion</button>
@@ -124,6 +125,11 @@
   <!-- Detail Overlay (Movie or Series) -->
   <section id="detailOverlay" class="overlay hidden" aria-label="Fiche média">
     <div class="detail-panel" id="detailPanel"></div>
+  </section>
+
+  <!-- Category Picker Overlay (3-column D-pad grid + quick filter) -->
+  <section id="catOverlay" class="overlay hidden" aria-label="Choisir une catégorie">
+    <div class="cat-panel" id="catPanel"></div>
   </section>
 
   <!-- Fullscreen Video Player Overlay (Samsung AVPlay + HTML5 fallback) -->

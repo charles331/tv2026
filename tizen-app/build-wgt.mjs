@@ -220,8 +220,9 @@ export function validateTizenApp(appDir = APP_DIR) {
     entries.push({ name: rel, data, mtime: stat.mtime })
   }
 
-  // Compute deterministic OTA content hash matching src/main/remoteServer/tizenBundle.ts
-  const byName = new Map(entries.map((e) => [e.name, e.data.toString('utf8')]))
+  // Compute deterministic OTA content hash matching src/main/remoteServer/tizenBundle.ts (LF-normalized)
+  const normLf = (s) => String(s || '').replace(/\r\n/g, '\n')
+  const byName = new Map(entries.map((e) => [e.name, normLf(e.data.toString('utf8'))]))
   const idxHtml = byName.get('index.html') || ''
   const sIdx = idxHtml.indexOf(ROOT_START)
   const eIdx = idxHtml.indexOf(ROOT_END)

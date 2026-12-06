@@ -81,6 +81,10 @@ export function signTizenOtaBundle(
     .digest('hex')
 }
 
+function normalizeLf(s: string): string {
+  return s.replace(/\r\n/g, '\n')
+}
+
 /**
  * Load the strict allowlisted Tizen 5.5 web client assets for OTA delivery over LAN.
  * Read fresh on request (<1 ms for ~60 KB) so local updates take effect immediately.
@@ -89,15 +93,15 @@ export function loadTizenOtaBundle(explicitDir?: string): TizenOtaBundle | null 
   const dir = resolveTizenAppDir(explicitDir)
   if (!dir) return null
   try {
-    const indexHtml = readFileSync(join(dir, 'index.html'), 'utf8')
+    const indexHtml = normalizeLf(readFileSync(join(dir, 'index.html'), 'utf8'))
     const bodyHtml = extractTizenBodyHtml(indexHtml)
     if (!bodyHtml) return null
-    const css = readFileSync(join(dir, 'css', 'app.css'), 'utf8')
+    const css = normalizeLf(readFileSync(join(dir, 'css', 'app.css'), 'utf8'))
     const scripts = {
-      xtream: readFileSync(join(dir, 'js', 'xtream.js'), 'utf8'),
-      api: readFileSync(join(dir, 'js', 'api.js'), 'utf8'),
-      avplay: readFileSync(join(dir, 'js', 'avplay.js'), 'utf8'),
-      app: readFileSync(join(dir, 'js', 'app.js'), 'utf8')
+      xtream: normalizeLf(readFileSync(join(dir, 'js', 'xtream.js'), 'utf8')),
+      api: normalizeLf(readFileSync(join(dir, 'js', 'api.js'), 'utf8')),
+      avplay: normalizeLf(readFileSync(join(dir, 'js', 'avplay.js'), 'utf8')),
+      app: normalizeLf(readFileSync(join(dir, 'js', 'app.js'), 'utf8'))
     }
     const hash = computeTizenBundleHash({ css, bodyHtml, scripts })
     return { hash, css, bodyHtml, scripts }

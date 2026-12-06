@@ -1,7 +1,7 @@
 {
   "name": "tv2026",
   "version": "0.1.1",
-  "description": "IPTV VOD movie downloader & player (Xtream Codes) — Electron desktop app",
+  "description": "IPTV media player & local downloader (Xtream Codes & M3U) with iPhone PWA remote and Samsung Tizen TV client",
   "author": "charles331",
   "license": "MIT",
   "private": true,

@@ -3,6 +3,8 @@
   var S = {
     section: 'library',
     selectedCat: '',
+    selectedCats: { movies: '', series: '', live: '' },
+    sort: { movies: 'addedAt:desc', series: 'lastModified:desc', live: 'number:asc' },
     categories: [],
     items: [],
     total: 0,
@@ -11,12 +13,34 @@
     resume: null,
     favorites: null,
     searchQuery: '',
+    guideQuery: '',
+    searchMode: 'all',
     detailOpen: false,
+    catOpen: false,
     loadSeq: 0,
     detailSeq: 0,
     searchSeq: 0,
     lastGridFocus: null,
     activePairInput: 'pairPin'
+  };
+
+  var SORT_OPTIONS = {
+    movies: [
+      ['addedAt:desc', 'Récents'],
+      ['rating:desc', 'Mieux notés'],
+      ['year:desc', 'Par année'],
+      ['name:asc', 'Titre A→Z']
+    ],
+    series: [
+      ['lastModified:desc', 'Récents'],
+      ['rating:desc', 'Mieux notées'],
+      ['year:desc', 'Par année'],
+      ['name:asc', 'Titre A→Z']
+    ],
+    live: [
+      ['number:asc', 'Ordre'],
+      ['name:asc', 'Nom A→Z']
+    ]
   };
 
   function el(id) { return document.getElementById(id); }
@@ -73,6 +97,7 @@
   /* --- Spatial D-Pad navigation --- */
   function getActiveScope() {
     if (window.TV2026Player.isActive()) return el('playerOsd');
+    if (S.catOpen) return el('catOverlay');
     if (S.detailOpen) return el('detailOverlay');
     if (!el('pairScreen').classList.contains('hidden')) return el('pairScreen');
     return el('appShell');
@@ -145,9 +170,11 @@
   }
 
   function showPairScreen(errMsg, initialTab) {
+    S.catOpen = false;
     S.detailOpen = false;
     S.detailSeq++;
     S.loadSeq++;
+    el('catOverlay').classList.add('hidden');
     el('detailOverlay').classList.add('hidden');
     el('appShell').classList.add('hidden');
     el('pairScreen').classList.remove('hidden');
@@ -204,6 +231,38 @@
     }
   }
 
+  var DIRECT_OPTOUT_KEY = 'tv2026_tizen_direct_optout_v1';
+
+  async function syncDirectConfigFromPc(force) {
+    if (window.TV2026Api.isDirectMode() || !window.TV2026Xtream || !window.TV2026Xtream.importEncryptedFromPc) {
+      return;
+    }
+    var cfg = window.TV2026Api.loadConfig();
+    if (!cfg || !cfg.otaKey) return;
+    if (force) {
+      try { localStorage.removeItem(DIRECT_OPTOUT_KEY); } catch (_e) {}
+    } else {
+      try {
+        if (localStorage.getItem(DIRECT_OPTOUT_KEY) === '1') return;
+      } catch (_e2) {}
+    }
+    try {
+      var res = await window.TV2026Api.post('/api/tizen/direct-config', {}, 5000);
+      if (!res || !res.available || !res.encrypted) return;
+      var outcome = await window.TV2026Xtream.importEncryptedFromPc(res.encrypted, cfg.otaKey);
+      if (outcome && outcome.ok) {
+        refreshModeUi();
+        if (outcome.changed) {
+          toast(outcome.hadBefore
+            ? '⚡ Accès mode autonome mis à jour depuis le PC.'
+            : '⚡ Mode autonome (PC éteint) configuré automatiquement !');
+        }
+      }
+    } catch (_e3) {
+      // Best-effort: older PC servers or M3U-only setups simply skip standalone sync
+    }
+  }
+
   function showAppShell(initialSection) {
     refreshModeUi();
     el('pairScreen').classList.add('hidden');
@@ -213,6 +272,9 @@
     var activeNav = el('sideNav').querySelector('[data-sec="' + startSec + '"]') || el('sideNav').querySelector('.nav-btn');
     if (activeNav) activeNav.focus();
     startRemotePollLoop();
+    if (!window.TV2026Api.isDirectMode()) {
+      void syncDirectConfigFromPc(false);
+    }
   }
 
   el('tabPc').onclick = function () { selectPairTab('pc'); };
@@ -231,6 +293,7 @@
         toast('Reconnecté au serveur TV2026 sur le PC !');
         void loadSection(S.section === 'settings' ? 'library' : S.section, true);
         startRemotePollLoop();
+        void syncDirectConfigFromPc(false);
       } else if (ping.reason === '401') {
         showPairScreen('Session PC expirée — saisissez le nouveau code PIN.', 'pc');
       } else {
@@ -270,7 +333,7 @@
     var host = el('pairHost').value.trim();
     var port = el('pairPort').value.trim() || '8765';
     var pin = el('pairPin').value.trim();
-    if (!host) { el('pairErr').textContent = 'Saisissez l’adresse IP du PC (ex. 192.168.1.54).'; return; }
+    if (!host) { el('pairErr').textContent = 'Saisissez l’adresse IP du PC (ex. 192.168.1.50).'; return; }
     if (!/^\d{6}$/.test(pin)) { el('pairErr').textContent = 'Saisissez le code PIN à 6 chiffres affiché dans TV2026.'; return; }
     el('pairSubmit').disabled = true;
     el('pairErr').textContent = 'Connexion au PC…';
@@ -278,6 +341,7 @@
       await window.TV2026Api.pairWithPin(host, port, pin);
       el('pairPin').value = '';
       toast('TV Samsung connectée à TV2026 !');
+      try { localStorage.removeItem(DIRECT_OPTOUT_KEY); } catch (_e) {}
       showAppShell('library');
     } catch (err) {
       el('pairErr').textContent = err.message || 'Échec de connexion.';
@@ -303,6 +367,7 @@
     el('directErr').textContent = 'Vérification des accès Xtream…';
     try {
       await window.TV2026Xtream.testAndSave(url, user, pass);
+      try { localStorage.removeItem(DIRECT_OPTOUT_KEY); } catch (_e) {}
       el('directPass').value = '';
       window.TV2026Api.setMode('direct');
       toast('Mode autonome activé ! La TV fonctionne même PC éteint.');
@@ -316,6 +381,7 @@
 
   el('directClear').onclick = function () {
     window.TV2026Xtream.clearConfig();
+    try { localStorage.setItem(DIRECT_OPTOUT_KEY, '1'); } catch (_e) {}
     el('directUrl').value = '';
     el('directUser').value = '';
     el('directPass').value = '';
@@ -401,35 +467,188 @@
     }
   }
 
-  function renderCategoryCycleButton() {
+  function fmtGuideSlot(startSecs, endSecs) {
+    var start = new Date(startSecs * 1000);
+    var end = new Date(endSecs * 1000);
+    var now = new Date();
+    var sameDay = function (a, b) {
+      return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+    };
+    var tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
+    var hhmm = function (d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
+    var day = '';
+    if (sameDay(start, now)) day = 'Aujourd’hui';
+    else if (sameDay(start, tomorrow)) day = 'Demain';
+    else day = pad2(start.getDate()) + '/' + pad2(start.getMonth() + 1);
+    return day + ' ' + hhmm(start) + ' – ' + hhmm(end);
+  }
+
+  function guideHitCardHtml(hit) {
+    var nowSecs = Math.floor(Date.now() / 1000);
+    var pct = hit.onAir && hit.endSecs > hit.startSecs
+      ? Math.max(2, Math.min(100, Math.round(((nowSecs - hit.startSecs) / (hit.endSecs - hit.startSecs)) * 100)))
+      : 0;
+    var chHtml = (hit.channels || []).map(function (ch) {
+      var imgUrl = safeImgUrl(ch.image);
+      return '<button type="button" class="guide-ch-btn focusable" data-live-id="' + esc(ch.id) + '" data-title="' + esc(ch.title) + '">' +
+        (imgUrl ? '<img src="' + esc(imgUrl) + '" data-hide-err="1" alt="" />' : '📡 ') +
+        '<span>' + esc(ch.title) + '</span></button>';
+    }).join('');
+    return '<div class="guide-card">' +
+      '<div class="guide-card-head">' +
+        '<div>' + (hit.onAir ? '<span class="guide-live-pill">🔴 EN DIRECT</span>' : '') +
+        '<span class="guide-time">' + esc(fmtGuideSlot(hit.startSecs, hit.endSecs)) + '</span></div>' +
+      '</div>' +
+      '<div class="guide-title">' + esc(hit.title) + '</div>' +
+      (hit.description ? '<div class="guide-desc">' + esc(hit.description) + '</div>' : '') +
+      (hit.onAir ? '<div class="guide-prog"><div class="guide-prog-fill" style="width:' + pct + '%"></div></div>' : '') +
+      '<div class="guide-ch-list">' + chHtml + '</div>' +
+    '</div>';
+  }
+
+  function closeCategoryPicker(restoreFocus) {
+    S.catOpen = false;
+    el('catOverlay').classList.add('hidden');
+    if (restoreFocus && el('catPickerBtn')) {
+      el('catPickerBtn').focus();
+    }
+  }
+
+  function openCategoryPicker() {
+    if (S.categories.length === 0) {
+      toast('Aucune catégorie disponible');
+      return;
+    }
+    S.catOpen = true;
+    var secNames = { movies: 'Films', series: 'Séries', live: 'Direct' };
+    var secLabel = secNames[S.section] || '';
+    var panel = el('catPanel');
+    panel.innerHTML =
+      '<div class="cat-head">' +
+        '<h3>📂 Catégories — ' + esc(secLabel) + ' (' + S.categories.length + ')</h3>' +
+        '<button type="button" class="filter-btn focusable" id="catCloseBtn">← Fermer</button>' +
+      '</div>' +
+      '<div class="cat-filter-row">' +
+        '<input id="catFilterInp" class="tv-input focusable" type="text" placeholder="Filtrer une catégorie (ex. FR, 4K, Action, Sport…)" />' +
+        '<button type="button" class="filter-btn focusable" id="catFilterClear">Effacer</button>' +
+      '</div>' +
+      '<div class="cat-scroll" id="catScroll"><div class="cat-grid" id="catGrid"></div></div>';
+
+    var renderTiles = function (filterTxt) {
+      var q = String(filterTxt || '').trim().toLowerCase();
+      var tiles = '';
+      if (!q) {
+        tiles += '<button type="button" class="cat-tile focusable' + (!S.selectedCat ? ' active' : '') + '" data-cat-pick="">' +
+          '<span class="cat-tile-name">✨ Toutes les catégories</span>' +
+          '<span class="cat-tile-count">Tout</span></button>';
+      }
+      var shown = 0;
+      for (var i = 0; i < S.categories.length; i++) {
+        var cat = S.categories[i];
+        if (q && String(cat.name || '').toLowerCase().indexOf(q) === -1) continue;
+        shown++;
+        var isAct = S.selectedCat === cat.id;
+        tiles += '<button type="button" class="cat-tile focusable' + (isAct ? ' active' : '') + '" data-cat-pick="' + esc(cat.id) + '">' +
+          '<span class="cat-tile-name">' + esc(cat.name) + '</span>' +
+          (cat.count != null ? '<span class="cat-tile-count">' + esc(cat.count) + '</span>' : '') +
+        '</button>';
+      }
+      if (q && shown === 0) {
+        el('catGrid').innerHTML = '<div class="empty-msg" style="grid-column:1/-1;padding:60px 20px">Aucune catégorie contenant « ' + esc(filterTxt) + ' ».</div>';
+        return;
+      }
+      el('catGrid').innerHTML = tiles;
+      var btns = el('catGrid').querySelectorAll('[data-cat-pick]');
+      for (var b = 0; b < btns.length; b++) {
+        btns[b].onclick = function () {
+          var picked = this.getAttribute('data-cat-pick') || '';
+          S.selectedCat = picked;
+          S.selectedCats[S.section] = picked;
+          closeCategoryPicker(false);
+          void loadSection(S.section, true, 'firstCard');
+        };
+      }
+    };
+
+    renderTiles('');
+    el('catOverlay').classList.remove('hidden');
+    el('catCloseBtn').onclick = function () { closeCategoryPicker(true); };
+    el('catFilterInp').oninput = function () { renderTiles(this.value); };
+    el('catFilterClear').onclick = function () {
+      el('catFilterInp').value = '';
+      renderTiles('');
+      var firstTile = el('catGrid').querySelector('.cat-tile');
+      if (firstTile) firstTile.focus();
+    };
+    var activeTile = el('catGrid').querySelector('.cat-tile.active') || el('catGrid').querySelector('.cat-tile');
+    if (activeTile) {
+      activeTile.focus();
+      try { activeTile.scrollIntoView({ block: 'center' }); } catch (_e) {}
+    }
+  }
+
+  function renderHeaderFilters() {
     var f = el('headerFilters');
     if (S.section !== 'movies' && S.section !== 'series' && S.section !== 'live') {
       f.innerHTML = '';
       return;
     }
     var curName = 'Toutes (' + S.total + ')';
+    var catFound = false;
     for (var i = 0; i < S.categories.length; i++) {
       if (S.categories[i].id === S.selectedCat) {
-        curName = S.categories[i].name;
+        curName = S.categories[i].name + ' (' + S.total + ')';
+        catFound = true;
         break;
       }
     }
-    f.innerHTML = '<button type="button" class="filter-btn focusable" id="catCycleBtn">Catégorie : ' + esc(curName) + ' ▸</button>';
-    el('catCycleBtn').onclick = function () {
-      if (S.categories.length === 0) return;
-      var idx = -1;
-      for (var c = 0; c < S.categories.length; c++) {
-        if (S.categories[c].id === S.selectedCat) { idx = c; break; }
-      }
-      var nextIdx = idx + 1;
-      S.selectedCat = nextIdx >= S.categories.length ? '' : S.categories[nextIdx].id;
-      void loadSection(S.section, true);
-    };
+    if (S.selectedCat && !catFound) {
+      S.selectedCat = '';
+      S.selectedCats[S.section] = '';
+    }
+    var sortOpts = SORT_OPTIONS[S.section] || [];
+    var curSort = S.sort[S.section] || (sortOpts[0] ? sortOpts[0][0] : '');
+    var sortLbl = sortOpts[0] ? sortOpts[0][1] : '';
+    for (var s = 0; s < sortOpts.length; s++) {
+      if (sortOpts[s][0] === curSort) { sortLbl = sortOpts[s][1]; break; }
+    }
+
+    var h = '<button type="button" class="filter-btn focusable' + (S.selectedCat ? ' active' : '') + '" id="catPickerBtn">📂 ' + esc(curName) + ' ▾</button>';
+    if (S.selectedCat) {
+      h += '<button type="button" class="filter-btn clear-btn focusable" id="catClearBtn">✕ Toutes</button>';
+    }
+    if (sortOpts.length > 1) {
+      h += '<button type="button" class="filter-btn focusable" id="sortCycleBtn">⇅ ' + esc(sortLbl) + '</button>';
+    }
+    f.innerHTML = h;
+
+    el('catPickerBtn').onclick = openCategoryPicker;
+    if (el('catClearBtn')) {
+      el('catClearBtn').onclick = function () {
+        S.selectedCat = '';
+        S.selectedCats[S.section] = '';
+        void loadSection(S.section, true, 'catPicker');
+      };
+    }
+    if (el('sortCycleBtn')) {
+      el('sortCycleBtn').onclick = function () {
+        var idx = 0;
+        for (var k = 0; k < sortOpts.length; k++) {
+          if (sortOpts[k][0] === curSort) { idx = k; break; }
+        }
+        var next = sortOpts[(idx + 1) % sortOpts.length];
+        S.sort[S.section] = next[0];
+        toast('Tri : ' + next[1]);
+        void loadSection(S.section, true, 'sortBtn');
+      };
+    }
   }
 
-  async function loadSection(sec, resetPage) {
+  async function loadSection(sec, resetPage, focusTarget) {
     var seq = ++S.loadSeq;
     S.section = sec;
+    var prevItemCount = resetPage ? 0 : S.items.length;
     if (resetPage) { S.page = 1; S.items = []; }
     var navBtns = el('sideNav').querySelectorAll('.nav-btn');
     for (var i = 0; i < navBtns.length; i++) {
@@ -442,8 +661,9 @@
       movies: 'Films',
       series: 'Séries',
       live: 'Chaînes en direct',
+      guide: 'Guide TV — Programmes & Matchs',
       favorites: 'Favoris',
-      search: 'Rechercher',
+      search: 'Rechercher (Guide TV + Catalogue)',
       settings: 'Connexion PC'
     };
     el('sectionTitle').textContent = titles[sec] || sec;
@@ -451,6 +671,10 @@
 
     if (sec === 'settings') {
       showPairScreen('');
+      return;
+    }
+    if (sec === 'guide') {
+      renderGuideView();
       return;
     }
     if (sec === 'search') {
@@ -563,17 +787,24 @@
       }
 
       var kind = sec === 'movies' ? 'movie' : sec === 'series' ? 'series' : 'live';
+      S.selectedCat = S.selectedCats[sec] || '';
       var qs = 'kind=' + kind + '&page=' + S.page + '&pageSize=36';
       if (S.selectedCat) qs += '&categoryId=' + encodeURIComponent(S.selectedCat);
+      var sortParts = String(S.sort[sec] || '').split(':');
+      if (sortParts[0]) qs += '&sortBy=' + encodeURIComponent(sortParts[0]);
+      if (sortParts[1]) qs += '&sortDir=' + encodeURIComponent(sortParts[1]);
       var data = await window.TV2026Api.get('/api/browse?' + qs);
       if (seq !== S.loadSeq) return;
       S.categories = data.categories || [];
       S.total = data.total || 0;
       S.items = resetPage ? data.items : S.items.concat(data.items);
-      renderCategoryCycleButton();
+      renderHeaderFilters();
 
       if (!S.items.length) {
         box.innerHTML = '<div class="empty-msg">Aucun contenu trouvé.</div>';
+        if (focusTarget === 'catPicker' && el('catPickerBtn')) el('catPickerBtn').focus();
+        else if (focusTarget === 'sortBtn' && el('sortCycleBtn')) el('sortCycleBtn').focus();
+        else if (focusTarget === 'firstCard' && el('catPickerBtn')) el('catPickerBtn').focus();
         return;
       }
       var bHtml = sec === 'live'
@@ -585,7 +816,22 @@
       box.innerHTML = bHtml;
       bindContentHandlers();
       if (el('tvLoadMore')) {
-        el('tvLoadMore').onclick = function () { S.page++; void loadSection(sec, false); };
+        el('tvLoadMore').onclick = function () { S.page++; void loadSection(sec, false, 'loadMore'); };
+      }
+      if (focusTarget === 'sortBtn' && el('sortCycleBtn')) {
+        el('sortCycleBtn').focus();
+      } else if (focusTarget === 'catPicker' && el('catPickerBtn')) {
+        el('catPickerBtn').focus();
+      } else if (focusTarget === 'firstCard') {
+        var firstCard = box.querySelector('.focusable');
+        if (firstCard) firstCard.focus();
+      } else if (focusTarget === 'loadMore') {
+        var cards = box.querySelectorAll('.poster-card, .live-card');
+        var nextCard = cards[prevItemCount] || cards[cards.length - 1];
+        if (nextCard) {
+          nextCard.focus();
+          try { nextCard.scrollIntoView({ block: 'nearest' }); } catch (_e) {}
+        }
       }
     } catch (err) {
       if (seq !== S.loadSeq) return;
@@ -615,12 +861,113 @@
     }
   }
 
-  function renderSearchView() {
+  function renderGuideView() {
     var box = el('contentScroll');
+    if (window.TV2026Api.isDirectMode()) {
+      box.innerHTML = '<div class="empty-msg">La recherche dans le <strong>Guide TV</strong> nécessite le PC TV2026 allumé.<br/>Allumez votre PC puis cliquez sur <strong>Reconnecter au PC</strong> dans le menu à gauche.</div>';
+      return;
+    }
+    el('headerFilters').innerHTML = '<button type="button" class="filter-btn focusable" id="guideRefreshBtn">↻ Actualiser le guide</button>';
+    el('guideRefreshBtn').onclick = async function () {
+      this.disabled = true;
+      toast('Mise à jour du guide TV sur le PC…');
+      try {
+        await window.TV2026Api.post('/api/refresh', { target: 'guide' }, 15000);
+        toast('Mise à jour du guide lancée !');
+      } catch (e) { toast(e.message); }
+      this.disabled = false;
+    };
+
     box.innerHTML = '<div class="search-bar-row">' +
-      '<input id="tvSearchInp" class="tv-input focusable" type="text" value="' + esc(S.searchQuery) + '" placeholder="Tapez un titre de film, série ou chaîne…" />' +
+      '<input id="tvGuideInp" class="tv-input focusable" type="text" value="' + esc(S.guideQuery) + '" placeholder="Rechercher un match, film, émission dans le Guide TV…" />' +
+      '<button type="button" id="tvGuideGo" class="tv-btn primary focusable" style="margin-top:0">Rechercher</button>' +
+      '</div><div id="tvGuideOut"></div>';
+
+    var renderEmptyGuide = function () {
+      var out = el('tvGuideOut');
+      if (!out) return;
+      var chips = ['Football', 'Champions League', 'Journal', 'Film', 'Rugby', 'Tennis'];
+      out.innerHTML = '<div class="empty-msg" style="padding:40px 20px">' +
+        'Tapez un mot-clé ci-dessus ou choisissez une recherche rapide :' +
+        '<div class="guide-chips">' +
+          chips.map(function (c) {
+            return '<button type="button" class="guide-chip focusable" data-gchip="' + esc(c) + '">' + esc(c) + '</button>';
+          }).join('') +
+        '</div></div>';
+      var btns = out.querySelectorAll('[data-gchip]');
+      for (var i = 0; i < btns.length; i++) {
+        btns[i].onclick = function () {
+          var q = this.getAttribute('data-gchip') || '';
+          el('tvGuideInp').value = q;
+          S.guideQuery = q;
+          void runGuide();
+        };
+      }
+    };
+
+    var runGuide = async function () {
+      var inp = el('tvGuideInp');
+      if (!inp) return;
+      var q = inp.value.trim();
+      S.guideQuery = q;
+      if (q.length < 2) {
+        renderEmptyGuide();
+        return;
+      }
+      var seq = ++S.searchSeq;
+      var out = el('tvGuideOut');
+      if (out) out.innerHTML = '<div class="empty-msg">Recherche dans le Guide TV…<br/><span style="font-size:20px">(quelques secondes si le guide se met à jour sur le PC)</span></div>';
+      try {
+        var r = await window.TV2026Api.get('/api/guide/search?q=' + encodeURIComponent(q), 65000);
+        if (seq !== S.searchSeq || S.section !== 'guide' || !el('tvGuideOut')) return;
+        if (!r.hits || !r.hits.length) {
+          el('tvGuideOut').innerHTML = '<div class="empty-msg">Aucun programme trouvé pour « ' + esc(q) + ' ».' +
+            (r.guideProgrammes > 0 ? '<br/><span style="font-size:20px">' + esc(r.guideProgrammes) + ' programmes dans le guide</span>' : '') + '</div>';
+          return;
+        }
+        var h = '<div class="section-sub">' + r.hits.length + (r.truncated ? '+' : '') + ' programme(s) trouvé(s)</div>' +
+          '<div class="guide-grid">' + r.hits.map(guideHitCardHtml).join('') + '</div>';
+        el('tvGuideOut').innerHTML = h;
+        bindContentHandlers();
+      } catch (err) {
+        if (seq !== S.searchSeq || S.section !== 'guide' || !el('tvGuideOut')) return;
+        if (err && err.code === 401) {
+          showPairScreen(err.message, 'pc');
+          return;
+        }
+        el('tvGuideOut').innerHTML = '<div class="empty-msg">' + esc(err.message) + '</div>';
+      }
+    };
+
+    el('tvGuideGo').onclick = function () { void runGuide(); };
+    el('tvGuideInp').onkeydown = function (e) { if (e.keyCode === 13) void runGuide(); };
+    if (S.guideQuery && S.guideQuery.length >= 2) {
+      void runGuide();
+    } else {
+      renderEmptyGuide();
+      var firstChip = el('tvGuideOut').querySelector('.guide-chip');
+      if (firstChip) firstChip.focus();
+      else el('tvGuideInp').focus();
+    }
+  }
+
+  function renderSearchView(focusModeBtn) {
+    var box = el('contentScroll');
+    var isDirect = window.TV2026Api.isDirectMode();
+    if (isDirect && S.searchMode === 'guide') S.searchMode = 'catalog';
+
+    box.innerHTML = '<div class="search-bar-row">' +
+      '<input id="tvSearchInp" class="tv-input focusable" type="text" value="' + esc(S.searchQuery) + '" placeholder="Rechercher dans le Guide TV, films, séries ou chaînes…" />' +
       '<button type="button" id="tvSearchGo" class="tv-btn primary focusable" style="margin-top:0">Rechercher</button>' +
-      '</div><div id="tvSearchOut"></div>';
+      '</div>' +
+      (isDirect ? '' :
+        '<div class="search-mode-bar" id="searchModeBar">' +
+          '<button type="button" class="filter-btn focusable' + (S.searchMode === 'all' ? ' active' : '') + '" data-smode="all">✨ Guide TV + Tout (par défaut)</button>' +
+          '<button type="button" class="filter-btn focusable' + (S.searchMode === 'guide' ? ' active' : '') + '" data-smode="guide">📅 Guide TV uniquement</button>' +
+          '<button type="button" class="filter-btn focusable' + (S.searchMode === 'catalog' ? ' active' : '') + '" data-smode="catalog">🎬 Films, Séries & Chaînes</button>' +
+        '</div>') +
+      '<div id="tvGuideSearchOut"></div><div id="tvSearchOut"></div>';
+
     var run = async function () {
       var inp = el('tvSearchInp');
       if (!inp) return;
@@ -628,28 +975,89 @@
       S.searchQuery = q;
       if (!q) return;
       var seq = ++S.searchSeq;
-      var out = el('tvSearchOut');
-      if (out) out.innerHTML = '<div class="empty-msg">Recherche…</div>';
-      try {
-        var r = await window.TV2026Api.get('/api/search?q=' + encodeURIComponent(q));
-        if (seq !== S.searchSeq || S.section !== 'search' || !el('tvSearchOut')) return;
-        var h = '';
-        if (!r.movies.length && !r.series.length && !r.live.length) {
-          h = '<div class="empty-msg">Aucun résultat pour « ' + esc(q) + ' ».</div>';
+      var gOut = el('tvGuideSearchOut');
+      var cOut = el('tvSearchOut');
+      var wantGuide = !isDirect && (S.searchMode === 'all' || S.searchMode === 'guide') && q.length >= 2;
+      var wantCatalog = S.searchMode === 'all' || S.searchMode === 'catalog';
+
+      if (S.searchMode === 'guide' && q.length < 2) {
+        if (gOut) gOut.innerHTML = '<div class="empty-msg">Saisissez au moins 2 caractères pour rechercher dans le Guide TV.</div>';
+        if (cOut) cOut.innerHTML = '';
+        return;
+      }
+
+      if (gOut) gOut.innerHTML = wantGuide ? '<div class="section-sub">📅 Guide TV — recherche en cours…</div>' : '';
+      if (cOut) cOut.innerHTML = wantCatalog ? '<div class="empty-msg">Recherche…</div>' : '';
+
+      if (wantGuide) {
+        window.TV2026Api.get('/api/guide/search?q=' + encodeURIComponent(q), 65000).then(
+          function (gr) {
+            if (seq !== S.searchSeq || S.section !== 'search' || !el('tvGuideSearchOut')) return;
+            if (gr.hits && gr.hits.length) {
+              el('tvGuideSearchOut').innerHTML =
+                '<div class="section-sub">📅 Guide TV (' + gr.hits.length + (gr.truncated ? '+' : '') + ')</div>' +
+                '<div class="guide-grid">' + gr.hits.slice(0, 12).map(guideHitCardHtml).join('') + '</div>';
+              bindContentHandlers();
+            } else if (S.searchMode === 'guide') {
+              el('tvGuideSearchOut').innerHTML = '<div class="empty-msg">Aucun programme dans le Guide TV pour « ' + esc(q) + ' ».</div>';
+            } else {
+              el('tvGuideSearchOut').innerHTML = '';
+            }
+          },
+          function (gErr) {
+            if (seq !== S.searchSeq || S.section !== 'search' || !el('tvGuideSearchOut')) return;
+            if (gErr && gErr.code === 401) {
+              showPairScreen(gErr.message, 'pc');
+              return;
+            }
+            el('tvGuideSearchOut').innerHTML = S.searchMode === 'guide'
+              ? '<div class="empty-msg">' + esc(gErr.message) + '</div>'
+              : '';
+          }
+        );
+      }
+
+      if (wantCatalog) {
+        try {
+          var r = await window.TV2026Api.get('/api/search?q=' + encodeURIComponent(q));
+          if (seq !== S.searchSeq || S.section !== 'search' || !el('tvSearchOut')) return;
+          var h = '';
+          if (!r.movies.length && !r.series.length && !r.live.length) {
+            h = '<div class="empty-msg">Aucun film, série ou chaîne pour « ' + esc(q) + ' ».</div>';
+          }
+          if (r.live.length) h += '<div class="section-sub">📡 Chaînes Direct</div><div class="live-grid">' + r.live.map(liveCardHtml).join('') + '</div>';
+          if (r.movies.length) h += '<div class="section-sub">🎬 Films</div><div class="poster-grid">' + r.movies.map(function (m) { return cardHtml('movie', m); }).join('') + '</div>';
+          if (r.series.length) h += '<div class="section-sub">📺 Séries</div><div class="poster-grid">' + r.series.map(function (s) { return cardHtml('series', s); }).join('') + '</div>';
+          el('tvSearchOut').innerHTML = h;
+          bindContentHandlers();
+        } catch (err) {
+          if (seq !== S.searchSeq || S.section !== 'search' || !el('tvSearchOut')) return;
+          if (err && err.code === 401) {
+            showPairScreen(err.message, 'pc');
+            return;
+          }
+          el('tvSearchOut').innerHTML = '<div class="empty-msg">' + esc(err.message) + '</div>';
         }
-        if (r.movies.length) h += '<div class="section-sub">Films</div><div class="poster-grid">' + r.movies.map(function (m) { return cardHtml('movie', m); }).join('') + '</div>';
-        if (r.series.length) h += '<div class="section-sub">Séries</div><div class="poster-grid">' + r.series.map(function (s) { return cardHtml('series', s); }).join('') + '</div>';
-        if (r.live.length) h += '<div class="section-sub">Direct</div><div class="live-grid">' + r.live.map(liveCardHtml).join('') + '</div>';
-        el('tvSearchOut').innerHTML = h;
-        bindContentHandlers();
-      } catch (err) {
-        if (seq !== S.searchSeq || S.section !== 'search' || !el('tvSearchOut')) return;
-        el('tvSearchOut').innerHTML = '<div class="empty-msg">' + esc(err.message) + '</div>';
       }
     };
+
+    var modeBtns = box.querySelectorAll('[data-smode]');
+    for (var m = 0; m < modeBtns.length; m++) {
+      modeBtns[m].onclick = function () {
+        var nextMode = this.getAttribute('data-smode') || 'all';
+        if (nextMode === S.searchMode) return;
+        S.searchMode = nextMode;
+        renderSearchView(nextMode);
+      };
+    }
     el('tvSearchGo').onclick = function () { void run(); };
     el('tvSearchInp').onkeydown = function (e) { if (e.keyCode === 13) void run(); };
-    el('tvSearchInp').focus();
+    if (focusModeBtn) {
+      var targetBtn = box.querySelector('[data-smode="' + focusModeBtn + '"]');
+      if (targetBtn) targetBtn.focus();
+    } else {
+      el('tvSearchInp').focus();
+    }
     if (S.searchQuery) void run();
   }
 
@@ -886,8 +1294,9 @@
   var navButtons = el('sideNav').querySelectorAll('.nav-btn');
   for (var n = 0; n < navButtons.length; n++) {
     navButtons[n].onclick = function () {
-      S.selectedCat = '';
-      void loadSection(this.getAttribute('data-sec'), true);
+      var targetSec = this.getAttribute('data-sec');
+      S.selectedCat = S.selectedCats[targetSec] || '';
+      void loadSection(targetSec, true);
     };
   }
 
@@ -923,6 +1332,7 @@
     // Back / Return key
     if (k === 10009 || k === 27) {
       e.preventDefault();
+      if (S.catOpen) { closeCategoryPicker(true); return; }
       if (S.detailOpen) { closeDetail(); return; }
       if (!el('pairScreen').classList.contains('hidden') && (window.TV2026Api.loadConfig() || window.TV2026Api.hasDirectConfig())) {
         showAppShell(S.section === 'settings' ? (window.TV2026Api.isDirectMode() ? 'movies' : 'library') : S.section);
@@ -958,6 +1368,7 @@
   function handleRemoteCommand(cmd) {
     if (!cmd || typeof cmd !== 'object') return;
     if (cmd.type === 'play' && cmd.payload) {
+      if (S.catOpen) closeCategoryPicker(false);
       if (S.detailOpen) closeDetail();
       if (!el('pairScreen').classList.contains('hidden')) {
         el('pairScreen').classList.add('hidden');
@@ -1000,8 +1411,10 @@
       } else if (nav === 'ok') {
         if (document.activeElement && document.activeElement.click) document.activeElement.click();
       } else if (nav === 'back') {
-        if (S.detailOpen) closeDetail();
+        if (S.catOpen) closeCategoryPicker(true);
+        else if (S.detailOpen) closeDetail();
       } else if (nav === 'home') {
+        if (S.catOpen) closeCategoryPicker(false);
         if (S.detailOpen) closeDetail();
         void loadSection(window.TV2026Api.isDirectMode() ? 'movies' : 'library', true);
       }
@@ -1009,6 +1422,7 @@
     }
     if (cmd.type === 'search' && typeof cmd.query === 'string' && cmd.query.trim()) {
       if (window.TV2026Player.isActive()) window.TV2026Player.stop();
+      if (S.catOpen) closeCategoryPicker(false);
       if (S.detailOpen) closeDetail();
       S.searchQuery = cmd.query.trim();
       void loadSection('search', true);
@@ -1024,6 +1438,7 @@
       if (!canPollPc()) return;
       window.TV2026Api.post('/api/tizen/poll', {
         player: window.TV2026Player.getState(),
+        telemetryOnly: true,
         waitMs: 0
       }, 4000).catch(function () {});
     }, 150);
