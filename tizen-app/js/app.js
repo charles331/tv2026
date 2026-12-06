@@ -212,6 +212,7 @@
     void loadSection(startSec, true);
     var activeNav = el('sideNav').querySelector('[data-sec="' + startSec + '"]') || el('sideNav').querySelector('.nav-btn');
     if (activeNav) activeNav.focus();
+    startRemotePollLoop();
   }
 
   el('tabPc').onclick = function () { selectPairTab('pc'); };
@@ -229,6 +230,7 @@
         refreshModeUi();
         toast('Reconnecté au serveur TV2026 sur le PC !');
         void loadSection(S.section === 'settings' ? 'library' : S.section, true);
+        startRemotePollLoop();
       } else if (ping.reason === '401') {
         showPairScreen('Session PC expirée — saisissez le nouveau code PIN.', 'pc');
       } else {
@@ -238,6 +240,7 @@
       return;
     }
     if (window.TV2026Api.hasDirectConfig()) {
+      notifyRemoteOffline();
       window.TV2026Api.setMode('direct');
       refreshModeUi();
       toast('Mode autonome activé (connexion directe Xtream).');
@@ -647,6 +650,7 @@
     el('tvSearchGo').onclick = function () { void run(); };
     el('tvSearchInp').onkeydown = function (e) { if (e.keyCode === 13) void run(); };
     el('tvSearchInp').focus();
+    if (S.searchQuery) void run();
   }
 
   /* --- Detail Screens --- */
@@ -943,8 +947,134 @@
     }
   });
 
+  /* --- Phone remote control bridge (instant long-poll in PC mode) --- */
+  var remotePollGen = 0;
+  var remotePushTimer = null;
+
+  function canPollPc() {
+    return !document.hidden && !window.TV2026Api.isDirectMode() && Boolean(window.TV2026Api.loadConfig());
+  }
+
+  function handleRemoteCommand(cmd) {
+    if (!cmd || typeof cmd !== 'object') return;
+    if (cmd.type === 'play' && cmd.payload) {
+      if (S.detailOpen) closeDetail();
+      if (!el('pairScreen').classList.contains('hidden')) {
+        el('pairScreen').classList.add('hidden');
+        el('appShell').classList.remove('hidden');
+      }
+      toast('📱 Lancé depuis le téléphone');
+      void window.TV2026Player.play(cmd.payload, {
+        title: cmd.title || 'Lecture',
+        fromStart: Boolean(cmd.fromStart)
+      });
+      return;
+    }
+    if (cmd.type === 'player') {
+      var act = cmd.action;
+      if (act === 'toggle') window.TV2026Player.togglePause();
+      else if (act === 'pause') window.TV2026Player.pause();
+      else if (act === 'resume') window.TV2026Player.resume();
+      else if (act === 'stop') window.TV2026Player.stop();
+      else if (act === 'seek') window.TV2026Player.seekTo(Number(cmd.value || 0));
+      else if (act === 'seekDelta') window.TV2026Player.seekDelta(Number(cmd.value || 0));
+      else if (act === 'cycleAudio') window.TV2026Player.cycleAudio();
+      else if (act === 'cycleSubtitle') window.TV2026Player.cycleSubtitle();
+      else if (act === 'next') window.TV2026Player.playNextEpisode();
+      return;
+    }
+    if (cmd.type === 'nav') {
+      var nav = cmd.action;
+      if (window.TV2026Player.isActive()) {
+        window.TV2026Player.showOsd();
+        if (nav === 'back' || nav === 'home') window.TV2026Player.stop();
+        else if (nav === 'ok') window.TV2026Player.togglePause();
+        else if (nav === 'left') window.TV2026Player.seekDelta(-10);
+        else if (nav === 'right') window.TV2026Player.seekDelta(30);
+        else if (nav === 'up') window.TV2026Player.cycleAudio();
+        else if (nav === 'down') window.TV2026Player.cycleSubtitle();
+        return;
+      }
+      if (nav === 'up' || nav === 'down' || nav === 'left' || nav === 'right') {
+        moveFocus(nav);
+      } else if (nav === 'ok') {
+        if (document.activeElement && document.activeElement.click) document.activeElement.click();
+      } else if (nav === 'back') {
+        if (S.detailOpen) closeDetail();
+      } else if (nav === 'home') {
+        if (S.detailOpen) closeDetail();
+        void loadSection(window.TV2026Api.isDirectMode() ? 'movies' : 'library', true);
+      }
+      return;
+    }
+    if (cmd.type === 'search' && typeof cmd.query === 'string' && cmd.query.trim()) {
+      if (window.TV2026Player.isActive()) window.TV2026Player.stop();
+      if (S.detailOpen) closeDetail();
+      S.searchQuery = cmd.query.trim();
+      void loadSection('search', true);
+      toast('📱 Recherche : ' + S.searchQuery);
+    }
+  }
+
+  function pushRemoteStateNow() {
+    if (!canPollPc()) return;
+    if (remotePushTimer) return;
+    remotePushTimer = setTimeout(function () {
+      remotePushTimer = null;
+      if (!canPollPc()) return;
+      window.TV2026Api.post('/api/tizen/poll', {
+        player: window.TV2026Player.getState(),
+        waitMs: 0
+      }, 4000).catch(function () {});
+    }, 150);
+  }
+
+  function notifyRemoteOffline() {
+    remotePollGen++;
+    clearTimeout(remotePushTimer);
+    remotePushTimer = null;
+    if (!window.TV2026Api.isDirectMode() && window.TV2026Api.loadConfig()) {
+      window.TV2026Api.post('/api/tizen/poll', { offline: true, waitMs: 0 }, 2500).catch(function () {});
+    }
+  }
+
+  function startRemotePollLoop() {
+    if (!canPollPc()) return;
+    var gen = ++remotePollGen;
+    (async function loop() {
+      while (gen === remotePollGen && canPollPc()) {
+        try {
+          var waitMs = window.TV2026Player.isActive() ? 2000 : 10000;
+          var res = await window.TV2026Api.post('/api/tizen/poll', {
+            player: window.TV2026Player.getState(),
+            waitMs: waitMs
+          }, 18000);
+          if (gen !== remotePollGen) break;
+          if (res && Array.isArray(res.commands)) {
+            for (var i = 0; i < res.commands.length; i++) {
+              handleRemoteCommand(res.commands[i]);
+            }
+          }
+        } catch (err) {
+          if (gen !== remotePollGen) break;
+          if (err && err.code === 401) break;
+          await new Promise(function (resolve) { setTimeout(resolve, 4000); });
+        }
+      }
+    })();
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      notifyRemoteOffline();
+    } else if (canPollPc()) {
+      startRemotePollLoop();
+    }
+  });
+
   window.TV2026Player.configure({
     onToast: toast,
+    onStateChange: pushRemoteStateNow,
     onClose: function () {
       if (S.detailOpen) {
         var first = el('detailPanel').querySelector('.focusable');

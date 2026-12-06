@@ -32,6 +32,7 @@ import {
   type EventEmitterFn,
   type FavoriteItem,
   type FavoriteKind,
+  type GuideSearchResult,
   type LibraryItem,
   type LiveCategory,
   type LiveStream,
@@ -94,7 +95,75 @@ const VALID_NAV_ACTIONS = new Set<RemoteNavAction>([
   'home'
 ])
 
-export type RemoteRefreshTarget = 'all' | 'movie' | 'series' | 'live'
+const TIZEN_OFFLINE_TTL_MS = 22_000
+const TIZEN_MAX_WAIT_MS = 12_000
+const TIZEN_CMD_TTL_MS = 20_000
+const TIZEN_MAX_COMMANDS = 16
+const VALID_TIZEN_PLAYER_ACTIONS = new Set([
+  'toggle',
+  'pause',
+  'resume',
+  'stop',
+  'seek',
+  'seekDelta',
+  'cycleAudio',
+  'cycleSubtitle',
+  'next'
+] as const)
+
+export type TizenPlayerAction =
+  | 'toggle'
+  | 'pause'
+  | 'resume'
+  | 'stop'
+  | 'seek'
+  | 'seekDelta'
+  | 'cycleAudio'
+  | 'cycleSubtitle'
+  | 'next'
+
+export interface TizenTvPlayerState {
+  active: boolean
+  state: 'idle' | 'playing' | 'paused'
+  title: string
+  live: boolean
+  local: boolean
+  positionSecs: number
+  durationSecs: number
+  audioTrack: string | null
+  subtitleTrack: string | null
+}
+
+export interface TizenTvStatus {
+  online: boolean
+  lastSeenAt: number | null
+  player: TizenTvPlayerState
+}
+
+export type TizenTvCommand =
+  | {
+      type: 'play'
+      payload: { type: 'library' | 'movie' | 'episode' | 'live'; id: number; seriesId?: number }
+      title: string
+      fromStart?: boolean
+    }
+  | { type: 'player'; action: TizenPlayerAction; value?: number }
+  | { type: 'nav'; action: RemoteNavAction }
+  | { type: 'search'; query: string }
+
+const IDLE_TIZEN_PLAYER: TizenTvPlayerState = {
+  active: false,
+  state: 'idle',
+  title: '',
+  live: false,
+  local: false,
+  positionSecs: 0,
+  durationSecs: 0,
+  audioTrack: null,
+  subtitleTrack: null
+}
+
+export type RemoteRefreshTarget = 'all' | 'movie' | 'series' | 'live' | 'guide'
 
 export interface RemoteRefreshState {
   running: boolean
@@ -180,6 +249,8 @@ export interface RemoteServerDeps {
   refreshMovies: () => Promise<{ categories: number; streams: number }>
   refreshSeries: () => Promise<{ categories: number; series: number }>
   refreshLive: () => Promise<{ categories: number; channels: number }>
+  searchGuide?: (query: string, limit?: number) => Promise<GuideSearchResult>
+  refreshGuide?: () => Promise<number>
 
   listFavorites: (kind: FavoriteKind) => FavoriteItem[]
   addFavorite: (req: {
@@ -420,6 +491,18 @@ export class RemoteServer {
   private readonly activeMediaRequests = new Set<symbol>()
   private readonly pinLimiter = new PinRateLimiter(5, 5 * 60 * 1000)
 
+  /** Connected Samsung Tizen TV state + instant long-poll command channel. */
+  private tizenLastSeenAt: number | null = null
+  private tizenPlayer: TizenTvPlayerState = { ...IDLE_TIZEN_PLAYER }
+  private tizenCommands: Array<{ cmd: TizenTvCommand; at: number }> = []
+  private tizenWaiter: {
+    res: ServerResponse
+    timer: ReturnType<typeof setTimeout>
+    cleanup: () => void
+  } | null = null
+  private tizenOfflineTimer: ReturnType<typeof setTimeout> | null = null
+  private lastTizenSnapshot = ''
+
   constructor(
     userDataDir: string | null = null,
     bindHost = '0.0.0.0',
@@ -488,6 +571,7 @@ export class RemoteServer {
     this.pinLimiter.reset()
     this.cachedQrForUrl = null
     this.closeAllSse()
+    this.resetTizenBridge()
     this.abortAllProxies()
     this.stopAllHls()
     this.deps?.log('info', 'Télécommande téléphone : QR code régénéré (appareils déconnectés)')
@@ -671,6 +755,7 @@ export class RemoteServer {
       this.heartbeatTimer = null
     }
     this.closeAllSse()
+    this.resetTizenBridge()
     this.abortAllProxies()
     this.hlsGeneration++
     this.hlsLockAcquiring = false
@@ -701,6 +786,7 @@ export class RemoteServer {
       this.heartbeatTimer = null
     }
     this.closeAllSse()
+    this.resetTizenBridge()
     this.abortAllProxies()
     this.stopAllHls()
     this.activeMediaRequests.clear()
@@ -728,6 +814,156 @@ export class RemoteServer {
     }
     this.sseClients.clear()
     if (hadClients) this.emitStatus()
+  }
+
+  // ---------------------------------------------------------------- Samsung Tizen TV bridge
+
+  private isTizenOnline(now = Date.now()): boolean {
+    return this.tizenLastSeenAt !== null && now - this.tizenLastSeenAt <= TIZEN_OFFLINE_TTL_MS
+  }
+
+  private getTizenStatus(now = Date.now()): TizenTvStatus {
+    const online = this.isTizenOnline(now)
+    return {
+      online,
+      lastSeenAt: this.tizenLastSeenAt,
+      player: online ? { ...this.tizenPlayer } : { ...IDLE_TIZEN_PLAYER }
+    }
+  }
+
+  private broadcastTizenIfChanged(): void {
+    const st = this.getTizenStatus()
+    const snap = JSON.stringify({ online: st.online, player: st.player })
+    if (snap === this.lastTizenSnapshot) return
+    this.lastTizenSnapshot = snap
+    this.broadcastSse('tizen', st)
+  }
+
+  private parseTizenPlayer(raw: unknown): TizenTvPlayerState {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ...IDLE_TIZEN_PLAYER }
+    }
+    const r = raw as Record<string, unknown>
+    const active = r.active === true
+    if (!active) return { ...IDLE_TIZEN_PLAYER }
+    const state = r.state === 'paused' ? 'paused' : 'playing'
+    const title = typeof r.title === 'string' ? r.title.slice(0, 200) : ''
+    const pos = Number(r.positionSecs)
+    const dur = Number(r.durationSecs)
+    return {
+      active: true,
+      state,
+      title,
+      live: r.live === true,
+      local: r.local === true,
+      positionSecs: Number.isFinite(pos) && pos >= 0 ? Math.floor(pos) : 0,
+      durationSecs: Number.isFinite(dur) && dur >= 0 ? Math.floor(dur) : 0,
+      audioTrack: typeof r.audioTrack === 'string' && r.audioTrack ? r.audioTrack.slice(0, 80) : null,
+      subtitleTrack:
+        typeof r.subtitleTrack === 'string' && r.subtitleTrack ? r.subtitleTrack.slice(0, 80) : null
+    }
+  }
+
+  private touchTizenClient(rawPlayer: unknown): void {
+    this.tizenLastSeenAt = Date.now()
+    if (rawPlayer !== undefined) {
+      this.tizenPlayer = this.parseTizenPlayer(rawPlayer)
+    }
+    if (this.tizenOfflineTimer) clearTimeout(this.tizenOfflineTimer)
+    this.tizenOfflineTimer = setTimeout(() => {
+      this.tizenOfflineTimer = null
+      if (!this.isTizenOnline()) {
+        this.tizenPlayer = { ...IDLE_TIZEN_PLAYER }
+        this.tizenCommands = []
+        this.broadcastTizenIfChanged()
+      }
+    }, TIZEN_OFFLINE_TTL_MS + 500)
+    this.tizenOfflineTimer.unref?.()
+    this.broadcastTizenIfChanged()
+  }
+
+  private markTizenOffline(): void {
+    if (this.tizenOfflineTimer) {
+      clearTimeout(this.tizenOfflineTimer)
+      this.tizenOfflineTimer = null
+    }
+    this.tizenLastSeenAt = null
+    this.tizenPlayer = { ...IDLE_TIZEN_PLAYER }
+    this.tizenCommands = []
+    this.resolveTizenWaiter([])
+    this.broadcastTizenIfChanged()
+  }
+
+  private resetTizenBridge(): void {
+    if (this.tizenOfflineTimer) {
+      clearTimeout(this.tizenOfflineTimer)
+      this.tizenOfflineTimer = null
+    }
+    this.resolveTizenWaiter([])
+    this.tizenLastSeenAt = null
+    this.tizenPlayer = { ...IDLE_TIZEN_PLAYER }
+    this.tizenCommands = []
+    this.lastTizenSnapshot = ''
+  }
+
+  private drainTizenCommands(): TizenTvCommand[] {
+    const cutoff = Date.now() - TIZEN_CMD_TTL_MS
+    const valid = this.tizenCommands.filter((e) => e.at >= cutoff).map((e) => e.cmd)
+    this.tizenCommands = []
+    return valid
+  }
+
+  private resolveTizenWaiter(commands: TizenTvCommand[]): void {
+    const w = this.tizenWaiter
+    if (!w) return
+    this.tizenWaiter = null
+    clearTimeout(w.timer)
+    w.cleanup()
+    sendJson(w.res, 200, { ok: true, commands })
+  }
+
+  private parkTizenWaiter(req: IncomingMessage, res: ServerResponse, waitMs: number): void {
+    // At most one open long-poll per TV: close any stale previous waiter immediately.
+    if (this.tizenWaiter) {
+      this.resolveTizenWaiter([])
+    }
+    const onAbort = (): void => {
+      if (this.tizenWaiter?.res === res) {
+        const w = this.tizenWaiter
+        this.tizenWaiter = null
+        clearTimeout(w.timer)
+        w.cleanup()
+      }
+    }
+    const cleanup = (): void => {
+      req.off('close', onAbort)
+      res.off('close', onAbort)
+      res.off('error', onAbort)
+    }
+    req.on('close', onAbort)
+    res.on('close', onAbort)
+    res.on('error', onAbort)
+    const timer = setTimeout(() => {
+      if (this.tizenWaiter?.res === res) {
+        this.resolveTizenWaiter([])
+      }
+    }, waitMs)
+    timer.unref?.()
+    this.tizenWaiter = { res, timer, cleanup }
+  }
+
+  private enqueueTizenCommand(cmd: TizenTvCommand): void {
+    const now = Date.now()
+    const cutoff = now - TIZEN_CMD_TTL_MS
+    this.tizenCommands = this.tizenCommands.filter((e) => e.at >= cutoff)
+    if (this.tizenCommands.length >= TIZEN_MAX_COMMANDS) {
+      this.tizenCommands.shift()
+    }
+    this.tizenCommands.push({ cmd, at: now })
+    if (this.tizenWaiter) {
+      const batch = this.drainTizenCommands()
+      this.resolveTizenWaiter(batch)
+    }
   }
 
   // ---------------------------------------------------------------- HTTP router
@@ -1010,6 +1246,7 @@ export class RemoteServer {
     res.write('retry: 2000\n\n')
     res.write(`event: player\ndata: ${JSON.stringify(deps.player.getStatus())}\n\n`)
     res.write(`event: refresh\ndata: ${JSON.stringify(this.refreshState)}\n\n`)
+    res.write(`event: tizen\ndata: ${JSON.stringify(this.getTizenStatus())}\n\n`)
     this.sseClients.add(res)
     this.emitStatus()
 
@@ -1037,16 +1274,83 @@ export class RemoteServer {
     if (method === 'GET' && path === '/api/state') {
       sendJson(res, 200, {
         player: deps.player.getStatus(),
+        tizen: this.getTizenStatus(),
         refresh: this.refreshState,
         platform: deps.platform,
         canPowerOff: deps.platform === 'win32',
         hlsAvailable: this.hlsManager.isAvailable(),
+        guideAvailable: Boolean(deps.searchGuide),
         counts: {
           movies: deps.catalogCounts().streams,
           series: deps.seriesCounts().series,
           live: deps.liveCounts().channels,
           library: deps.listLibrary().length
         }
+      })
+      return
+    }
+
+    // POST /api/tizen/poll — Samsung Tizen TV heartbeat, player telemetry & instant command long-poll
+    if (method === 'POST' && path === '/api/tizen/poll') {
+      const body = await readJsonBody(req)
+      if (body.offline === true) {
+        this.markTizenOffline()
+        sendJson(res, 200, { ok: true, commands: [] })
+        return
+      }
+      this.touchTizenClient(body.player)
+      const pending = this.drainTizenCommands()
+      if (pending.length > 0) {
+        sendJson(res, 200, { ok: true, commands: pending })
+        return
+      }
+      const rawWait = Number(body.waitMs ?? 0)
+      const waitMs = Number.isFinite(rawWait)
+        ? Math.max(0, Math.min(TIZEN_MAX_WAIT_MS, Math.trunc(rawWait)))
+        : 0
+      if (waitMs <= 0) {
+        sendJson(res, 200, { ok: true, commands: [] })
+        return
+      }
+      this.parkTizenWaiter(req, res, waitMs)
+      return
+    }
+
+    // GET /api/guide/search?q=... — search upcoming & on-air TV guide programmes across user's live channels
+    if (method === 'GET' && path === '/api/guide/search') {
+      if (!deps.searchGuide) {
+        sendJson(res, 503, { error: 'Recherche dans le guide TV indisponible.' })
+        return
+      }
+      const q = (url.searchParams.get('q') ?? '').trim().slice(0, 120)
+      if (q.length < 2) {
+        sendJson(res, 200, {
+          hits: [],
+          truncated: false,
+          guideFetchedAt: null,
+          guideProgrammes: 0
+        })
+        return
+      }
+      const result = await deps.searchGuide(q, 60)
+      const nowSecs = Math.floor(Date.now() / 1000)
+      const hits = result.hits.map((h) => ({
+        title: h.title,
+        description: h.description,
+        startSecs: h.startSecs,
+        endSecs: h.endSecs,
+        onAir: h.startSecs <= nowSecs && h.endSecs > nowSecs,
+        channels: h.channels.map((c) => ({
+          id: c.streamId,
+          title: displayName(c.name),
+          image: img(c.icon)
+        }))
+      }))
+      sendJson(res, 200, {
+        hits,
+        truncated: result.truncated,
+        guideFetchedAt: result.guideFetchedAt,
+        guideProgrammes: result.guideProgrammes
       })
       return
     }
@@ -1473,10 +1777,44 @@ export class RemoteServer {
     // POST /api/play
     if (method === 'POST' && path === '/api/play') {
       const body = await readJsonBody(req)
+      if (body.target === 'samsung') {
+        if (!this.isTizenOnline()) {
+          throw {
+            status: 409,
+            message: 'TV Samsung hors ligne. Ouvrez l’application TV2026 sur votre TV Samsung.'
+          } satisfies HttpError
+        }
+        const type = body.type
+        const id = Number(body.id)
+        const seriesId = body.seriesId != null ? Number(body.seriesId) : undefined
+        const fromStart = body.fromStart === true
+        if (
+          (type !== 'library' && type !== 'movie' && type !== 'episode' && type !== 'live') ||
+          !Number.isInteger(id) ||
+          id <= 0
+        ) {
+          throw { status: 400, message: 'Identifiant média invalide.' } satisfies HttpError
+        }
+        const desc = await this.resolveMediaDescriptor(deps, { type, id, seriesId })
+        this.enqueueTizenCommand({
+          type: 'play',
+          payload: { type, id, ...(seriesId !== undefined ? { seriesId } : {}) },
+          title: desc.title,
+          ...(fromStart ? { fromStart: true } : {})
+        })
+        deps.log('info', `Télécommande téléphone : lancement sur TV Samsung (${desc.title})`)
+        sendJson(res, 200, {
+          ok: true,
+          target: 'samsung',
+          title: desc.title,
+          kind: desc.localPath ? 'local' : 'stream'
+        })
+        return
+      }
       const playReq = await this.buildPlayRequest(deps, body)
       deps.emit(EventChannels.REMOTE_WEB_PLAY, playReq)
       deps.log('info', `Télécommande téléphone : lecture demandée (${playReq.title ?? playReq.mediaKind})`)
-      sendJson(res, 200, { ok: true, title: playReq.title ?? null, kind: playReq.kind })
+      sendJson(res, 200, { ok: true, target: 'pc', title: playReq.title ?? null, kind: playReq.kind })
       return
     }
 
@@ -1779,8 +2117,34 @@ export class RemoteServer {
     if (method === 'POST' && path === '/api/player') {
       const body = await readJsonBody(req)
       const action = typeof body.action === 'string' ? body.action : ''
+      if (body.target === 'samsung') {
+        if (!this.isTizenOnline()) {
+          throw {
+            status: 409,
+            message: 'TV Samsung hors ligne. Ouvrez l’application TV2026 sur votre TV Samsung.'
+          } satisfies HttpError
+        }
+        if (!VALID_TIZEN_PLAYER_ACTIONS.has(action as TizenPlayerAction)) {
+          throw { status: 400, message: 'Action lecteur TV Samsung non prise en charge.' } satisfies HttpError
+        }
+        let numVal: number | undefined
+        if (action === 'seek' || action === 'seekDelta') {
+          const v = Number(body.value)
+          if (!Number.isFinite(v)) {
+            throw { status: 400, message: 'Valeur numérique attendue.' } satisfies HttpError
+          }
+          numVal = action === 'seek' ? Math.max(0, Math.floor(v)) : Math.trunc(v)
+        }
+        this.enqueueTizenCommand({
+          type: 'player',
+          action: action as TizenPlayerAction,
+          ...(numVal !== undefined ? { value: numVal } : {})
+        })
+        sendJson(res, 200, { ok: true, target: 'samsung', tizen: this.getTizenStatus() })
+        return
+      }
       const status = await this.handlePlayerAction(deps, action, body.value)
-      sendJson(res, 200, { ok: true, player: status })
+      sendJson(res, 200, { ok: true, target: 'pc', player: status })
       return
     }
 
@@ -1791,6 +2155,17 @@ export class RemoteServer {
       if (typeof action !== 'string' || !VALID_NAV_ACTIONS.has(action)) {
         throw { status: 400, message: 'Action de navigation invalide.' } satisfies HttpError
       }
+      if (body.target === 'samsung') {
+        if (!this.isTizenOnline()) {
+          throw {
+            status: 409,
+            message: 'TV Samsung hors ligne. Ouvrez l’application TV2026 sur votre TV Samsung.'
+          } satisfies HttpError
+        }
+        this.enqueueTizenCommand({ type: 'nav', action })
+        sendJson(res, 200, { ok: true, target: 'samsung' })
+        return
+      }
       const status = deps.player.getStatus()
       if (action !== 'home' && status.tvSession && isRelayState(status.state)) {
         if (action === 'back') await deps.player.stopFromUser()
@@ -1798,7 +2173,7 @@ export class RemoteServer {
       } else {
         deps.emit(EventChannels.REMOTE_WEB_NAV, { action })
       }
-      sendJson(res, 200, { ok: true })
+      sendJson(res, 200, { ok: true, target: 'pc' })
       return
     }
 
@@ -1807,8 +2182,19 @@ export class RemoteServer {
       const body = await readJsonBody(req)
       const query = typeof body.query === 'string' ? body.query.trim().slice(0, 120) : ''
       if (!query) throw { status: 400, message: 'Requête vide.' } satisfies HttpError
+      if (body.target === 'samsung') {
+        if (!this.isTizenOnline()) {
+          throw {
+            status: 409,
+            message: 'TV Samsung hors ligne. Ouvrez l’application TV2026 sur votre TV Samsung.'
+          } satisfies HttpError
+        }
+        this.enqueueTizenCommand({ type: 'search', query })
+        sendJson(res, 200, { ok: true, target: 'samsung' })
+        return
+      }
       deps.emit(EventChannels.REMOTE_WEB_SEARCH, { query })
-      sendJson(res, 200, { ok: true })
+      sendJson(res, 200, { ok: true, target: 'pc' })
       return
     }
 
@@ -1914,8 +2300,20 @@ export class RemoteServer {
     if (method === 'POST' && path === '/api/refresh') {
       const body = await readJsonBody(req)
       const target = body.target
-      if (target !== 'all' && target !== 'movie' && target !== 'series' && target !== 'live') {
-        throw { status: 400, message: 'Cible de mise à jour invalide (all, movie, series, live).' } satisfies HttpError
+      if (
+        target !== 'all' &&
+        target !== 'movie' &&
+        target !== 'series' &&
+        target !== 'live' &&
+        target !== 'guide'
+      ) {
+        throw {
+          status: 400,
+          message: 'Cible de mise à jour invalide (all, movie, series, live, guide).'
+        } satisfies HttpError
+      }
+      if (target === 'guide' && !deps.refreshGuide) {
+        throw { status: 503, message: 'Mise à jour du guide TV indisponible.' } satisfies HttpError
       }
       if (this.refreshState.running) {
         throw { status: 409, message: 'Une mise à jour des catalogues est déjà en cours.' } satisfies HttpError
@@ -1961,6 +2359,13 @@ export class RemoteServer {
       tasks.push({
         label: 'chaînes',
         run: async () => `${(await deps.refreshLive()).channels} chaînes`
+      })
+    }
+    if (target === 'guide' && deps.refreshGuide) {
+      const runGuide = deps.refreshGuide
+      tasks.push({
+        label: 'guide TV',
+        run: async () => `${await runGuide()} programmes`
       })
     }
 

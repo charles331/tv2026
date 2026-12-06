@@ -12,6 +12,7 @@ import {
   needsTizenAudioTranscode
 } from '@main/remoteServer/hlsSession'
 import { RemoteServer, type RemoteServerDeps } from '@main/remoteServer/RemoteServer'
+import { renderMobileAppHtml } from '@main/remoteServer/mobileAppHtml'
 import {
   computeTizenBundleHash,
   loadTizenOtaBundle,
@@ -755,5 +756,253 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
     const b3 = await runLoaderBoot(brokenBundleSigned)
     expect(b3.reload).not.toHaveBeenCalled()
     expect(b3.loadedSrcs).toEqual(['js/xtream.js', 'js/api.js', 'js/avplay.js', 'js/app.js'])
+  })
+})
+
+describe('Phone -> Samsung TV cast bridge & Guide TV search', () => {
+  async function startAuthedServer(overrides?: Partial<RemoteServerDeps>) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-tizen-cast-'))
+    tmpDirs.push(dir)
+    const server = new RemoteServer(dir, '127.0.0.1')
+    servers.push(server)
+    server.attach(makeDeps(overrides))
+    const status = await server.configure({ enabled: true, port: 0 })
+    const pairRes = await fetch(`${status.baseUrl}/pair-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: status.pairingPin, bearer: true })
+    })
+    const pairBody = (await pairRes.json()) as { sessionToken: string }
+    const cookie = (pairRes.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+    return {
+      baseUrl: status.baseUrl!,
+      bearer: `Bearer ${pairBody.sessionToken}`,
+      cookie
+    }
+  }
+
+  it('rejects Samsung TV commands with 409 when the TV is offline', async () => {
+    const { baseUrl, cookie } = await startAuthedServer()
+    for (const [route, body] of [
+      ['/api/play', { target: 'samsung', type: 'library', id: 10 }],
+      ['/api/player', { target: 'samsung', action: 'toggle' }],
+      ['/api/nav', { target: 'samsung', action: 'ok' }],
+      ['/api/tv-search', { target: 'samsung', query: 'Andor' }]
+    ] as const) {
+      const res = await fetch(`${baseUrl}${route}`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      })
+      expect(res.status).toBe(409)
+    }
+  })
+
+  it('wakes Samsung TV long-poll instantly on phone play/player/nav/search and tracks offline cleanly', async () => {
+    const { baseUrl, bearer, cookie } = await startAuthedServer()
+
+    // 1. TV registers online & reports active playback state
+    const p0 = await fetch(`${baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        waitMs: 0,
+        player: {
+          active: true,
+          state: 'playing',
+          title: 'Blade Runner 2049',
+          live: false,
+          local: true,
+          positionSecs: 320,
+          durationSecs: 9800,
+          audioTrack: 'fre',
+          subtitleTrack: null
+        }
+      })
+    })
+    expect(p0.status).toBe(200)
+
+    const stRes = await fetch(`${baseUrl}/api/state`, { headers: { Cookie: cookie } })
+    const st = (await stRes.json()) as {
+      tizen: { online: boolean; player: { active: boolean; title: string; positionSecs: number; audioTrack: string | null } }
+    }
+    expect(st.tizen.online).toBe(true)
+    expect(st.tizen.player.active).toBe(true)
+    expect(st.tizen.player.title).toBe('Blade Runner 2049')
+    expect(st.tizen.player.positionSecs).toBe(320)
+    expect(st.tizen.player.audioTrack).toBe('fre')
+
+    // 2. TV opens long-poll (waitMs=5000); phone sends play -> wakes immediately (<1s)
+    const started = Date.now()
+    const pollPromise = fetch(`${baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ waitMs: 5000 })
+    })
+    await new Promise((r) => setTimeout(r, 30))
+
+    const playRes = await fetch(`${baseUrl}/api/play`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'samsung', type: 'library', id: 10, fromStart: true })
+    })
+    expect(playRes.status).toBe(200)
+    const playJson = (await playRes.json()) as { target: string; title: string }
+    expect(playJson.target).toBe('samsung')
+    expect(playJson.title).toBe('Blade Runner 2049')
+
+    const pollRes = await pollPromise
+    expect(Date.now() - started).toBeLessThan(2000)
+    const pollJson = (await pollRes.json()) as {
+      commands: Array<{ type: string; payload?: { type: string; id: number }; fromStart?: boolean }>
+    }
+    expect(pollJson.commands).toHaveLength(1)
+    expect(pollJson.commands[0]?.type).toBe('play')
+    expect(pollJson.commands[0]?.payload).toEqual({ type: 'library', id: 10 })
+    expect(pollJson.commands[0]?.fromStart).toBe(true)
+
+    // 3. Player actions (valid + invalid) + nav + search
+    const badAct = await fetch(`${baseUrl}/api/player`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'samsung', action: 'fullscreen' })
+    })
+    expect(badAct.status).toBe(400)
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/player`, {
+          method: 'POST',
+          headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target: 'samsung', action: 'seek', value: 120.9 })
+        })
+      ).status
+    ).toBe(200)
+    expect(
+      (
+        await fetch(`${baseUrl}/api/nav`, {
+          method: 'POST',
+          headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target: 'samsung', action: 'down' })
+        })
+      ).status
+    ).toBe(200)
+    expect(
+      (
+        await fetch(`${baseUrl}/api/tv-search`, {
+          method: 'POST',
+          headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target: 'samsung', query: 'Andor' })
+        })
+      ).status
+    ).toBe(200)
+
+    const drainRes = await fetch(`${baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ waitMs: 0 })
+    })
+    const drained = (await drainRes.json()) as { commands: Array<Record<string, unknown>> }
+    expect(drained.commands).toEqual([
+      { type: 'player', action: 'seek', value: 120 },
+      { type: 'nav', action: 'down' },
+      { type: 'search', query: 'Andor' }
+    ])
+
+    // 4. TV signals offline -> immediately reflected in /api/state
+    await fetch(`${baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ offline: true, waitMs: 0 })
+    })
+    const stOff = (await (await fetch(`${baseUrl}/api/state`, { headers: { Cookie: cookie } })).json()) as {
+      tizen: { online: boolean }
+    }
+    expect(stOff.tizen.online).toBe(false)
+  })
+
+  it('searches the TV Guide via GET /api/guide/search and scrubs forbidden URL tokens', async () => {
+    const nowSecs = Math.floor(Date.now() / 1000)
+    const searchGuideMock = vi.fn(async () => ({
+      hits: [
+        {
+          title: 'Club Brugge – Anderlecht',
+          description: 'Jupiler Pro League en direct',
+          startSecs: nowSecs - 600,
+          endSecs: nowSecs + 3000,
+          channels: [
+            {
+              streamId: 501,
+              name: 'DAZN Pro League 1 HD',
+              categoryId: '10',
+              icon: 'https://cdn.example/secret-pass/logo.png',
+              epgChannelId: 'dazn1.be',
+              number: 1,
+              archive: false
+            }
+          ]
+        }
+      ],
+      truncated: false,
+      guideFetchedAt: Date.now(),
+      guideProgrammes: 12345
+    }))
+    const refreshGuideMock = vi.fn(async () => 4321)
+
+    const { baseUrl, cookie } = await startAuthedServer({
+      getForbiddenUrlTokens: () => ['secret-pass'],
+      searchGuide: searchGuideMock,
+      refreshGuide: refreshGuideMock
+    })
+
+    // Query < 2 chars returns empty without calling backend
+    const shortRes = await fetch(`${baseUrl}/api/guide/search?q=a`, { headers: { Cookie: cookie } })
+    expect(shortRes.status).toBe(200)
+    expect(((await shortRes.json()) as { hits: unknown[] }).hits).toEqual([])
+    expect(searchGuideMock).not.toHaveBeenCalled()
+
+    // Full query returns onAir + scrubbed channel icon
+    const res = await fetch(`${baseUrl}/api/guide/search?q=Brugge`, { headers: { Cookie: cookie } })
+    expect(res.status).toBe(200)
+    const data = (await res.json()) as {
+      hits: Array<{ title: string; onAir: boolean; channels: Array<{ id: number; title: string; image: string | null }> }>
+      guideProgrammes: number
+    }
+    expect(searchGuideMock).toHaveBeenCalledWith('Brugge', 60)
+    expect(data.guideProgrammes).toBe(12345)
+    expect(data.hits).toHaveLength(1)
+    expect(data.hits[0]?.title).toBe('Club Brugge – Anderlecht')
+    expect(data.hits[0]?.onAir).toBe(true)
+    expect(data.hits[0]?.channels[0]).toEqual({
+      id: 501,
+      title: 'DAZN Pro League 1 HD',
+      image: null
+    })
+
+    // POST /api/refresh target=guide runs refreshGuide
+    const refRes = await fetch(`${baseUrl}/api/refresh`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'guide' })
+    })
+    expect(refRes.status).toBe(202)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(refreshGuideMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders mobile PWA HTML with 3-screen selector, Guide TV search, valid JS, and zero inline onerror', () => {
+    const html = renderMobileAppHtml('test-nonce')
+    const startTag = html.indexOf('<script')
+    const bodyStart = html.indexOf('>', startTag) + 1
+    const bodyEnd = html.indexOf('</script>', bodyStart)
+    expect(startTag).toBeGreaterThan(-1)
+    expect(bodyEnd).toBeGreaterThan(bodyStart)
+    expect(() => new vm.Script(html.slice(bodyStart, bodyEnd))).not.toThrow()
+    expect(html).toContain('id="targetSamsung"')
+    expect(html).toContain('id="targetPc"')
+    expect(html).toContain('id="targetPhone"')
+    expect(html).toContain('data-sec="guide"')
+    expect(html).toContain('/api/guide/search')
+    expect(html).not.toMatch(/\bonerror\s*=\s*["']/i)
   })
 })

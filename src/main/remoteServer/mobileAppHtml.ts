@@ -246,21 +246,28 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   }
   .search-clear.visible { display: grid; }
 
-  /* Global target screen toggle ("Sur la TV" vs "Sur cet iPhone") */
+  /* Global target screen toggle (TV Samsung / PC / iPhone) */
   .target-seg {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
     padding: 3px; border-radius: 12px; margin-bottom: 8px;
     background: var(--surface); border: 1px solid var(--border);
   }
   .target-btn {
-    min-height: 44px; border-radius: 9px; font-size: 13px; font-weight: 600;
-    color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 6px;
-    transition: background 0.15s, color 0.15s;
+    min-height: 44px; border-radius: 9px; font-size: 12.5px; font-weight: 600;
+    color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 5px;
+    padding: 0 4px; white-space: nowrap; transition: background 0.15s, color 0.15s;
   }
-  .target-btn.active-tv { background: var(--accent); color: #fff; }
+  .target-btn.active-samsung { background: var(--accent); color: #fff; }
+  .target-btn.active-pc { background: #334155; color: #fff; }
   .target-btn.active-phone { background: var(--phone); color: #052e16; font-weight: 700; }
+  .tv-dot {
+    width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
+    background: #64748b; transition: background 0.2s, box-shadow 0.2s;
+  }
+  .tv-dot.online { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  .target-btn.active-samsung .tv-dot.online { background: #bbf7d0; box-shadow: 0 0 6px #bbf7d0; }
 
-  /* 3 x 2 section grid */
+  /* 3 x 2 section grid + full-width Guide TV pill */
   .pills { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
   .pill {
     min-height: 44px; font-size: 13px; font-weight: 500; text-align: center;
@@ -268,7 +275,54 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     background: var(--surface); border: 1px solid var(--border); color: var(--muted);
     display: grid; place-items: center;
   }
+  .pill.pill-wide { grid-column: 1 / -1; min-height: 40px; font-size: 13px; }
   .pill.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+
+  /* Guide TV search cards */
+  .guide-list { display: flex; flex-direction: column; gap: 10px; }
+  .guide-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+    padding: 11px 12px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .guide-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .guide-live-pill {
+    font-size: 10.5px; font-weight: 700; letter-spacing: 0.03em; padding: 3px 8px; border-radius: 999px;
+    background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.45);
+  }
+  .guide-time { font-size: 12px; font-weight: 600; color: #a5b4fc; }
+  .guide-title { font-size: 15px; font-weight: 700; line-height: 1.3; overflow-wrap: break-word; }
+  .guide-desc {
+    font-size: 12.5px; color: var(--muted); line-height: 1.4;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .guide-prog { height: 4px; border-radius: 99px; background: rgba(255,255,255,0.12); overflow: hidden; }
+  .guide-prog-fill { height: 100%; background: var(--danger); }
+  .guide-channels { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+  .guide-chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 14px 0; }
+  .guide-chip {
+    min-height: 40px; padding: 0 14px; border-radius: 999px; font-size: 13px; font-weight: 600;
+    background: var(--surface); border: 1px solid var(--border); color: var(--text);
+  }
+  .guide-chip:active { background: var(--accent-soft); border-color: var(--accent); }
+  .guide-cta {
+    width: 100%; min-height: 46px; border-radius: 12px; padding: 10px 14px; margin-bottom: 10px;
+    background: var(--accent-soft); border: 1px solid rgba(99,102,241,0.45);
+    color: #c7d2fe; font-size: 13.5px; font-weight: 600; text-align: center;
+  }
+  .guide-cta:active { background: var(--accent); color: #fff; }
+  .remote-target-pill {
+    display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 14px;
+    border-radius: 999px; background: var(--surface); border: 1px solid var(--border);
+    font-size: 12.5px; font-weight: 600; color: var(--text);
+  }
+  .player-switch {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 4px; width: 100%;
+    padding: 3px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border);
+  }
+  .player-switch button {
+    min-height: 38px; border-radius: 8px; font-size: 12.5px; font-weight: 600; color: var(--muted);
+  }
+  .player-switch button.active { background: var(--accent); color: #fff; }
 
   /* Filters bar (16px selects >= 44px tall) */
   .cat-bar { display: grid; grid-template-columns: 1.2fr 1fr; gap: 6px; margin-bottom: 8px; }
@@ -688,8 +742,9 @@ export function renderMobileAppHtml(cspNonce?: string): string {
           <button type="button" class="search-clear" id="searchClear" aria-label="Effacer la recherche">✕</button>
         </form>
         <div class="target-seg" role="group" aria-label="Écran de lecture">
-          <button type="button" class="target-btn" id="targetTv" data-target="tv">📺 Sur la TV</button>
-          <button type="button" class="target-btn" id="targetPhone" data-target="phone">📱 Sur cet iPhone</button>
+          <button type="button" class="target-btn" id="targetSamsung" data-target="samsung"><span class="tv-dot" id="tizenDot"></span>📺 TV</button>
+          <button type="button" class="target-btn" id="targetPc" data-target="pc">🖥 PC</button>
+          <button type="button" class="target-btn" id="targetPhone" data-target="phone">📱 iPhone</button>
         </div>
         <div class="pills" id="sectionPills">
           <button type="button" class="pill active" data-sec="library">Bibliothèque</button>
@@ -698,6 +753,7 @@ export function renderMobileAppHtml(cspNonce?: string): string {
           <button type="button" class="pill" data-sec="live">Direct</button>
           <button type="button" class="pill" data-sec="resume">Reprendre</button>
           <button type="button" class="pill" data-sec="favorites">Favoris</button>
+          <button type="button" class="pill pill-wide" data-sec="guide">📅 Guide TV — Chercher un programme / match</button>
         </div>
       </div>
       <div class="refresh-banner" id="refreshBanner">
@@ -711,6 +767,7 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     <!-- Tab 2: D-Pad Remote (always mounted, zero vertical scroll) -->
     <section class="panel panel-flex" id="tabRemote" aria-label="Télécommande">
       <div class="remote-wrap">
+        <button type="button" class="remote-target-pill" id="remoteTargetBtn"><span class="tv-dot" id="remoteTizenDot"></span><span id="remoteTargetTxt">Pilotage : 🖥 PC</span></button>
         <div class="dpad" id="dpad">
           <button type="button" class="dpad-btn dpad-up" data-nav="up" aria-label="Haut">▲</button>
           <button type="button" class="dpad-btn dpad-down" data-nav="down" aria-label="Bas">▼</button>
@@ -852,7 +909,10 @@ export function renderMobileAppHtml(cspNonce?: string): string {
           <button type="button" class="btn-sec" data-ref="movie">🎬 Films</button>
           <button type="button" class="btn-sec" data-ref="series">📺 Séries</button>
         </div>
-        <button type="button" class="btn-sec" style="width:100%" data-ref="live">📡 Direct (TV)</button>
+        <div class="row-btns">
+          <button type="button" class="btn-sec" data-ref="live">📡 Direct (TV)</button>
+          <button type="button" class="btn-sec" data-ref="guide" id="refGuideBtn">📅 Guide TV</button>
+        </div>
       </div>
       <div class="sheet-foot">
         <button type="button" class="btn-sec" style="width:100%" data-close-sheet>Fermer</button>
@@ -904,10 +964,27 @@ const S = {
   connected: true,
   canPowerOff: false,
   hlsAvailable: false,
-  target: (() => {
-    try { return localStorage.getItem('tv2026_target') === 'phone' ? 'phone' : 'tv'; }
-    catch { return 'tv'; }
+  guideAvailable: true,
+  targetExplicit: (() => {
+    try {
+      const saved = localStorage.getItem('tv2026_target');
+      return saved === 'samsung' || saved === 'pc' || saved === 'phone';
+    } catch { return false; }
   })(),
+  target: (() => {
+    try {
+      const saved = localStorage.getItem('tv2026_target');
+      if (saved === 'samsung' || saved === 'pc' || saved === 'phone') return saved;
+      return 'pc';
+    } catch { return 'pc'; }
+  })(),
+  remoteTarget: null,
+  playerView: null,
+  tizen: {
+    online: false,
+    lastSeenAt: null,
+    player: { active: false, state: 'idle', title: '', live: false, local: false, positionSecs: 0, durationSecs: 0, audioTrack: null, subtitleTrack: null }
+  },
   hls: null,
   vlcNext: null,
   tab: 'browse',
@@ -915,6 +992,9 @@ const S = {
   search: '',
   searchTimer: null,
   searchRes: null,
+  guideRes: null,
+  guideLoading: false,
+  guideError: null,
   selectedCat: '',
   sort: { movies: 'addedAt:desc', series: 'lastModified:desc', live: 'number:asc' },
   page: 1,
@@ -1005,8 +1085,40 @@ async function withBusy(btn, fn) {
   finally { if (btn) btn.disabled = false; }
 }
 
-function isPlayerActive() {
+function isPcPlayerActive() {
   return ['loading', 'reconnecting', 'playing', 'paused'].includes(S.player.state);
+}
+function isSamsungPlayerActive() {
+  return Boolean(S.tizen && S.tizen.online && S.tizen.player && S.tizen.player.active);
+}
+function getActivePlayerScreen() {
+  const sOn = isSamsungPlayerActive();
+  const pOn = isPcPlayerActive();
+  if (sOn && pOn) return S.playerView === 'pc' ? 'pc' : 'samsung';
+  if (sOn) return 'samsung';
+  if (pOn) return 'pc';
+  return null;
+}
+function isPlayerActive() {
+  return getActivePlayerScreen() !== null;
+}
+function getRemoteNavScreen() {
+  if (S.remoteTarget === 'samsung' || S.remoteTarget === 'pc') return S.remoteTarget;
+  if (S.target === 'samsung' || (S.target === 'phone' && S.tizen.online)) return 'samsung';
+  return 'pc';
+}
+function fmtGuideSlot(startSecs, endSecs) {
+  const start = new Date(startSecs * 1000);
+  const end = new Date(endSecs * 1000);
+  const now = new Date();
+  const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const hhmm = (d) => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  let day = '';
+  if (sameDay(start, now)) day = 'Aujourd’hui';
+  else if (sameDay(start, tomorrow)) day = 'Demain';
+  else day = start.toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: '2-digit' });
+  return day + ' ' + hhmm(start) + ' – ' + hhmm(end);
 }
 
 /* --- iOS visualViewport keyboard adaptation --- */
@@ -1060,6 +1172,20 @@ function connectSse() {
         $('hlsStatus').className = 'hls-note err';
         $('hlsStatus').textContent = 'Lecture interrompue car la TV utilise la connexion IPTV. Téléchargez cet épisode (⬇) pour regarder à deux.';
       }
+    } catch {}
+  });
+  es.addEventListener('tizen', (e) => {
+    markAlive();
+    try {
+      const next = JSON.parse(e.data);
+      const wasOnline = Boolean(S.tizen.online);
+      S.tizen = next;
+      if (!S.targetExplicit && !wasOnline && S.tizen.online) {
+        S.target = 'samsung';
+      }
+      updateTargetUi();
+      renderMini();
+      if (S.tab === 'player') renderPlayer();
     } catch {}
   });
   es.addEventListener('refresh', (e) => {
@@ -1130,35 +1256,69 @@ function updateConn() {
   $('connTxt').textContent = S.connected ? 'Connecté' : 'Reconnexion…';
 }
 
+function modeTagLabel() {
+  if (S.target === 'phone') return '📱 iPhone';
+  if (S.target === 'samsung') return '📺 TV';
+  return '🖥 PC';
+}
+
 function updateTargetUi() {
-  $('targetTv').className = 'target-btn' + (S.target === 'tv' ? ' active-tv' : '');
+  $('targetSamsung').className = 'target-btn' + (S.target === 'samsung' ? ' active-samsung' : '');
+  $('targetPc').className = 'target-btn' + (S.target === 'pc' ? ' active-pc' : '');
   $('targetPhone').className = 'target-btn' + (S.target === 'phone' ? ' active-phone' : '');
-  // Update visible mode tags on live/library rows in-place
+  const tOnline = Boolean(S.tizen && S.tizen.online);
+  if ($('tizenDot')) $('tizenDot').className = 'tv-dot' + (tOnline ? ' online' : '');
+  if ($('remoteTizenDot')) $('remoteTizenDot').className = 'tv-dot' + (tOnline ? ' online' : '');
+  if ($('remoteTargetTxt')) {
+    const rScreen = getRemoteNavScreen();
+    $('remoteTargetTxt').textContent = rScreen === 'samsung'
+      ? ('Pilotage : 📺 TV Samsung' + (tOnline ? '' : ' (hors ligne)'))
+      : 'Pilotage : 🖥 PC';
+  }
+  const lbl = modeTagLabel();
+  const cls = 'mode-tag' + (S.target === 'phone' ? ' phone' : '');
   document.querySelectorAll('.mode-tag[data-auto-mode]').forEach((el) => {
-    el.textContent = S.target === 'phone' ? '📱 iPhone' : '📺 TV';
-    el.className = 'mode-tag' + (S.target === 'phone' ? ' phone' : '');
+    el.textContent = lbl;
+    el.className = cls;
   });
 }
 
 function setTarget(next) {
-  S.target = next === 'phone' ? 'phone' : 'tv';
+  S.target = next === 'phone' ? 'phone' : next === 'samsung' ? 'samsung' : 'pc';
+  S.targetExplicit = true;
+  if (S.target === 'samsung' || S.target === 'pc') S.remoteTarget = S.target;
   try { localStorage.setItem('tv2026_target', S.target); } catch {}
   updateTargetUi();
-  toast(S.target === 'phone' ? 'Mode iPhone : la lecture s’ouvre ici' : 'Mode TV : la lecture se lance sur la TV');
+  if (S.target === 'samsung') {
+    toast(S.tizen.online
+      ? 'Mode TV Samsung : la lecture se lance sur votre TV'
+      : 'Mode TV Samsung sélectionné (ouvrez TV2026 sur votre TV)');
+  } else if (S.target === 'phone') {
+    toast('Mode iPhone : la lecture s’ouvre ici');
+  } else {
+    toast('Mode PC : la lecture se lance sur le PC');
+  }
 }
 
 async function loadState() {
   try {
     const st = await req('/api/state');
     S.player = st.player;
+    if (st.tizen) {
+      S.tizen = st.tizen;
+      if (!S.targetExplicit && S.tizen.online) S.target = 'samsung';
+    }
     if (st.refresh) S.refresh = st.refresh;
     S.canPowerOff = Boolean(st.canPowerOff);
     S.hlsAvailable = Boolean(st.hlsAvailable);
+    S.guideAvailable = st.guideAvailable !== false;
     S.counts = st.counts || null;
     $('pwrSleep').disabled = !S.canPowerOff;
     $('pwrShutdown').disabled = !S.canPowerOff;
     $('pwrHint').style.display = S.canPowerOff ? 'none' : 'block';
+    if ($('refGuideBtn')) $('refGuideBtn').disabled = !S.guideAvailable;
     if ($('vMute')) $('vMute').textContent = S.player.muted ? '🔇 Muet' : '🔊 Son';
+    updateTargetUi();
     renderRefreshUi();
     renderMini();
     if (S.tab === 'player') renderPlayer();
@@ -1170,13 +1330,25 @@ let sectionReqSeq = 0;
 
 function updateSectionPills() {
   const hasQ = Boolean(S.search.trim());
+  const isGuide = S.section === 'guide';
   $('sectionPills').querySelectorAll('.pill').forEach((p) => {
-    p.classList.toggle('active', !hasQ && p.dataset.sec === S.section);
+    p.classList.toggle('active', (isGuide ? p.dataset.sec === 'guide' : (!hasQ && p.dataset.sec === S.section)));
   });
+  const inp = $('searchInput');
+  if (inp) {
+    inp.placeholder = isGuide
+      ? 'Rechercher un match, film, émission (Guide TV)…'
+      : 'Rechercher un film, série, chaîne…';
+  }
 }
 
 async function loadSection(resetPage = true) {
   const mySeq = ++sectionReqSeq;
+  if (S.section === 'guide') {
+    updateSectionPills();
+    renderBrowseResults();
+    return;
+  }
   if (resetPage) {
     S.page = 1;
     $('refreshBanner').classList.remove('show');
@@ -1264,7 +1436,7 @@ function cardHtml(kind, item, opts = {}) {
 function liveRowHtml(ch) {
   const mono = String(ch.title || 'TV').replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'TV';
   const modeCls = S.target === 'phone' ? ' phone' : '';
-  const modeLbl = S.target === 'phone' ? '📱 iPhone' : '📺 TV';
+  const modeLbl = modeTagLabel();
   return '<div class="row-wrap"><div class="row-head">' +
     '<button type="button" class="live-row" data-live-id="' + ch.id + '" data-title="' + esc(ch.title) + '">' +
       '<div class="live-logo">' + (ch.image ? '<img src="' + esc(ch.image) + '" loading="lazy" alt="" data-fb="' + esc(mono) + '" data-fb-kind="logo" />' : esc(mono)) + '</div>' +
@@ -1274,15 +1446,16 @@ function liveRowHtml(ch) {
     '</button>' +
     '<button type="button" class="more-btn" data-toggle-drawer aria-label="Plus d’options">⋯</button>' +
     '</div><div class="row-drawer">' +
-      '<button type="button" class="act-mini tv" data-live-tv="' + ch.id + '">📺 Sur la TV</button>' +
-      (S.hlsAvailable ? '<button type="button" class="act-mini phone" data-live-hls="' + ch.id + '" data-title="' + esc(ch.title) + '">▶ Sur iPhone</button>' : '') +
+      '<button type="button" class="act-mini tv" data-live-samsung="' + ch.id + '">📺 TV</button>' +
+      '<button type="button" class="act-mini" data-live-pc="' + ch.id + '">🖥 PC</button>' +
+      (S.hlsAvailable ? '<button type="button" class="act-mini phone" data-live-hls="' + ch.id + '" data-title="' + esc(ch.title) + '">▶ iPhone</button>' : '') +
       '<button type="button" class="act-mini vlc" data-live-vlc="' + ch.id + '">VLC</button>' +
     '</div></div>';
 }
 
 function libOtherRowHtml(o) {
   const modeCls = S.target === 'phone' ? ' phone' : '';
-  const modeLbl = S.target === 'phone' ? '📱 iPhone' : '📺 TV';
+  const modeLbl = modeTagLabel();
   return '<div class="row-wrap"><div class="row-head">' +
     '<button type="button" class="live-row" data-lib-primary="' + o.libraryId + '" data-title="' + esc(o.title) + '">' +
       '<div class="live-logo">🎞</div>' +
@@ -1292,10 +1465,28 @@ function libOtherRowHtml(o) {
     '</button>' +
     '<button type="button" class="more-btn" data-toggle-drawer aria-label="Plus d’options">⋯</button>' +
     '</div><div class="row-drawer">' +
-      '<button type="button" class="act-mini tv" data-lib-tv="' + o.libraryId + '">📺 Sur la TV</button>' +
-      (S.hlsAvailable ? '<button type="button" class="act-mini phone" data-lib-hls="' + o.libraryId + '" data-title="' + esc(o.title) + '">▶ Sur iPhone</button>' : '') +
+      '<button type="button" class="act-mini tv" data-lib-samsung="' + o.libraryId + '">📺 TV</button>' +
+      '<button type="button" class="act-mini" data-lib-pc="' + o.libraryId + '">🖥 PC</button>' +
+      (S.hlsAvailable ? '<button type="button" class="act-mini phone" data-lib-hls="' + o.libraryId + '" data-title="' + esc(o.title) + '">▶ iPhone</button>' : '') +
       '<button type="button" class="act-mini vlc" data-lib-vlc="' + o.libraryId + '">VLC</button>' +
     '</div></div>';
+}
+
+function guideHitHtml(hit) {
+  const nowSecs = Math.floor(Date.now() / 1000);
+  const pct = hit.onAir && hit.endSecs > hit.startSecs
+    ? Math.max(2, Math.min(100, Math.round(((nowSecs - hit.startSecs) / (hit.endSecs - hit.startSecs)) * 100)))
+    : 0;
+  return '<div class="guide-card">' +
+    '<div class="guide-head">' +
+      (hit.onAir ? '<span class="guide-live-pill">🔴 EN DIRECT</span>' : '') +
+      '<span class="guide-time">' + esc(fmtGuideSlot(hit.startSecs, hit.endSecs)) + '</span>' +
+    '</div>' +
+    '<div class="guide-title">' + esc(hit.title) + '</div>' +
+    (hit.description ? '<div class="guide-desc">' + esc(hit.description) + '</div>' : '') +
+    (hit.onAir ? '<div class="guide-prog"><div class="guide-prog-fill" style="width:' + pct + '%"></div></div>' : '') +
+    '<div class="guide-channels">' + hit.channels.map(liveRowHtml).join('') + '</div>' +
+  '</div>';
 }
 
 function bindBrowseHandlers(root) {
@@ -1315,10 +1506,15 @@ function bindBrowseHandlers(root) {
     b.dataset.bound = '1';
     b.onclick = () => void playByTarget({ type: 'live', id: Number(b.dataset.liveId) }, { titleHint: b.dataset.title, btn: b });
   });
-  root.querySelectorAll('[data-live-tv]').forEach((b) => {
+  root.querySelectorAll('[data-live-samsung]').forEach((b) => {
     if (b.dataset.bound) return;
     b.dataset.bound = '1';
-    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'live', id: Number(b.dataset.liveTv) }));
+    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'live', id: Number(b.dataset.liveSamsung) }, 'samsung'));
+  });
+  root.querySelectorAll('[data-live-pc]').forEach((b) => {
+    if (b.dataset.bound) return;
+    b.dataset.bound = '1';
+    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'live', id: Number(b.dataset.livePc) }, 'pc'));
   });
   root.querySelectorAll('[data-live-hls]').forEach((b) => {
     if (b.dataset.bound) return;
@@ -1335,10 +1531,15 @@ function bindBrowseHandlers(root) {
     b.dataset.bound = '1';
     b.onclick = () => void playByTarget({ type: 'library', id: Number(b.dataset.libPrimary) }, { titleHint: b.dataset.title, btn: b });
   });
-  root.querySelectorAll('[data-lib-tv]').forEach((b) => {
+  root.querySelectorAll('[data-lib-samsung]').forEach((b) => {
     if (b.dataset.bound) return;
     b.dataset.bound = '1';
-    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'library', id: Number(b.dataset.libTv) }));
+    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'library', id: Number(b.dataset.libSamsung) }, 'samsung'));
+  });
+  root.querySelectorAll('[data-lib-pc]').forEach((b) => {
+    if (b.dataset.bound) return;
+    b.dataset.bound = '1';
+    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'library', id: Number(b.dataset.libPc) }, 'pc'));
   });
   root.querySelectorAll('[data-lib-hls]').forEach((b) => {
     if (b.dataset.bound) return;
@@ -1349,6 +1550,31 @@ function bindBrowseHandlers(root) {
     if (b.dataset.bound) return;
     b.dataset.bound = '1';
     b.onclick = () => void withBusy(b, () => watchInVlc({ type: 'library', id: Number(b.dataset.libVlc) }));
+  });
+  root.querySelectorAll('[data-guide-jump]').forEach((b) => {
+    if (b.dataset.bound) return;
+    b.dataset.bound = '1';
+    b.onclick = () => {
+      const q = b.dataset.guideJump || '';
+      S.section = 'guide';
+      S.search = q;
+      $('searchInput').value = q;
+      $('searchClear').classList.toggle('visible', Boolean(q));
+      if (q.trim().length >= 2) void runGuideSearch(q.trim());
+      else renderBrowseResults();
+    };
+  });
+  root.querySelectorAll('[data-guide-refresh]').forEach((b) => {
+    if (b.dataset.bound) return;
+    b.dataset.bound = '1';
+    b.onclick = () => void withBusy(b, async () => {
+      try {
+        const r = await post('/api/refresh', { target: 'guide' });
+        if (r.refresh) S.refresh = r.refresh;
+        renderRefreshUi();
+        toast('Mise à jour du guide TV lancée…');
+      } catch (e) { toast(e.message); }
+    });
   });
   root.querySelectorAll('.card').forEach((c) => {
     if (c.dataset.bound) return;
@@ -1373,6 +1599,45 @@ function renderBrowseResults() {
   const filtersEl = $('browseFilters');
   const resEl = $('browseResults');
 
+  if (S.section === 'guide') {
+    filtersEl.innerHTML = '';
+    if (!q || q.length < 2) {
+      resEl.innerHTML = '<div class="empty">' +
+        '<div style="font-size:32px;margin-bottom:8px">📅</div>' +
+        '<strong style="color:var(--text);font-size:15px">Recherche dans le Guide TV</strong><br/>' +
+        'Tapez un match, un film ou une émission dans la barre ci-dessus pour trouver sur quelle chaîne il passe.' +
+        '<div class="guide-chips">' +
+          ['Football', 'Champions League', 'Journal', 'Film'].map((ex) => '<button type="button" class="guide-chip" data-guide-jump="' + esc(ex) + '">' + esc(ex) + '</button>').join('') +
+        '</div>' +
+        '<button type="button" class="btn-sec" style="max-width:240px;margin:6px auto 0" data-guide-refresh="1">↻ Actualiser le guide TV</button>' +
+      '</div>';
+      bindBrowseHandlers(resEl);
+      return;
+    }
+    if (S.guideLoading) {
+      resEl.innerHTML = '<div class="empty">Recherche dans le guide TV…<br/><span style="font-size:12px">(peut prendre quelques secondes si le guide se met à jour)</span></div>';
+      return;
+    }
+    if (S.guideError) {
+      resEl.innerHTML = '<div class="empty">' + esc(S.guideError) + '<br/><br/><button type="button" class="btn-sec" style="max-width:220px;margin:0 auto" data-guide-jump="' + esc(q) + '">Réessayer</button></div>';
+      bindBrowseHandlers(resEl);
+      return;
+    }
+    const g = S.guideRes;
+    if (!g || !g.hits.length) {
+      const meta = g && g.guideProgrammes > 0 ? '<br/><span style="font-size:12px">' + g.guideProgrammes + ' programmes indexés</span>' : '';
+      resEl.innerHTML = '<div class="empty">Aucun programme trouvé pour « ' + esc(q) + ' ».' + meta + '<br/><br/><button type="button" class="btn-sec" style="max-width:240px;margin:0 auto" data-guide-refresh="1">↻ Actualiser le guide TV</button></div>';
+      bindBrowseHandlers(resEl);
+      return;
+    }
+    let html = '<div class="sub-lbl">' + g.hits.length + (g.truncated ? '+' : '') + ' programme(s) trouvé(s)' +
+      (g.guideProgrammes > 0 ? ' • ' + g.guideProgrammes + ' dans le guide' : '') + '</div>';
+    html += '<div class="guide-list">' + g.hits.map(guideHitHtml).join('') + '</div>';
+    resEl.innerHTML = html;
+    bindBrowseHandlers(resEl);
+    return;
+  }
+
   if (q) {
     filtersEl.innerHTML = '';
     const r = S.searchRes;
@@ -1382,7 +1647,10 @@ function renderBrowseResults() {
     }
     const total = r.movies.length + r.series.length + r.live.length;
     let html = '';
-    if (!total) html += '<div class="empty">Aucun résultat pour « ' + esc(q) + ' ».</div>';
+    if (S.guideAvailable && q.length >= 2) {
+      html += '<button type="button" class="guide-cta" data-guide-jump="' + esc(q) + '">📅 Chercher « ' + esc(q) + ' » dans le Guide TV →</button>';
+    }
+    if (!total) html += '<div class="empty">Aucun film, série ou chaîne pour « ' + esc(q) + ' ».</div>';
     if (r.live.length) html += '<div class="sub-lbl">Chaînes Direct (' + r.live.length + ')</div><div class="live-list">' + r.live.map(liveRowHtml).join('') + '</div>';
     if (r.movies.length) html += '<div class="sub-lbl">Films (' + r.movies.length + ')</div><div class="poster-grid">' + r.movies.map((m) => cardHtml('movie', m)).join('') + '</div>';
     if (r.series.length) html += '<div class="sub-lbl">Séries (' + r.series.length + ')</div><div class="poster-grid">' + r.series.map((s) => cardHtml('series', s)).join('') + '</div>';
@@ -1507,7 +1775,7 @@ function appendBrowseItems(newItems) {
   }
 }
 
-/* --- Playback routing (respects global target: TV vs iPhone) --- */
+/* --- Playback routing (respects global target: Samsung TV vs PC vs iPhone) --- */
 async function playByTarget(payload, opts = {}) {
   if (S.target === 'phone') {
     if (S.hlsAvailable && canNativeHls()) {
@@ -1517,14 +1785,17 @@ async function playByTarget(payload, opts = {}) {
     }
     return;
   }
-  await withBusy(opts.btn, () => triggerPlay(payload));
+  await withBusy(opts.btn, () => triggerPlay(payload, S.target));
 }
 
-async function triggerPlay(payload) {
+async function triggerPlay(payload, screenTarget) {
+  const tgt = screenTarget === 'samsung' ? 'samsung' : screenTarget === 'pc' ? 'pc' : (S.target === 'samsung' ? 'samsung' : 'pc');
   try {
-    const r = await post('/api/play', payload);
+    const r = await post('/api/play', { ...payload, target: tgt });
     closeSheets();
-    toast('Lecture lancée sur la TV' + (r.title ? ' : ' + r.title : ''));
+    S.playerView = tgt;
+    const where = tgt === 'samsung' ? 'la TV Samsung' : 'le PC';
+    toast('Lecture lancée sur ' + where + (r.title ? ' : ' + r.title : ''));
     switchTab('player');
   } catch (e) { toast(e.message); }
 }
@@ -1749,24 +2020,42 @@ function openDetailContainer(title, bodyHtml, footHtml = '') {
   openSheet('detailSheet');
 }
 
+function buildDetailPlayButtons(opts) {
+  const { prefix, resumeSecs, resumeVerb } = opts;
+  const playTxt = resumeSecs ? (resumeVerb || 'Reprendre') + ' (' + fmtTime(resumeSecs) + ')' : 'Lire';
+  let html = '';
+  if (S.target === 'phone') {
+    if (S.hlsAvailable) html += '<button type="button" class="btn-hls" id="' + prefix + 'Hls" style="margin-bottom:8px">▶ ' + (resumeSecs ? 'Reprendre sur cet iPhone (' + fmtTime(resumeSecs) + ')' : 'Regarder sur cet iPhone') + '</button>';
+    html += '<div class="row-btns"><button type="button" class="btn-sec" id="' + prefix + 'Samsung">📺 Sur la TV</button><button type="button" class="btn-sec" id="' + prefix + 'Pc">🖥 Sur le PC</button></div>';
+    html += '<button type="button" class="btn-vlc" id="' + prefix + 'Vlc" style="margin-bottom:8px">Ouvrir dans VLC</button>';
+  } else if (S.target === 'samsung') {
+    html += '<button type="button" class="btn-primary" id="' + prefix + 'Samsung">📺 ' + playTxt + ' sur la TV Samsung</button>';
+    html += '<div class="row-btns">' +
+      '<button type="button" class="btn-sec" id="' + prefix + 'Pc">🖥 Sur le PC</button>' +
+      (S.hlsAvailable ? '<button type="button" class="btn-hls" id="' + prefix + 'Hls">▶ Sur iPhone</button>' : '<button type="button" class="btn-vlc" id="' + prefix + 'Vlc">Ouvrir dans VLC</button>') +
+    '</div>';
+    if (S.hlsAvailable) html += '<button type="button" class="btn-vlc" id="' + prefix + 'Vlc" style="margin-bottom:8px">Ouvrir dans VLC</button>';
+  } else {
+    html += '<button type="button" class="btn-primary" id="' + prefix + 'Pc">🖥 ' + playTxt + ' sur le PC</button>';
+    html += '<div class="row-btns">' +
+      '<button type="button" class="btn-sec" id="' + prefix + 'Samsung">📺 TV Samsung</button>' +
+      (S.hlsAvailable ? '<button type="button" class="btn-hls" id="' + prefix + 'Hls">▶ Sur iPhone</button>' : '<button type="button" class="btn-vlc" id="' + prefix + 'Vlc">Ouvrir dans VLC</button>') +
+    '</div>';
+    if (S.hlsAvailable) html += '<button type="button" class="btn-vlc" id="' + prefix + 'Vlc" style="margin-bottom:8px">Ouvrir dans VLC</button>';
+  }
+  return html;
+}
+
 function openResumeEpisodeSheet(item) {
   const payload = { type: 'episode', id: item.id, seriesId: item.seriesId };
   let html = '<div class="detail-head">';
   if (item.image) html += '<img class="detail-poster" src="' + esc(item.image) + '" data-fb-kind="hide" alt="" />';
   html += '<div class="detail-meta"><h3>' + esc(item.title) + '</h3><div class="sub">Reprise à ' + fmtTime(item.positionSecs) + '</div></div></div>';
-  if (S.target === 'phone') {
-    if (S.hlsAvailable) html += '<button type="button" class="btn-hls" id="reHls" style="margin-bottom:8px">▶ Reprendre sur cet iPhone (' + fmtTime(item.positionSecs) + ')</button>';
-    html += '<button type="button" class="btn-vlc" id="reVlc" style="margin-bottom:8px">Ouvrir dans VLC</button>';
-    html += '<button type="button" class="btn-sec" id="reTv" style="width:100%;margin-bottom:8px">📺 Reprendre sur la TV</button>';
-  } else {
-    html += '<button type="button" class="btn-primary" id="reTv">📺 Reprendre sur la TV (' + fmtTime(item.positionSecs) + ')</button>';
-    html += '<div class="row-btns">' +
-      (S.hlsAvailable ? '<button type="button" class="btn-hls" id="reHls">▶ Sur cet iPhone</button>' : '') +
-      '<button type="button" class="btn-vlc" id="reVlc"' + (S.hlsAvailable ? '' : ' style="grid-column:1/-1"') + '>Ouvrir dans VLC</button></div>';
-  }
+  html += buildDetailPlayButtons({ prefix: 're', resumeSecs: item.positionSecs, resumeVerb: 'Reprendre' });
   html += '<button type="button" class="btn-sec" id="reOpenSeries" style="width:100%">Voir tous les épisodes de la série</button>';
   openDetailContainer(item.title, html, '<button type="button" class="btn-sec" style="width:100%" data-close-sheet>Fermer</button>');
-  $('reTv').onclick = () => void withBusy($('reTv'), () => triggerPlay(payload));
+  $('reSamsung').onclick = () => void withBusy($('reSamsung'), () => triggerPlay(payload, 'samsung'));
+  $('rePc').onclick = () => void withBusy($('rePc'), () => triggerPlay(payload, 'pc'));
   if ($('reHls')) $('reHls').onclick = () => void watchInSafari(payload, { titleHint: item.title, startSecs: item.positionSecs || 0 });
   $('reVlc').onclick = () => void withBusy($('reVlc'), () => watchInVlc(payload));
   $('reOpenSeries').onclick = () => void openSeriesDetail(item.seriesId);
@@ -1779,28 +2068,21 @@ function openLibraryMovie(libId) {
   let html = '<div class="detail-head">';
   if (m.image) html += '<img class="detail-poster" src="' + esc(m.image) + '" data-fb-kind="hide" alt="" />';
   html += '<div class="detail-meta"><h3>' + esc(m.title) + '</h3><div class="sub">' + esc(fmtSize(m.sizeBytes)) + '</div><span class="badge badge-ok">Fichier local • Hors-ligne</span></div></div>';
-  if (S.target === 'phone') {
-    if (S.hlsAvailable) html += '<button type="button" class="btn-hls" id="libHlsBtn" style="margin-bottom:8px">▶ ' + (m.resumeSecs ? 'Reprendre sur cet iPhone (' + fmtTime(m.resumeSecs) + ')' : 'Regarder sur cet iPhone') + '</button>';
-    html += '<div class="row-btns"><button type="button" class="btn-vlc" id="libVlcBtn">Ouvrir dans VLC</button><button type="button" class="btn-sec" id="libPlayBtn">📺 Sur la TV</button></div>';
-  } else {
-    html += '<button type="button" class="btn-primary" id="libPlayBtn">📺 ' + (m.resumeSecs ? 'Reprendre sur la TV (' + fmtTime(m.resumeSecs) + ')' : 'Lire sur la TV') + '</button>';
-    html += '<div class="row-btns">' +
-      (S.hlsAvailable ? '<button type="button" class="btn-hls" id="libHlsBtn">▶ Sur cet iPhone</button>' : '') +
-      '<button type="button" class="btn-vlc" id="libVlcBtn"' + (S.hlsAvailable ? '' : ' style="grid-column:1/-1"') + '>Ouvrir dans VLC</button></div>';
-  }
-  if (m.resumeSecs) html += '<button type="button" class="btn-sec" style="width:100%" id="libStartBtn">Depuis le début (TV)</button>';
+  html += buildDetailPlayButtons({ prefix: 'lib', resumeSecs: m.resumeSecs, resumeVerb: 'Reprendre' });
+  if (m.resumeSecs) html += '<button type="button" class="btn-sec" style="width:100%" id="libStartBtn">Depuis le début (' + (S.target === 'samsung' ? 'TV Samsung' : 'PC') + ')</button>';
   openDetailContainer(m.title, html, '<button type="button" class="btn-sec" style="width:100%" data-close-sheet>Fermer</button>');
-  $('libPlayBtn').onclick = () => void withBusy($('libPlayBtn'), () => triggerPlay(payload));
-  if ($('libHlsBtn')) $('libHlsBtn').onclick = () => void watchInSafari(payload, { titleHint: m.title, startSecs: m.resumeSecs || 0 });
-  $('libVlcBtn').onclick = () => void withBusy($('libVlcBtn'), () => watchInVlc(payload));
-  if ($('libStartBtn')) $('libStartBtn').onclick = () => void withBusy($('libStartBtn'), () => triggerPlay({ ...payload, fromStart: true }));
+  $('libSamsung').onclick = () => void withBusy($('libSamsung'), () => triggerPlay(payload, 'samsung'));
+  $('libPc').onclick = () => void withBusy($('libPc'), () => triggerPlay(payload, 'pc'));
+  if ($('libHls')) $('libHls').onclick = () => void watchInSafari(payload, { titleHint: m.title, startSecs: m.resumeSecs || 0 });
+  $('libVlc').onclick = () => void withBusy($('libVlc'), () => watchInVlc(payload));
+  if ($('libStartBtn')) $('libStartBtn').onclick = () => void withBusy($('libStartBtn'), () => triggerPlay({ ...payload, fromStart: true }, S.target === 'samsung' ? 'samsung' : 'pc'));
 }
 
 function openLibrarySeries(idx) {
   const s = S.library?.series[idx];
   if (!s) return;
   const modeCls = S.target === 'phone' ? ' phone' : '';
-  const modeLbl = S.target === 'phone' ? '📱 iPhone' : '📺 TV';
+  const modeLbl = modeTagLabel();
   let html = '<div class="detail-head">';
   if (s.image) html += '<img class="detail-poster" src="' + esc(s.image) + '" data-fb-kind="hide" alt="" />';
   html += '<div class="detail-meta"><h3>' + esc(s.title) + '</h3><div class="sub">' + s.episodes.length + ' épisode(s) • ' + esc(fmtSize(s.totalSizeBytes)) + '</div><span class="badge badge-ok">Hors-ligne</span></div></div>';
@@ -1813,8 +2095,9 @@ function openLibrarySeries(idx) {
       '</button>' +
       '<button type="button" class="more-btn" data-toggle-drawer aria-label="Plus d’options">⋯</button>' +
       '</div><div class="row-drawer">' +
-        '<button type="button" class="act-mini tv" data-lib-ep-tv="' + i + '">📺 Sur la TV</button>' +
-        (S.hlsAvailable ? '<button type="button" class="act-mini phone" data-lib-ep-hls="' + i + '">▶ Sur iPhone</button>' : '') +
+        '<button type="button" class="act-mini tv" data-lib-ep-samsung="' + i + '">📺 TV</button>' +
+        '<button type="button" class="act-mini" data-lib-ep-pc="' + i + '">🖥 PC</button>' +
+        (S.hlsAvailable ? '<button type="button" class="act-mini phone" data-lib-ep-hls="' + i + '">▶ iPhone</button>' : '') +
         '<button type="button" class="act-mini vlc" data-lib-ep-vlc="' + i + '">VLC</button>' +
       '</div></div>';
   }).join('') + '</div>';
@@ -1832,9 +2115,13 @@ function openLibrarySeries(idx) {
     const ep = s.episodes[i];
     b.onclick = () => void playByTarget({ type: 'library', id: ep.libraryId }, { titleHint: ep.title, startSecs: ep.resumeSecs || 0, nextEp: buildNext(i), btn: b });
   });
-  body.querySelectorAll('[data-lib-ep-tv]').forEach((b) => {
-    const ep = s.episodes[Number(b.dataset.libEpTv)];
-    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'library', id: ep.libraryId }));
+  body.querySelectorAll('[data-lib-ep-samsung]').forEach((b) => {
+    const ep = s.episodes[Number(b.dataset.libEpSamsung)];
+    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'library', id: ep.libraryId }, 'samsung'));
+  });
+  body.querySelectorAll('[data-lib-ep-pc]').forEach((b) => {
+    const ep = s.episodes[Number(b.dataset.libEpPc)];
+    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'library', id: ep.libraryId }, 'pc'));
   });
   body.querySelectorAll('[data-lib-ep-hls]').forEach((b) => {
     const i = Number(b.dataset.libEpHls);
@@ -1867,16 +2154,8 @@ async function openMovieDetail(id) {
     if (m.imdbId) html += '<a class="imdb-link" href="https://www.imdb.com/title/' + encodeURIComponent(m.imdbId) + '/" target="_blank" rel="noopener noreferrer">IMDb ↗</a>';
     html += '</div></div></div>';
 
-    if (S.target === 'phone') {
-      if (S.hlsAvailable) html += '<button type="button" class="btn-hls" id="mHls" style="margin-bottom:8px">▶ ' + (m.resumeSecs ? 'Reprendre sur cet iPhone (' + fmtTime(m.resumeSecs) + ')' : 'Regarder sur cet iPhone') + '</button>';
-      html += '<div class="row-btns"><button type="button" class="btn-vlc" id="mVlc">Ouvrir dans VLC</button><button type="button" class="btn-sec" id="mPlay">📺 Sur la TV</button></div>';
-    } else {
-      html += '<button type="button" class="btn-primary" id="mPlay">📺 ' + (m.resumeSecs ? 'Reprendre sur la TV (' + fmtTime(m.resumeSecs) + ')' : 'Lire sur la TV') + '</button>';
-      html += '<div class="row-btns">' +
-        (S.hlsAvailable ? '<button type="button" class="btn-hls" id="mHls">▶ Sur cet iPhone</button>' : '') +
-        '<button type="button" class="btn-vlc" id="mVlc"' + (S.hlsAvailable ? '' : ' style="grid-column:1/-1"') + '>Ouvrir dans VLC</button></div>';
-    }
-    if (m.resumeSecs) html += '<button type="button" class="btn-sec" style="width:100%;margin-bottom:8px" id="mStart">Depuis le début (TV)</button>';
+    html += buildDetailPlayButtons({ prefix: 'm', resumeSecs: m.resumeSecs, resumeVerb: 'Reprendre' });
+    if (m.resumeSecs) html += '<button type="button" class="btn-sec" style="width:100%;margin-bottom:8px" id="mStart">Depuis le début (' + (S.target === 'samsung' ? 'TV Samsung' : 'PC') + ')</button>';
     html += '<div class="row-btns"><button type="button" class="btn-sec" id="mFav"' + (m.local ? ' style="grid-column:1/-1"' : '') + '>' + (m.favorite ? '★ Retirer favori' : '☆ Favori') + '</button>' +
       (m.local ? '' : '<button type="button" class="btn-sec" id="mDl">⬇ Télécharger (PC)</button>') + '</div>';
     if (m.plot) html += '<p class="meta-line">' + esc(m.plot) + '</p>';
@@ -1884,10 +2163,11 @@ async function openMovieDetail(id) {
     if (m.cast) html += '<p class="meta-line"><strong>Casting :</strong> ' + esc(m.cast) + '</p>';
 
     openDetailContainer(m.title, html, '<button type="button" class="btn-sec" style="width:100%" data-close-sheet>Fermer</button>');
-    $('mPlay').onclick = () => void withBusy($('mPlay'), () => triggerPlay(payload));
+    $('mSamsung').onclick = () => void withBusy($('mSamsung'), () => triggerPlay(payload, 'samsung'));
+    $('mPc').onclick = () => void withBusy($('mPc'), () => triggerPlay(payload, 'pc'));
     if ($('mHls')) $('mHls').onclick = () => void watchInSafari(payload, { titleHint: m.title, startSecs: m.resumeSecs || 0 });
     $('mVlc').onclick = () => void withBusy($('mVlc'), () => watchInVlc(payload));
-    if ($('mStart')) $('mStart').onclick = () => void withBusy($('mStart'), () => triggerPlay({ ...payload, fromStart: true }));
+    if ($('mStart')) $('mStart').onclick = () => void withBusy($('mStart'), () => triggerPlay({ ...payload, fromStart: true }, S.target === 'samsung' ? 'samsung' : 'pc'));
     $('mFav').onclick = () => void withBusy($('mFav'), async () => {
       try {
         const r = await post('/api/favorite', { kind: 'movie', id, favorite: !m.favorite });
@@ -1930,7 +2210,7 @@ async function openSeriesDetail(id) {
       const prevScroll = preserveScroll ? $('detailBody').scrollTop : 0;
       const season = s.seasons.find((x) => x.seasonNumber === selSeason) || s.seasons[0];
       const modeCls = S.target === 'phone' ? ' phone' : '';
-      const modeLbl = S.target === 'phone' ? '📱 iPhone' : '📺 TV';
+      const modeLbl = modeTagLabel();
       let html = '<div class="detail-head">';
       if (s.image) html += '<img class="detail-poster" src="' + esc(s.image) + '" data-fb-kind="hide" alt="" />';
       html += '<div class="detail-meta"><h3>' + esc(s.title) + '</h3><div class="sub">' + [s.year, s.genre, s.rating ? '★ ' + s.rating : null].filter(Boolean).map(esc).join(' • ') + '</div>';
@@ -1961,8 +2241,9 @@ async function openSeriesDetail(id) {
             '</button>' +
             '<button type="button" class="more-btn" data-toggle-drawer aria-label="Plus d’options">⋯</button>' +
             '</div><div class="row-drawer">' +
-              '<button type="button" class="act-mini tv" data-ep-tv="' + i + '">📺 Sur la TV</button>' +
-              (S.hlsAvailable ? '<button type="button" class="act-mini phone" data-ep-hls="' + i + '">▶ Sur iPhone</button>' : '') +
+              '<button type="button" class="act-mini tv" data-ep-samsung="' + i + '">📺 TV</button>' +
+              '<button type="button" class="act-mini" data-ep-pc="' + i + '">🖥 PC</button>' +
+              (S.hlsAvailable ? '<button type="button" class="act-mini phone" data-ep-hls="' + i + '">▶ iPhone</button>' : '') +
               '<button type="button" class="act-mini vlc" data-ep-vlc="' + i + '">VLC</button>' +
               '<button type="button" class="act-mini ' + (isDone ? 'done' : '') + '" data-ep-dl="' + ep.id + '"' + (isDone ? ' disabled' : '') + '>' + (ep.local ? '✓ Local' : queuedEps.has(ep.id) ? '✓ En file' : '⬇ PC') + '</button>' +
             '</div></div>';
@@ -2015,9 +2296,13 @@ async function openSeriesDetail(id) {
             { titleHint: epFullTitle(ep), startSecs: ep.resumeSecs || 0, nextEp: buildNext(i), btn: b }
           );
         });
-        body.querySelectorAll('[data-ep-tv]').forEach((b) => {
-          const ep = season.episodes[Number(b.dataset.epTv)];
-          b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'episode', id: ep.id, seriesId: id }));
+        body.querySelectorAll('[data-ep-samsung]').forEach((b) => {
+          const ep = season.episodes[Number(b.dataset.epSamsung)];
+          b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'episode', id: ep.id, seriesId: id }, 'samsung'));
+        });
+        body.querySelectorAll('[data-ep-pc]').forEach((b) => {
+          const ep = season.episodes[Number(b.dataset.epPc)];
+          b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'episode', id: ep.id, seriesId: id }, 'pc'));
         });
         body.querySelectorAll('[data-ep-hls]').forEach((b) => {
           const i = Number(b.dataset.epHls);
@@ -2070,7 +2355,7 @@ function stopAllDpadRepeat() {
 }
 function sendNav(action) {
   if (navigator.vibrate) navigator.vibrate(12);
-  void post('/api/nav', { action }).catch((e) => toast(e.message));
+  void post('/api/nav', { action, target: getRemoteNavScreen() }).catch((e) => toast(e.message));
 }
 function bindRepeat(btn, action) {
   let holdTimer = null, repTimer = null;
@@ -2095,6 +2380,11 @@ function bindRepeat(btn, action) {
   btn.onlostpointercapture = stop;
 }
 $('tabRemote').querySelectorAll('[data-nav]').forEach((b) => bindRepeat(b, b.dataset.nav));
+$('remoteTargetBtn').onclick = () => {
+  S.remoteTarget = getRemoteNavScreen() === 'samsung' ? 'pc' : 'samsung';
+  updateTargetUi();
+  toast(S.remoteTarget === 'samsung' ? 'Télécommande : TV Samsung' : 'Télécommande : PC');
+};
 $('toggleTvKbd').onclick = () => {
   const form = $('tvSearchForm');
   const open = form.classList.toggle('open');
@@ -2107,67 +2397,86 @@ $('tvSearchForm').onsubmit = async (e) => {
   const q = $('tvQ').value.trim();
   if (!q) return;
   try {
-    await post('/api/tv-search', { query: q });
+    const tgt = getRemoteNavScreen();
+    await post('/api/tv-search', { query: q, target: tgt });
     $('tvQ').value = '';
     $('tvQ').blur();
     $('tvSearchForm').classList.remove('open');
     $('toggleTvKbd').classList.remove('active');
-    toast('Recherche envoyée à la TV');
+    toast(tgt === 'samsung' ? 'Recherche envoyée à la TV Samsung' : 'Recherche envoyée au PC');
   } catch (err) { toast(err.message); }
 };
-$('vDown').onclick = () => void post('/api/player', { action: 'volumeDelta', value: -5 }).catch((e) => toast(e.message));
-$('vUp').onclick = () => void post('/api/player', { action: 'volumeDelta', value: 5 }).catch((e) => toast(e.message));
-$('vMute').onclick = () => void post('/api/player', { action: 'mute' }).catch((e) => toast(e.message));
+$('vDown').onclick = () => void post('/api/player', { action: 'volumeDelta', value: -5, target: 'pc' }).catch((e) => toast(e.message));
+$('vUp').onclick = () => void post('/api/player', { action: 'volumeDelta', value: 5, target: 'pc' }).catch((e) => toast(e.message));
+$('vMute').onclick = () => void post('/api/player', { action: 'mute', target: 'pc' }).catch((e) => toast(e.message));
 
-/* --- TV Player tab (anti-SSE slider bounce + throttled volume + 2-tap Stop) --- */
+/* --- TV Samsung & PC Player tab (anti-SSE slider bounce + throttled volume + 2-tap Stop) --- */
 let dragSeek = false, dragVol = false;
 let seekLockUntil = 0, volLockUntil = 0, lastVolSentAt = 0;
 let stopConfirmTimer = null, stopArmed = false;
 
 function renderPlayer() {
-  const root = $('tabPlayer'), p = S.player;
-  if (!isPlayerActive()) {
+  const root = $('tabPlayer');
+  const screen = getActivePlayerScreen();
+  if (!screen) {
     dragSeek = false;
     dragVol = false;
     stopArmed = false;
     clearTimeout(stopConfirmTimer);
     if (!$('playerEmptyRoot')) {
-      root.innerHTML = '<div class="empty" id="playerEmptyRoot"><div style="font-size:38px;margin-bottom:10px">📺</div><strong style="color:var(--text);font-size:15px">Aucune lecture sur la TV</strong><br/><br/>Sélectionnez un film, une série ou une chaîne dans le Catalogue.<br/><br/><button type="button" class="btn-primary" style="max-width:220px;margin:0 auto" id="goBrowse">Ouvrir le catalogue</button></div>';
+      root.innerHTML = '<div class="empty" id="playerEmptyRoot"><div style="font-size:38px;margin-bottom:10px">📺</div><strong style="color:var(--text);font-size:15px">Aucune lecture en cours</strong><br/><br/>Sélectionnez un film, une série, une chaîne ou un programme du Guide TV dans le Catalogue.<br/><br/><button type="button" class="btn-primary" style="max-width:220px;margin:0 auto" id="goBrowse">Ouvrir le catalogue</button></div>';
       $('goBrowse').onclick = () => switchTab('browse');
     }
     return;
   }
 
-  const hasDur = typeof p.durationSecs === 'number' && p.durationSecs > 0;
-  const durKey = hasDur ? '1' : '0';
+  const isSamsung = screen === 'samsung';
+  const bothActive = isSamsungPlayerActive() && isPcPlayerActive();
+  const p = isSamsung ? S.tizen.player : S.player;
+  const hasDur = isSamsung
+    ? (!p.live && typeof p.durationSecs === 'number' && p.durationSecs > 0)
+    : (typeof p.durationSecs === 'number' && p.durationSecs > 0);
+  const layoutKey = screen + ':' + (hasDur ? '1' : '0') + ':' + (bothActive ? '2' : '1');
   const existing = $('playerActiveRoot');
 
-  if (!existing || existing.dataset.hasDur !== durKey) {
+  if (!existing || existing.dataset.layoutKey !== layoutKey) {
     dragSeek = false;
     dragVol = false;
     stopArmed = false;
     clearTimeout(stopConfirmTimer);
-    root.innerHTML = '<div class="player-wrap" id="playerActiveRoot" data-has-dur="' + durKey + '">' +
+    root.innerHTML = '<div class="player-wrap" id="playerActiveRoot" data-layout-key="' + layoutKey + '">' +
+      (bothActive
+        ? '<div class="player-switch">' +
+            '<button type="button" id="swSamsung" class="' + (isSamsung ? 'active' : '') + '">📺 TV Samsung</button>' +
+            '<button type="button" id="swPc" class="' + (!isSamsung ? 'active' : '') + '">🖥 PC</button>' +
+          '</div>'
+        : '') +
       '<span class="badge" id="pBadge"></span>' +
       '<div class="player-title" id="pTitle"></div>' +
       '<div class="player-meta" id="pMeta"></div>' +
       (hasDur ? '<div class="seek-wrap"><input type="range" class="range" id="seekBar" min="0" max="1" value="0" aria-label="Progression" /><div class="time-row"><span id="pPos">00:00</span><span id="pDur">00:00</span></div></div>' : '') +
       '<div class="transport">' +
-        '<button type="button" class="tr-sec" id="trPrev">' + (hasDur ? '−10s' : '◀ Préc.') + '</button>' +
+        '<button type="button" class="tr-sec" id="trPrev">' + (hasDur ? '−10s' : (isSamsung ? '−30s' : '◀ Préc.')) + '</button>' +
         '<button type="button" class="tr-main" id="trToggle" aria-label="Lecture / Pause">▶</button>' +
-        '<button type="button" class="tr-sec" id="trNext">' + (hasDur ? '+30s' : 'Suiv. ▶') + '</button>' +
+        '<button type="button" class="tr-sec" id="trNext">' + (hasDur ? '+30s' : (isSamsung ? '+30s' : 'Suiv. ▶')) + '</button>' +
       '</div>' +
-      '<div class="vol-row"><button type="button" class="icon-btn" id="pMuteBtn" aria-label="Muet">🔊</button><input type="range" class="range" id="volBar" min="0" max="100" value="100" aria-label="Volume" /><span id="pVolPct" style="width:40px;text-align:right;font-size:13px">100%</span></div>' +
+      (isSamsung
+        ? '<div style="font-size:12px;color:var(--muted);text-align:center">Volume : télécommande TV ou barre de son</div>'
+        : '<div class="vol-row"><button type="button" class="icon-btn" id="pMuteBtn" aria-label="Muet">🔊</button><input type="range" class="range" id="volBar" min="0" max="100" value="100" aria-label="Volume" /><span id="pVolPct" style="width:40px;text-align:right;font-size:13px">100%</span></div>') +
       '<div class="player-actions">' +
         '<button type="button" class="act-chip" id="pAudio">🎵 Audio</button>' +
         '<button type="button" class="act-chip" id="pSub">💬 Sous-titres</button>' +
-        (hasDur ? '<button type="button" class="act-chip" id="pPrevCh">⏮ Précédent</button><button type="button" class="act-chip" id="pNextCh">⏭ Suivant</button>' : '') +
-        '<button type="button" class="act-chip" id="pFs">⛶ Plein écran</button>' +
+        (!isSamsung && hasDur ? '<button type="button" class="act-chip" id="pPrevCh">⏮ Précédent</button><button type="button" class="act-chip" id="pNextCh">⏭ Suivant</button>' : '') +
+        (!isSamsung ? '<button type="button" class="act-chip" id="pFs">⛶ Plein écran</button>' : '') +
         '<button type="button" class="act-chip stop" id="pStop">⏹ Arrêter</button>' +
       '</div></div>';
 
-    const act = (action, value, msg) => post('/api/player', { action, value }).then((r) => {
+    if ($('swSamsung')) $('swSamsung').onclick = () => { S.playerView = 'samsung'; renderPlayer(); renderMini(); };
+    if ($('swPc')) $('swPc').onclick = () => { S.playerView = 'pc'; renderPlayer(); renderMini(); };
+
+    const act = (action, value, msg) => post('/api/player', { action, value, target: screen }).then((r) => {
       if (r.player) S.player = r.player;
+      if (r.tizen) S.tizen = r.tizen;
       renderPlayer();
       renderMini();
       if (msg) toast(msg);
@@ -2187,35 +2496,37 @@ function renderPlayer() {
       sb.onchange = (e) => { dragSeek = false; seekLockUntil = Date.now() + 1400; void act('seek', Number(e.target.value)); };
     }
     const vb = $('volBar');
-    const startVol = () => { dragVol = true; };
-    const endVol = () => { dragVol = false; volLockUntil = Date.now() + 800; };
-    vb.addEventListener('pointerdown', startVol);
-    vb.addEventListener('touchstart', startVol, { passive: true });
-    vb.addEventListener('pointerup', endVol);
-    vb.addEventListener('pointercancel', endVol);
-    vb.addEventListener('touchend', endVol);
-    vb.addEventListener('touchcancel', endVol);
-    vb.oninput = (e) => {
-      const v = Math.round(Number(e.target.value));
-      if ($('pVolPct')) $('pVolPct').textContent = v + '%';
-      const now = Date.now();
-      if (now - lastVolSentAt >= 150) {
-        lastVolSentAt = now;
-        volLockUntil = now + 800;
-        void post('/api/player', { action: 'volume', value: v }).catch(() => {});
-      }
-    };
-    vb.onchange = (e) => { dragVol = false; volLockUntil = Date.now() + 1000; void act('volume', Number(e.target.value)); };
+    if (vb) {
+      const startVol = () => { dragVol = true; };
+      const endVol = () => { dragVol = false; volLockUntil = Date.now() + 800; };
+      vb.addEventListener('pointerdown', startVol);
+      vb.addEventListener('touchstart', startVol, { passive: true });
+      vb.addEventListener('pointerup', endVol);
+      vb.addEventListener('pointercancel', endVol);
+      vb.addEventListener('touchend', endVol);
+      vb.addEventListener('touchcancel', endVol);
+      vb.oninput = (e) => {
+        const v = Math.round(Number(e.target.value));
+        if ($('pVolPct')) $('pVolPct').textContent = v + '%';
+        const now = Date.now();
+        if (now - lastVolSentAt >= 150) {
+          lastVolSentAt = now;
+          volLockUntil = now + 800;
+          void post('/api/player', { action: 'volume', value: v, target: 'pc' }).catch(() => {});
+        }
+      };
+      vb.onchange = (e) => { dragVol = false; volLockUntil = Date.now() + 1000; void act('volume', Number(e.target.value)); };
+    }
 
-    $('pMuteBtn').onclick = () => void act('mute');
+    if ($('pMuteBtn')) $('pMuteBtn').onclick = () => void act('mute');
     $('trToggle').onclick = () => void act('toggle');
-    $('trPrev').onclick = () => void (hasDur ? act('seekDelta', -10) : act('previous'));
-    $('trNext').onclick = () => void (hasDur ? act('seekDelta', 30) : act('next'));
+    $('trPrev').onclick = () => void (hasDur ? act('seekDelta', -10) : (isSamsung ? act('seekDelta', -30) : act('previous')));
+    $('trNext').onclick = () => void (hasDur ? act('seekDelta', 30) : (isSamsung ? act('seekDelta', 30) : act('next')));
     $('pAudio').onclick = () => void act('cycleAudio', undefined, 'Piste audio changée');
     $('pSub').onclick = () => void act('cycleSubtitle', undefined, 'Sous-titres changés');
     if ($('pPrevCh')) $('pPrevCh').onclick = () => void act('previous');
     if ($('pNextCh')) $('pNextCh').onclick = () => void act('next');
-    $('pFs').onclick = () => void act('fullscreen');
+    if ($('pFs')) $('pFs').onclick = () => void act('fullscreen');
     $('pStop').onclick = () => {
       const btn = $('pStop');
       if (!stopArmed) {
@@ -2235,12 +2546,17 @@ function renderPlayer() {
     };
   }
 
-  $('pBadge').textContent = hasDur ? '📺 En lecture sur la TV' : '📡 En direct sur la TV';
+  $('pBadge').textContent = isSamsung
+    ? (hasDur ? '📺 En lecture sur la TV Samsung' : '📡 En direct sur la TV Samsung')
+    : (hasDur ? '🖥 En lecture sur le PC' : '📡 En direct sur le PC');
   $('pTitle').textContent = p.title || 'Lecture en cours';
-  $('pMeta').textContent = [p.source === 'local' ? 'Fichier local' : 'Streaming', p.audioTrack].filter(Boolean).join(' • ');
+  const metaParts = isSamsung
+    ? [p.local ? 'Fichier local (4K)' : 'Streaming', p.audioTrack, p.subtitleTrack ? ('ST: ' + p.subtitleTrack) : null]
+    : [p.source === 'local' ? 'Fichier local' : 'Streaming', p.audioTrack];
+  $('pMeta').textContent = metaParts.filter(Boolean).join(' • ');
   $('trToggle').textContent = p.state === 'playing' ? '⏸' : '▶';
-  $('pMuteBtn').textContent = p.muted ? '🔇' : '🔊';
-  $('pFs').classList.toggle('active', Boolean(p.fullscreen));
+  if ($('pMuteBtn')) $('pMuteBtn').textContent = p.muted ? '🔇' : '🔊';
+  if ($('pFs')) $('pFs').classList.toggle('active', Boolean(p.fullscreen));
   const now = Date.now();
   if (hasDur && $('seekBar')) {
     const dur = Math.floor(p.durationSecs);
@@ -2252,7 +2568,7 @@ function renderPlayer() {
       $('pPos').textContent = fmtTime(pos);
     }
   }
-  if (!dragVol && now >= volLockUntil && $('volBar')) {
+  if (!isSamsung && !dragVol && now >= volLockUntil && $('volBar')) {
     const vol = Math.round(p.volume ?? 100);
     $('volBar').value = String(vol);
     $('pVolPct').textContent = vol + '%';
@@ -2260,11 +2576,18 @@ function renderPlayer() {
 }
 
 function renderMini() {
-  const mp = $('mini'), p = S.player;
-  if (!isPlayerActive() || S.tab === 'player') { mp.classList.add('hidden'); return; }
+  const mp = $('mini');
+  const screen = getActivePlayerScreen();
+  if (!screen || S.tab === 'player') { mp.classList.add('hidden'); return; }
+  const isSamsung = screen === 'samsung';
+  const p = isSamsung ? S.tizen.player : S.player;
+  const label = isSamsung ? 'TV Samsung' : 'PC';
   mp.classList.remove('hidden');
-  $('miniTitle').textContent = p.title || 'Lecture sur la TV';
-  $('miniSub').textContent = p.durationSecs ? ((p.state === 'playing' ? 'TV • ' : 'TV en pause • ') + fmtTime(p.positionSecs)) : 'En direct sur la TV';
+  $('miniTitle').textContent = p.title || ('Lecture sur ' + label);
+  const hasDur = isSamsung ? (!p.live && p.durationSecs > 0) : Boolean(p.durationSecs);
+  $('miniSub').textContent = hasDur
+    ? ((p.state === 'playing' ? label + ' • ' : label + ' en pause • ') + fmtTime(p.positionSecs))
+    : ('En direct • ' + label);
   $('miniToggle').textContent = p.state === 'playing' ? '⏸' : '▶';
 }
 
@@ -2378,12 +2701,39 @@ async function runSearch(query) {
   searchAbort = new AbortController();
   try {
     const res = await req('/api/search?q=' + encodeURIComponent(query), { signal: searchAbort.signal });
-    if (mySeq !== searchReqSeq || S.search.trim() !== query) return;
+    if (mySeq !== searchReqSeq || S.search.trim() !== query || S.section === 'guide') return;
     S.searchRes = res;
     renderBrowseResults();
   } catch (err) {
     if (err && err.name === 'AbortError' && searchAbort?.signal.aborted) return;
     if (mySeq === searchReqSeq) toast(err.message);
+  }
+}
+
+async function runGuideSearch(query) {
+  const mySeq = ++searchReqSeq;
+  if (searchAbort) searchAbort.abort();
+  searchAbort = new AbortController();
+  S.guideLoading = true;
+  S.guideError = null;
+  S.guideRes = null;
+  renderBrowseResults();
+  try {
+    const res = await req('/api/guide/search?q=' + encodeURIComponent(query), {
+      signal: searchAbort.signal,
+      timeoutMs: 65000
+    });
+    if (mySeq !== searchReqSeq || S.search.trim() !== query || S.section !== 'guide') return;
+    S.guideLoading = false;
+    S.guideRes = res;
+    renderBrowseResults();
+  } catch (err) {
+    if (err && err.name === 'AbortError' && searchAbort?.signal.aborted) return;
+    if (mySeq === searchReqSeq) {
+      S.guideLoading = false;
+      S.guideError = err.message || 'Erreur lors de la recherche dans le guide TV.';
+      renderBrowseResults();
+    }
   }
 }
 
@@ -2395,7 +2745,25 @@ $('searchInput').oninput = (e) => {
   if (!q) {
     if (searchAbort) searchAbort.abort();
     S.searchRes = null;
+    S.guideRes = null;
+    S.guideLoading = false;
+    S.guideError = null;
     renderBrowseResults();
+    return;
+  }
+  if (S.section === 'guide') {
+    if (q.length < 2) {
+      if (searchAbort) searchAbort.abort();
+      S.guideRes = null;
+      S.guideLoading = false;
+      S.guideError = null;
+      renderBrowseResults();
+      return;
+    }
+    S.guideLoading = true;
+    S.guideError = null;
+    renderBrowseResults();
+    S.searchTimer = setTimeout(() => void runGuideSearch(q), 340);
     return;
   }
   S.searchRes = null;
@@ -2407,32 +2775,55 @@ $('searchForm').onsubmit = (e) => {
   clearTimeout(S.searchTimer);
   const q = S.search.trim();
   $('searchInput').blur();
-  if (q) void runSearch(q);
+  if (!q) return;
+  if (S.section === 'guide') {
+    if (q.length >= 2) void runGuideSearch(q);
+  } else {
+    void runSearch(q);
+  }
 };
 $('searchClear').onclick = () => {
   clearTimeout(S.searchTimer);
   if (searchAbort) searchAbort.abort();
   S.search = '';
   S.searchRes = null;
+  S.guideRes = null;
+  S.guideLoading = false;
+  S.guideError = null;
   $('searchInput').value = '';
   $('searchClear').classList.remove('visible');
   renderBrowseResults();
 };
 
-$('targetTv').onclick = () => setTarget('tv');
+$('targetSamsung').onclick = () => setTarget('samsung');
+$('targetPc').onclick = () => setTarget('pc');
 $('targetPhone').onclick = () => setTarget('phone');
 
 $('sectionPills').querySelectorAll('.pill').forEach((p) => {
   p.onclick = () => {
     clearTimeout(S.searchTimer);
     if (searchAbort) searchAbort.abort();
+    const prevQ = S.search.trim();
     S.section = p.dataset.sec;
     S.selectedCat = '';
-    S.search = '';
     S.searchRes = null;
+    S.guideRes = null;
+    S.guideLoading = false;
+    S.guideError = null;
+    $('tabBrowse').scrollTop = 0;
+    if (S.section === 'guide') {
+      updateSectionPills();
+      if (prevQ.length >= 2) {
+        void runGuideSearch(prevQ);
+      } else {
+        renderBrowseResults();
+        $('searchInput').focus();
+      }
+      return;
+    }
+    S.search = '';
     $('searchInput').value = '';
     $('searchClear').classList.remove('visible');
-    $('tabBrowse').scrollTop = 0;
     void loadSection(true);
   };
 });
@@ -2447,9 +2838,11 @@ $('refreshBannerBtn').onclick = () => {
 document.querySelectorAll('.tab').forEach((t) => (t.onclick = () => switchTab(t.dataset.tab)));
 $('miniOpen').onclick = () => switchTab('player');
 $('miniToggle').onclick = () => {
-  const nextPlaying = S.player.state !== 'playing';
+  const screen = getActivePlayerScreen() || 'pc';
+  const cur = screen === 'samsung' ? S.tizen.player : S.player;
+  const nextPlaying = cur.state !== 'playing';
   $('miniToggle').textContent = nextPlaying ? '⏸' : '▶';
-  void post('/api/player', { action: 'toggle' }).catch((e) => { toast(e.message); renderMini(); });
+  void post('/api/player', { action: 'toggle', target: screen }).catch((e) => { toast(e.message); renderMini(); });
 };
 $('openRefresh').onclick = () => { renderRefreshUi(); openSheet('refreshSheet'); };
 $('openPower').onclick = () => openSheet('powerSheet');
