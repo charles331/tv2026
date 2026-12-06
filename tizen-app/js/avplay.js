@@ -28,8 +28,15 @@
     osdTimer: null,
     lastProgressSentAt: 0,
     onClose: null,
-    onToast: null
+    onToast: null,
+    onStateChange: null
   };
+
+  function notifyStateChange() {
+    if (state.onStateChange) {
+      try { state.onStateChange(); } catch (_e) {}
+    }
+  }
 
   function el(id) { return document.getElementById(id); }
   function hasAvplay() {
@@ -302,6 +309,7 @@
           try { av.play(); } catch (_e) {}
           selectPreferredFrenchAudio();
           showOsd();
+          notifyStateChange();
         };
         if (!state.usingHls && resumeMs > 10000) {
           try {
@@ -383,6 +391,7 @@
     el('osdToggle').textContent = '⏸ Pause';
     fv.play().catch(function () { hideSpinner(); });
     showOsd();
+    notifyStateChange();
   }
 
   async function startHlsPlayback(startSecs, audioOrder) {
@@ -459,6 +468,7 @@
     showSpinner('Ouverture de la vidéo…');
     showOsd();
     el('osdToggle').focus();
+    notifyStateChange();
 
     try {
       var link = await window.TV2026Api.post('/api/media-link', Object.assign({}, payload, { client: 'tizen' }));
@@ -493,6 +503,16 @@
     }
   }
 
+  function pause() {
+    if (!state.active || state.paused) return;
+    togglePause();
+  }
+
+  function resume() {
+    if (!state.active || !state.paused) return;
+    togglePause();
+  }
+
   function togglePause() {
     if (!state.active) return;
     showOsd();
@@ -513,12 +533,13 @@
       else { fv.pause(); state.paused = true; syncProgress(true); }
     }
     el('osdToggle').textContent = state.paused ? '▶ Reprendre' : '⏸ Pause';
+    notifyStateChange();
   }
 
-  function seekDelta(deltaSecs) {
+  function seekTo(targetSecs) {
     if (!state.active || state.live) return;
     showOsd();
-    var target = Math.max(0, state.positionSecs + deltaSecs);
+    var target = Math.max(0, Math.floor(targetSecs || 0));
     if (state.durationSecs > 0) target = Math.min(state.durationSecs - 2, target);
 
     if (state.usingHls) {
@@ -531,11 +552,20 @@
         window.webapis.avplay.seekTo(target * 1000, function () {}, function () {});
         state.positionSecs = target;
         updateProgressUi();
+        notifyStateChange();
       } catch (_e) {}
     } else {
       var fv = el('fallbackVideo');
       try { fv.currentTime = target; } catch (_e2) {}
+      state.positionSecs = target;
+      updateProgressUi();
+      notifyStateChange();
     }
+  }
+
+  function seekDelta(deltaSecs) {
+    if (!state.active || state.live) return;
+    seekTo(state.positionSecs + deltaSecs);
   }
 
   function cycleAudio() {
@@ -554,6 +584,7 @@
       try {
         window.webapis.avplay.setSelectTrack('AUDIO', track.index);
         if (state.onToast) state.onToast('Audio : ' + track.lang);
+        notifyStateChange();
       } catch (_e) {}
     }
   }
@@ -569,6 +600,7 @@
       el('subBox').textContent = '';
       el('subBox').classList.add('hidden');
       if (state.onToast) state.onToast('Sous-titres : désactivés');
+      notifyStateChange();
       return;
     }
     var sub = state.subtitleTracks[state.selectedSubIdx];
@@ -576,6 +608,7 @@
       try {
         window.webapis.avplay.setSelectTrack('TEXT', sub.index);
         if (state.onToast) state.onToast('Sous-titres : ' + sub.lang);
+        notifyStateChange();
       } catch (_e) {}
     }
   }
@@ -596,6 +629,7 @@
     hideSpinner();
     document.body.classList.remove('player-active');
     el('playerOverlay').classList.add('hidden');
+    notifyStateChange();
     if (state.onClose) state.onClose();
   }
 
@@ -616,19 +650,41 @@
   el('osdNextEp').onclick = playNextEpisode;
   el('osdStop').onclick = stop;
 
+  function getState() {
+    var audio = state.audioTracks[state.selectedAudioIdx];
+    var sub = state.selectedSubIdx >= 0 ? state.subtitleTracks[state.selectedSubIdx] : null;
+    return {
+      active: Boolean(state.active),
+      state: !state.active ? 'idle' : (state.paused ? 'paused' : 'playing'),
+      title: state.title || '',
+      live: Boolean(state.live),
+      local: Boolean(state.local),
+      positionSecs: Math.max(0, Math.floor(state.positionSecs || 0)),
+      durationSecs: Math.max(0, Math.floor(state.durationSecs || 0)),
+      audioTrack: (audio && audio.lang) ? String(audio.lang) : null,
+      subtitleTrack: (sub && sub.lang) ? String(sub.lang) : null
+    };
+  }
+
   window.TV2026Player = {
     isActive: function () { return state.active; },
     isOsdVisible: function () { return !el('playerOsd').classList.contains('osd-hidden'); },
+    getState: getState,
     play: play,
     stop: stop,
+    pause: pause,
+    resume: resume,
     togglePause: togglePause,
+    seekTo: seekTo,
     seekDelta: seekDelta,
+    playNextEpisode: playNextEpisode,
     showOsd: showOsd,
     cycleAudio: cycleAudio,
     cycleSubtitle: cycleSubtitle,
     configure: function (cb) {
       state.onClose = cb.onClose || null;
       state.onToast = cb.onToast || null;
+      state.onStateChange = cb.onStateChange || null;
     }
   };
 })();
