@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import {
   isLibraryVideo,
+  isPathInside,
+  isReadOnlyLibraryPath,
+  normalizeLanUncPath,
   parseEpisodeName,
   movieTitleKey,
   shouldPrune,
@@ -79,5 +82,60 @@ describe('pruneAnchor', () => {
     expect(pruneAnchor('/old/Films/a.mkv', '/dl', 'linux')).toBe('/')
     expect(pruneAnchor('E:\\old\\a.mkv', 'D:\\dl', 'win32')).toBe('E:\\')
     expect(pruneAnchor('/old/a.mkv', null, 'linux')).toBe('/')
+  })
+  it('anchors files inside extra UNC server folders to that share root', () => {
+    expect(
+      pruneAnchor(
+        '\\\\192.168.1.6\\téléchargement\\Films\\Dune.mkv',
+        'D:\\dl',
+        'win32',
+        ['\\\\192.168.1.6\\video', '\\\\192.168.1.6\\téléchargement']
+      )
+    ).toBe('\\\\192.168.1.6\\téléchargement\\')
+  })
+})
+
+describe('extra library folders & LAN UNC validation', () => {
+  it('accepts private LAN IPv4, single-label NetBIOS and .local UNC shares (with accents)', () => {
+    expect(normalizeLanUncPath('\\\\192.168.1.6\\video')).toBe('\\\\192.168.1.6\\video')
+    expect(normalizeLanUncPath('  \\\\192.168.1.6\\téléchargement\\  ')).toBe(
+      '\\\\192.168.1.6\\téléchargement'
+    )
+    expect(normalizeLanUncPath('\\\\10.0.0.5\\media\\Films')).toBe('\\\\10.0.0.5\\media\\Films')
+    expect(normalizeLanUncPath('\\\\172.16.4.2\\videos')).toBe('\\\\172.16.4.2\\videos')
+    expect(normalizeLanUncPath('\\\\SYNOLOGY\\video')).toBe('\\\\SYNOLOGY\\video')
+    expect(normalizeLanUncPath('\\\\nas.local\\films')).toBe('\\\\nas.local\\films')
+  })
+
+  it('rejects public hosts, admin shares, traversal and local drive paths', () => {
+    expect(normalizeLanUncPath('\\\\evil.example.com\\share')).toBeNull()
+    expect(normalizeLanUncPath('\\\\8.8.8.8\\share')).toBeNull()
+    expect(normalizeLanUncPath('\\\\192.168.1.6\\C$')).toBeNull()
+    expect(normalizeLanUncPath('\\\\192.168.1.6\\video\\..\\secret')).toBeNull()
+    expect(normalizeLanUncPath('\\\\192.168.1.6')).toBeNull()
+    expect(normalizeLanUncPath('C:\\Windows\\System32')).toBeNull()
+    expect(normalizeLanUncPath('/etc/passwd')).toBeNull()
+  })
+
+  it('detects containment and read-only server files (case-insensitive on Windows)', () => {
+    expect(
+      isPathInside('\\\\192.168.1.6\\VIDEO\\Dune.mkv', '\\\\192.168.1.6\\video', 'win32')
+    ).toBe(true)
+    expect(
+      isReadOnlyLibraryPath(
+        '\\\\192.168.1.6\\video\\Dune.mkv',
+        'D:\\TV2026',
+        ['\\\\192.168.1.6\\video'],
+        'win32'
+      )
+    ).toBe(true)
+    expect(
+      isReadOnlyLibraryPath(
+        'D:\\TV2026\\Films\\Dune.mkv',
+        'D:\\TV2026',
+        ['\\\\192.168.1.6\\video'],
+        'win32'
+      )
+    ).toBe(false)
   })
 })

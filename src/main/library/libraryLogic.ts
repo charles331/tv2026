@@ -105,23 +105,99 @@ export function pickBackfillRows<T extends { destPath: string; completedAt: numb
   return [...latest.values()]
 }
 
+/** True iff `child` sits strictly inside `parent` (case-insensitive on Windows, UNC-safe). */
+export function isPathInside(
+  child: string,
+  parent: string,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const resolvedChild = p.resolve(child)
+  const resolvedParent = p.resolve(parent)
+  const rel =
+    platform === 'win32'
+      ? p.relative(resolvedParent.toLowerCase(), resolvedChild.toLowerCase())
+      : p.relative(resolvedParent, resolvedChild)
+  return rel !== '' && !rel.startsWith('..') && !p.isAbsolute(rel)
+}
+
+/**
+ * True iff `filePath` belongs to one of the read-only extra library directories
+ * and NOT to the primary writable `downloadDir`.
+ */
+export function isReadOnlyLibraryPath(
+  filePath: string,
+  downloadDir: string | null,
+  extraDirs: readonly string[],
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  if (extraDirs.length === 0) return false
+  if (downloadDir && isPathInside(filePath, downloadDir, platform)) return false
+  return extraDirs.some((dir) => isPathInside(filePath, dir, platform))
+}
+
+function isPrivateLanIpv4Host(host: string): boolean {
+  const parts = host.split('.')
+  if (parts.length !== 4) return false
+  const nums = parts.map((s) => (/^\d{1,3}$/.test(s) ? Number(s) : -1))
+  if (nums.some((n) => n < 0 || n > 255)) return false
+  const a = nums[0] ?? -1
+  const b = nums[1] ?? -1
+  return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)
+}
+
+function isLocalLanHostname(host: string): boolean {
+  if (isPrivateLanIpv4Host(host)) return true
+  // Single-label NetBIOS/SMB name (e.g. NAS, FREEBOX-SERVER) or mDNS *.local — never external domains.
+  const label = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/
+  if (label.test(host)) return true
+  if (host.toLowerCase().endsWith('.local')) {
+    const base = host.slice(0, -'.local'.length)
+    return label.test(base)
+  }
+  return false
+}
+
+/**
+ * Validate and normalize a Windows LAN UNC share path entered by the user
+ * (e.g. `\\192.168.1.6\video` or `\\192.168.1.6\téléchargement`).
+ * Rejects public hosts/IPs (prevents outbound SMB/NTLM leaks), admin `$` shares,
+ * traversal segments (`..`) and control/illegal Windows path characters.
+ */
+export function normalizeLanUncPath(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('\\\\') || trimmed.length > 1024) return null
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f<>:"/|?*]/.test(trimmed)) return null
+  const withoutPrefix = trimmed.slice(2).replace(/\\+$/, '')
+  const segments = withoutPrefix.split('\\')
+  if (segments.length < 2) return null
+  const [host, share, ...rest] = segments
+  if (!host || !isLocalLanHostname(host)) return null
+  if (!share || share === '.' || share === '..' || share.endsWith('$')) return null
+  for (const seg of rest) {
+    if (!seg || seg === '.' || seg === '..') return null
+  }
+  return `\\\\${host}\\${[share, ...rest].join('\\')}`
+}
+
 /**
  * The folder whose presence decides whether a missing entry may be removed:
- * the download folder for its own files (a deleted subfolder like
- * "Films/Dune (2021)" must not leave a ghost), else the drive root (an old
- * folder, or a drive that is unplugged).
+ * the configured library root containing it (downloadDir or one of extraDirs,
+ * so a deleted subfolder like "Films/Dune (2021)" does not leave a ghost while
+ * an offline NAS share keeps its entries intact), else the drive/share root.
  */
 export function pruneAnchor(
   filePath: string,
   downloadDir: string | null,
-  platform: NodeJS.Platform = process.platform
+  platform: NodeJS.Platform = process.platform,
+  extraDirs: readonly string[] = []
 ): string {
   const p = platform === 'win32' ? path.win32 : path.posix
   const file = p.resolve(filePath)
-  if (downloadDir) {
-    const dir = p.resolve(downloadDir)
-    const rel = p.relative(dir, file)
-    if (rel !== '' && !rel.startsWith('..') && !p.isAbsolute(rel)) return dir
+  const roots = [downloadDir, ...extraDirs].filter((d): d is string => Boolean(d))
+  for (const root of roots) {
+    if (isPathInside(file, root, platform)) return p.resolve(root)
   }
   return p.parse(file).root
 }

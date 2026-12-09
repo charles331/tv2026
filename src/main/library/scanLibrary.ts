@@ -11,6 +11,7 @@ import type { LibraryItem, LibraryRefreshResult } from '@shared/index'
 import type { NewLibraryItem } from '../store/libraryRepo'
 import {
   isLibraryVideo,
+  isPathInside,
   movieTitleKey,
   parseEpisodeName,
   pathKey,
@@ -41,15 +42,30 @@ export interface LibraryRepoPort {
 }
 
 const TOPS: ReadonlySet<string> = new Set(['Films', 'Séries', 'Live'])
+/** NAS / OS metadata and recycle-bin directories to skip during recursive scans. */
+const IGNORED_DIRS: ReadonlySet<string> = new Set([
+  '@eadir',
+  '#recycle',
+  '$recycle.bin',
+  'system volume information',
+  '.appledouble',
+  '.trash',
+  '.trashes',
+  '.ds_store',
+  'lost+found'
+])
 
-function isInside(child: string, parent: string): boolean {
-  const rel = path.relative(parent, child)
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+async function safeRealpath(target: string): Promise<string> {
+  try {
+    return await realpath(target)
+  } catch {
+    return path.resolve(target)
+  }
 }
 
-/** Video files under `root`, recursively; links skipped, unreadable folders skipped. */
+/** Video files under `root`, recursively; links and NAS system/trash folders skipped. */
 export async function listVideoFiles(root: string): Promise<ScannedFile[]> {
-  const realRoot = await realpath(root)
+  const realRoot = await safeRealpath(root)
   const out: ScannedFile[] = []
   const walk = async (dir: string): Promise<void> => {
     let entries
@@ -62,6 +78,7 @@ export async function listVideoFiles(root: string): Promise<ScannedFile[]> {
       const full = path.join(dir, entry.name)
       if (entry.isSymbolicLink()) continue
       if (entry.isDirectory()) {
+        if (IGNORED_DIRS.has(entry.name.toLowerCase())) continue
         await walk(full)
         continue
       }
@@ -69,8 +86,8 @@ export async function listVideoFiles(root: string): Promise<ScannedFile[]> {
       try {
         const info = await stat(full)
         if (!isLibraryVideo(entry.name, info.size)) continue
-        const real = await realpath(full)
-        if (!isInside(real, realRoot)) continue
+        const real = await safeRealpath(full)
+        if (!isPathInside(real, realRoot)) continue
         const first = path.relative(realRoot, real).split(path.sep)[0] ?? ''
         out.push({
           path: full,
@@ -165,38 +182,74 @@ function classify(
     containerExtension: ext
   }
   if (file.top === 'Live') return { ...base, kind: 'recording' }
-  if (file.top === 'Séries') {
-    const parsed = parseEpisodeName(path.basename(file.path))
-    if (!parsed) return base
-    const series = findSeries(parsed.series)
+  const parsedEp = parseEpisodeName(path.basename(file.path))
+  if (parsedEp) {
+    const series = findSeries(parsedEp.series)
     return {
       ...base,
       kind: 'episode',
       seriesId: series?.seriesId ?? null,
-      seriesName: parsed.series,
-      season: parsed.season,
-      episode: parsed.episode,
+      seriesName: parsedEp.series,
+      season: parsedEp.season,
+      episode: parsedEp.episode,
       image: series?.image ?? null
     }
   }
+  if (file.top === 'Séries') return base
   const movie = matchMovie(movieTitleKey(path.basename(file.path)), movieIndex)
   return movie ? { ...base, kind: 'movie', streamId: movie.streamId, image: movie.image } : base
 }
 
 export async function scanLibrary(opts: {
-  downloadDir: string
+  downloadDir: string | null
+  extraDirs?: readonly string[]
   busyKeys: ReadonlySet<string>
   movieIndex: Map<string, Candidate[]>
   findSeries: (name: string) => { seriesId: number; image: string | null } | null
   repo: LibraryRepoPort
 }): Promise<LibraryRefreshResult> {
   const { downloadDir, busyKeys, movieIndex, findSeries, repo } = opts
-  if (!existsSync(downloadDir)) return { added: 0, removed: 0, folderMissing: true }
+  const extraDirs = (opts.extraDirs ?? []).filter((d) => d.trim().length > 0)
 
-  const files = await listVideoFiles(downloadDir)
+  const folderMissing = !!downloadDir && !existsSync(downloadDir)
+  const missingExtraDirs: string[] = []
+  const reachableRoots: string[] = []
+  const seenKeys = new Set<string>()
+
+  if (downloadDir && !folderMissing) {
+    seenKeys.add(pathKey(downloadDir))
+    reachableRoots.push(downloadDir)
+  }
+  for (const dir of extraDirs) {
+    const k = pathKey(dir)
+    if (seenKeys.has(k)) continue
+    seenKeys.add(k)
+    if (!existsSync(dir)) {
+      missingExtraDirs.push(dir)
+    } else {
+      reachableRoots.push(dir)
+    }
+  }
+
+  // If no configured root is reachable at all, touch nothing.
+  if (reachableRoots.length === 0) {
+    return {
+      added: 0,
+      removed: 0,
+      folderMissing,
+      ...(missingExtraDirs.length > 0 ? { missingExtraDirs } : {})
+    }
+  }
+
+  const allFiles: ScannedFile[] = []
+  for (const root of reachableRoots) {
+    const found = await listVideoFiles(root)
+    allFiles.push(...found)
+  }
+
   const known = new Map(repo.list().map((it) => [pathKey(it.filePath), it]))
   let added = 0
-  for (const file of files) {
+  for (const file of allFiles) {
     const key = pathKey(file.path)
     if (busyKeys.has(key)) continue // still being written
     const entry = known.get(key)
@@ -209,15 +262,28 @@ export async function scanLibrary(opts: {
     added++
   }
 
+  const configuredRoots = [downloadDir, ...extraDirs].filter((d): d is string => Boolean(d))
   const gone: number[] = []
   for (const entry of known.values()) {
     if (busyKeys.has(pathKey(entry.filePath))) continue
+    // Drop scanned entries whose folder was removed from configured library roots.
     if (
-      shouldPrune(existsSync(entry.filePath), existsSync(pruneAnchor(entry.filePath, downloadDir)))
+      entry.source === 'scan' &&
+      !configuredRoots.some((r) => isPathInside(entry.filePath, r))
     ) {
+      gone.push(entry.id)
+      continue
+    }
+    const anchor = pruneAnchor(entry.filePath, downloadDir, process.platform, extraDirs)
+    if (shouldPrune(existsSync(entry.filePath), existsSync(anchor))) {
       gone.push(entry.id)
     }
   }
   repo.remove(gone)
-  return { added, removed: gone.length, folderMissing: false }
+  return {
+    added,
+    removed: gone.length,
+    folderMissing,
+    ...(missingExtraDirs.length > 0 ? { missingExtraDirs } : {})
+  }
 }

@@ -192,13 +192,21 @@ export function LibraryScreen({
     setRefreshing(true)
     try {
       const r = unwrap(await api().library.refresh())
-      if (r.folderMissing)
+      const missingExtras = r.missingExtraDirs ?? []
+      if (r.folderMissing && r.added === 0 && r.removed === 0 && missingExtras.length === 0) {
         toast.show('Dossier de téléchargement introuvable : rien n’a été modifié.', 'info')
-      else
+      } else if (missingExtras.length > 0) {
+        toast.show(
+          `${r.added} ajouté${r.added > 1 ? 's' : ''}, ${r.removed} retiré${r.removed > 1 ? 's' : ''} — dossier(s) serveur inaccessible(s) : ${missingExtras.join(', ')}.`,
+          'info',
+          7000
+        )
+      } else {
         toast.show(
           `${r.added} ajouté${r.added > 1 ? 's' : ''}, ${r.removed} retiré${r.removed > 1 ? 's' : ''}`,
           'success'
         )
+      }
       await load()
     } catch (e) {
       toast.show(describeError(e), 'error')
@@ -242,6 +250,14 @@ export function LibraryScreen({
         <div className="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-200">
           Dossier de téléchargement introuvable (disque débranché ?) : rien n’a été retiré de la
           bibliothèque.
+        </div>
+      )}
+
+      {listing?.missingExtraDirs && listing.missingExtraDirs.length > 0 && (
+        <div className="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-200">
+          Dossier(s) serveur inaccessible(s) :{' '}
+          <code className="text-amber-100">{listing.missingExtraDirs.join(', ')}</code> — rien n’a
+          été retiré de la bibliothèque.
         </div>
       )}
 
@@ -322,8 +338,8 @@ export function LibraryScreen({
                     </div>
                     <CardCaption title={card.title} meta={card.meta} />
                   </button>
-                  {/* Mouse: delete from the card (the remote uses the bar below). */}
-                  {card.item && (
+                  {/* Mouse: delete from the card (disabled for read-only server folders). */}
+                  {card.item && !card.item.readOnly && (
                     <button
                       type="button"
                       tabIndex={-1}
@@ -358,9 +374,15 @@ export function LibraryScreen({
                   {active.item.kind === 'movie' && active.item.streamId != null && (
                     <Button onClick={() => void openSheet(active.item!)}>Fiche</Button>
                   )}
-                  <Button variant="danger" onClick={() => setConfirm(active.item)}>
-                    Supprimer
-                  </Button>
+                  {active.item.readOnly ? (
+                    <span className="rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1 text-xs text-gray-400">
+                      Serveur (lecture seule)
+                    </span>
+                  ) : (
+                    <Button variant="danger" onClick={() => setConfirm(active.item)}>
+                      Supprimer
+                    </Button>
+                  )}
                 </>
               ) : (
                 <Button

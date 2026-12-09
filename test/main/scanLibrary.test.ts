@@ -103,4 +103,65 @@ describe('scanLibrary', () => {
     ).toEqual({ added: 0, removed: 0, folderMissing: true })
     expect(touched).toBe(false)
   })
+
+  it('scans extra read-only folders, ignores NAS trash/metadata dirs, detects episodes anywhere, and reports offline shares without pruning them', async () => {
+    const serverDir = await mkdtemp(join(tmpdir(), 'tv2026-nas-'))
+    const offlineDir = join(root, 'nas-offline-share')
+    try {
+      await mkdir(join(serverDir, '@eaDir'), { recursive: true })
+      await mkdir(join(serverDir, '#recycle'), { recursive: true })
+      await writeFile(join(serverDir, '@eaDir', 'thumb.mkv'), MB2)
+      await writeFile(join(serverDir, '#recycle', 'deleted.mkv'), MB2)
+      await writeFile(join(serverDir, 'Andor.S01E02.1080p.mkv'), MB2)
+      await writeFile(join(serverDir, 'Dune (2021).mkv'), MB2)
+
+      const added: Array<{ kind: string; filePath: string; seriesName: string | null }> = []
+      const removed: number[][] = []
+      const existing = [
+        // File in currently offline share -> MUST NOT be pruned!
+        { id: 101, source: 'scan', filePath: join(offlineDir, 'KeepMe.mkv'), sizeBytes: 2_000_000 },
+        // Scanned file in a removed extra folder -> MUST be pruned!
+        { id: 102, source: 'scan', filePath: join(outside, 'x.mkv'), sizeBytes: 2_000_000 }
+      ]
+      const repo = {
+        list: () => existing as never,
+        upsert: (item: { kind: string; filePath: string; seriesName: string | null }) =>
+          void added.push(item),
+        updateSize: () => undefined,
+        remove: (ids: number[]) => void removed.push(ids)
+      }
+
+      const res = await scanLibrary({
+        downloadDir: null,
+        extraDirs: [serverDir, offlineDir],
+        busyKeys: new Set(),
+        movieIndex: buildMovieIndex([{ streamId: 7, name: 'FR - Dune (2021)', year: 2021, image: 'p' }]),
+        findSeries: (n) => (n.toLowerCase() === 'andor' ? { seriesId: 99, image: 'c' } : null),
+        repo
+      })
+
+      expect(res.added).toBe(2)
+      expect(res.removed).toBe(1)
+      expect(res.folderMissing).toBe(false)
+      expect(res.missingExtraDirs).toEqual([offlineDir])
+      // @eaDir and #recycle must be ignored
+      expect(added.map((a) => basename(a.filePath)).sort()).toEqual([
+        'Andor.S01E02.1080p.mkv',
+        'Dune (2021).mkv'
+      ])
+      // Episode detected even outside a top-level "Séries/" folder
+      expect(added.find((a) => basename(a.filePath) === 'Andor.S01E02.1080p.mkv')).toMatchObject({
+        kind: 'episode',
+        seriesName: 'Andor'
+      })
+      // Movie matched to catalogue
+      expect(added.find((a) => basename(a.filePath) === 'Dune (2021).mkv')).toMatchObject({
+        kind: 'movie'
+      })
+      // Offline share kept (101), removed folder pruned (102)
+      expect(removed).toEqual([[102]])
+    } finally {
+      await rm(serverDir, { recursive: true, force: true })
+    }
+  })
 })

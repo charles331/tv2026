@@ -28,6 +28,7 @@ import {
 } from '../../components/ui'
 import { RemoteTester } from './RemoteTester'
 import { PhoneRemoteCard } from './PhoneRemoteCard'
+import { ExtraLibraryDirsCard } from './ExtraLibraryDirsCard'
 import { formatDateFromEpochSecs, formatPercent, formatSpeed } from '../../lib/format'
 
 /**
@@ -984,6 +985,11 @@ export function SettingsScreen({
           </Button>
         </div>
       </section>
+      )}
+
+      {/* Dossiers supplémentaires de la bibliothèque (serveur / NAS, lecture seule) */}
+      {tab === 'telechargements' && (
+        <ExtraLibraryDirsCard settings={settings} onSettingsUpdated={setSettings} />
       )}
 
       {/* Vitesse de téléchargement (moteur par blocs) */}
