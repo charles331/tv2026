@@ -19,5 +19,6 @@ export function powerCommand(
   // Note: SetSuspendState hibernates instead when hibernation is enabled.
   if (action === 'sleep')
     return { file: 'rundll32.exe', args: ['powrprof.dll,SetSuspendState', '0,1,0'] }
-  return { file: 'shutdown.exe', args: ['/s', '/t', '0'] }
+  // /f ensures Windows shuts down cleanly even when the lock screen is active (error 1271).
+  return { file: 'shutdown.exe', args: ['/s', '/f', '/t', '0'] }
 }
