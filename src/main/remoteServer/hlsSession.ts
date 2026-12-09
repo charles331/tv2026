@@ -67,6 +67,7 @@ export interface HlsStartInput {
 
 export interface HlsSessionInfo {
   sessionId: string
+  client: HlsClientTarget
   title: string
   local: boolean
   live: boolean
@@ -468,6 +469,7 @@ export class HlsTranscodeManager {
 
     const info: HlsSessionInfo = {
       sessionId,
+      client,
       title: input.title,
       local: input.local,
       live: input.live,

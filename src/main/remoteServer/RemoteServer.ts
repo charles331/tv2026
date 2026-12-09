@@ -40,6 +40,7 @@ import {
   type PlayerStatus,
   type PlayRequest,
   type RemoteNavAction,
+  type RemotePlaybackActivity,
   type RemoteServerStatus,
   type SeriesCategory,
   type SeriesInfo,
@@ -83,6 +84,8 @@ const MAX_SSE_CLIENTS = 16
 const MAX_MEDIA_STREAMS = 8
 const PROXY_LOCK_GRACE_MS = 3_000
 const PROXY_LOCK_ACQUIRE_TIMEOUT_MS = 8_000
+const MEDIA_ACTIVITY_VOD_GRACE_MS = 15_000
+const MEDIA_ACTIVITY_LIVE_GRACE_MS = 2_000
 const TV_BUSY_MSG =
   'La TV utilise déjà la connexion IPTV. Arrêtez la lecture sur la TV ou téléchargez le contenu (⬇) pour regarder à deux en même temps.'
 const VALID_NAV_ACTIONS = new Set<RemoteNavAction>([
@@ -315,6 +318,16 @@ interface ResolvedMediaDescriptor {
   remote?: { kind: 'live' | 'movie' | 'series'; streamId: number; containerExtension?: string }
 }
 
+interface ActiveMediaEntry {
+  key: string
+  client: 'phone' | 'tizen'
+  title: string
+  local: boolean
+  live: boolean
+  activeRequests: number
+  graceTimer: ReturnType<typeof setTimeout> | null
+}
+
 function isPrivateLanIpv4(host: string): boolean {
   const parts = host.split('.')
   if (parts.length !== 4) return false
@@ -491,7 +504,12 @@ export class RemoteServer {
   private hlsLockCancel: (() => void) | null = null
   private proxyLockCancel: (() => void) | null = null
   private hlsGeneration = 0
+  private hlsMediaKey: string | null = null
+  private hlsPositionSecs: number | null = null
+  private hlsDurationSecs: number | null = null
   private readonly activeMediaRequests = new Set<symbol>()
+  private readonly activeMediaEntries = new Map<string, ActiveMediaEntry>()
+  private lastEmittedStatusKey = ''
   private readonly pinLimiter = new PinRateLimiter(5, 5 * 60 * 1000)
 
   /** Connected Samsung Tizen TV state + instant long-poll command channel. */
@@ -517,7 +535,15 @@ export class RemoteServer {
       hlsManager ??
       new HlsTranscodeManager({
         log: (level, message) => this.deps?.log(level, message),
-        onActiveChange: (active) => setSystemKeepAwake('remote-hls', active)
+        onActiveChange: (active) => {
+          setSystemKeepAwake('remote-hls', active)
+          if (!active) {
+            this.hlsMediaKey = null
+            this.hlsPositionSecs = null
+            this.hlsDurationSecs = null
+          }
+          this.emitStatusIfChanged()
+        }
       })
   }
 
@@ -576,6 +602,7 @@ export class RemoteServer {
     this.closeAllSse()
     this.resetTizenBridge()
     this.abortAllProxies()
+    this.clearMediaEntries('all')
     this.stopAllHls()
     this.deps?.log('info', 'Télécommande téléphone : QR code régénéré (appareils déconnectés)')
     this.emitStatus()
@@ -639,6 +666,101 @@ export class RemoteServer {
     }
   }
 
+  /** Build deduplicated live playback list across Samsung TV, phone Safari HLS & phone VLC. */
+  private getActiveRemotePlaybacks(now = Date.now()): RemotePlaybackActivity[] {
+    const out: RemotePlaybackActivity[] = []
+    let hasSamsungTelemetry = false
+    let hasSamsungActivity = false
+
+    const tizenOnline = this.isTizenOnline(now)
+    if (tizenOnline && this.tizenPlayer.active) {
+      hasSamsungTelemetry = true
+      hasSamsungActivity = true
+      const item: RemotePlaybackActivity = {
+        id: 'samsung',
+        device: 'samsung',
+        player: 'tizen',
+        title: this.tizenPlayer.title || 'Lecture en cours',
+        state: this.tizenPlayer.state === 'paused' ? 'paused' : 'playing',
+        live: this.tizenPlayer.live,
+        local: this.tizenPlayer.local
+      }
+      if (!item.live) {
+        if (this.tizenPlayer.positionSecs > 0) item.positionSecs = this.tizenPlayer.positionSecs
+        if (this.tizenPlayer.durationSecs > 0) item.durationSecs = this.tizenPlayer.durationSecs
+      }
+      out.push(item)
+    }
+
+    const hls = this.hlsManager.getActiveSession()
+    if (hls) {
+      if (hls.client === 'tizen') {
+        if (!hasSamsungTelemetry) {
+          hasSamsungActivity = true
+          const item: RemotePlaybackActivity = {
+            id: 'samsung-hls',
+            device: 'samsung',
+            player: 'tizen',
+            title: hls.title || 'Lecture en cours',
+            state: 'playing',
+            live: hls.live,
+            local: hls.local
+          }
+          if (!hls.live && hls.durationSecs && hls.durationSecs > 0) {
+            item.durationSecs = hls.durationSecs
+          }
+          out.push(item)
+        }
+      } else {
+        const item: RemotePlaybackActivity = {
+          id: 'phone-hls',
+          device: 'phone',
+          player: 'safari',
+          title: hls.title || 'Lecture en cours',
+          state: 'playing',
+          live: hls.live,
+          local: hls.local
+        }
+        if (!hls.live) {
+          const dur = this.hlsDurationSecs ?? hls.durationSecs
+          if (this.hlsPositionSecs != null && this.hlsPositionSecs > 0) {
+            item.positionSecs = this.hlsPositionSecs
+          }
+          if (dur && dur > 0) item.durationSecs = dur
+        }
+        out.push(item)
+      }
+    }
+
+    for (const entry of this.activeMediaEntries.values()) {
+      if (entry.client === 'tizen') {
+        if (hasSamsungTelemetry || hasSamsungActivity) continue
+        hasSamsungActivity = true
+        out.push({
+          id: `samsung-media:${entry.key}`,
+          device: 'samsung',
+          player: 'tizen',
+          title: entry.title || 'Lecture en cours',
+          state: 'playing',
+          live: entry.live,
+          local: entry.local
+        })
+      } else {
+        out.push({
+          id: `phone-vlc:${entry.key}`,
+          device: 'phone',
+          player: 'vlc',
+          title: entry.title || 'Lecture en cours',
+          state: 'playing',
+          live: entry.live,
+          local: entry.local
+        })
+      }
+    }
+
+    return out
+  }
+
   /** Current status snapshot (including offline QR SVG when running). */
   getStatus(): RemoteServerStatus {
     const running = this.server !== null
@@ -653,6 +775,8 @@ export class RemoteServer {
         altUrls: [],
         qrSvg: null,
         connectedClients: 0,
+        tizenOnline: false,
+        activities: [],
         error: this.lastError
       }
     }
@@ -667,6 +791,7 @@ export class RemoteServer {
       this.cachedQrForUrl = { url: pairUrl, svg: renderQrSvg(pairUrl) }
     }
 
+    const now = Date.now()
     return {
       enabled: this.enabled,
       running: true,
@@ -677,12 +802,113 @@ export class RemoteServer {
       altUrls,
       qrSvg: this.cachedQrForUrl.svg,
       connectedClients: this.sseClients.size,
+      tizenOnline: this.isTizenOnline(now),
+      activities: this.getActiveRemotePlaybacks(now),
       error: null
     }
   }
 
+  private buildStatusKey(st: RemoteServerStatus): string {
+    return JSON.stringify({
+      e: st.enabled,
+      r: st.running,
+      p: st.port,
+      c: st.connectedClients,
+      t: st.tizenOnline,
+      err: st.error,
+      a: st.activities.map((a) => ({
+        id: a.id,
+        d: a.device,
+        pl: a.player,
+        ti: a.title,
+        s: a.state,
+        lv: a.live,
+        lo: a.local,
+        // Bucket playback clock to 10s intervals to avoid IPC chatter on every 2s Tizen poll.
+        pos: a.positionSecs != null ? Math.floor(a.positionSecs / 10) : null,
+        dur: a.durationSecs ?? null
+      }))
+    })
+  }
+
   private emitStatus(): void {
-    this.deps?.emit(EventChannels.REMOTE_SERVER_STATUS, this.getStatus())
+    const st = this.getStatus()
+    this.lastEmittedStatusKey = this.buildStatusKey(st)
+    this.deps?.emit(EventChannels.REMOTE_SERVER_STATUS, st)
+  }
+
+  private emitStatusIfChanged(): void {
+    if (!this.deps) return
+    const st = this.getStatus()
+    const key = this.buildStatusKey(st)
+    if (key === this.lastEmittedStatusKey) return
+    this.lastEmittedStatusKey = key
+    this.deps.emit(EventChannels.REMOTE_SERVER_STATUS, st)
+  }
+
+  private beginMediaActivity(
+    client: 'phone' | 'tizen',
+    type: RemoteMediaType,
+    id: number,
+    title: string,
+    local: boolean
+  ): string {
+    const key = `${client}:${type}:${id}`
+    const existing = this.activeMediaEntries.get(key)
+    if (existing) {
+      if (existing.graceTimer) {
+        clearTimeout(existing.graceTimer)
+        existing.graceTimer = null
+      }
+      existing.activeRequests++
+      existing.title = title
+      existing.local = local
+      existing.live = type === 'live'
+    } else {
+      this.activeMediaEntries.set(key, {
+        key,
+        client,
+        title,
+        local,
+        live: type === 'live',
+        activeRequests: 1,
+        graceTimer: null
+      })
+    }
+    this.emitStatusIfChanged()
+    return key
+  }
+
+  private endMediaActivity(key: string): void {
+    const entry = this.activeMediaEntries.get(key)
+    if (!entry) return
+    entry.activeRequests = Math.max(0, entry.activeRequests - 1)
+    if (entry.activeRequests > 0) return
+    if (entry.graceTimer) clearTimeout(entry.graceTimer)
+    const graceMs = entry.live ? MEDIA_ACTIVITY_LIVE_GRACE_MS : MEDIA_ACTIVITY_VOD_GRACE_MS
+    entry.graceTimer = setTimeout(() => {
+      entry.graceTimer = null
+      const cur = this.activeMediaEntries.get(key)
+      if (cur && cur.activeRequests === 0) {
+        this.activeMediaEntries.delete(key)
+        this.emitStatusIfChanged()
+      }
+    }, graceMs)
+    entry.graceTimer.unref?.()
+  }
+
+  private clearMediaEntries(scope: 'all' | 'remote', silent = false): void {
+    let removed = false
+    for (const [key, entry] of this.activeMediaEntries) {
+      if (scope === 'remote' && entry.local) continue
+      if (entry.graceTimer) {
+        clearTimeout(entry.graceTimer)
+        entry.graceTimer = null
+      }
+      this.activeMediaEntries.delete(key)
+      removed = true
+    }
+    if (removed && !silent) this.emitStatusIfChanged()
   }
 
   private async startInternal(port: number): Promise<void> {
@@ -769,6 +995,10 @@ export class RemoteServer {
     this.hlsLockToken = null
     if (tok) this.deps?.streamLock?.release(tok)
     this.activeMediaRequests.clear()
+    this.clearMediaEntries('all', true)
+    this.hlsMediaKey = null
+    this.hlsPositionSecs = null
+    this.hlsDurationSecs = null
     setSystemKeepAwake('remote-media', false)
     setSystemKeepAwake('remote-hls', false)
     const srv = this.server
@@ -793,6 +1023,10 @@ export class RemoteServer {
     this.abortAllProxies()
     this.stopAllHls()
     this.activeMediaRequests.clear()
+    this.clearMediaEntries('all')
+    this.hlsMediaKey = null
+    this.hlsPositionSecs = null
+    this.hlsDurationSecs = null
     setSystemKeepAwake('remote-media', false)
     setSystemKeepAwake('remote-hls', false)
     const srv = this.server
@@ -840,6 +1074,7 @@ export class RemoteServer {
     if (snap === this.lastTizenSnapshot) return
     this.lastTizenSnapshot = snap
     this.broadcastSse('tizen', st)
+    this.emitStatusIfChanged()
   }
 
   private parseTizenPlayer(raw: unknown): TizenTvPlayerState {
@@ -1890,9 +2125,11 @@ export class RemoteServer {
           throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
         }
       }
+      const isTizen = body.client === 'tizen'
       const mediaToken = signMediaToken(pairingToken, {
         type,
         id,
+        client: isTizen ? 'tizen' : 'phone',
         ...(type === 'episode' && seriesId ? { seriesId } : {})
       })
       const filename = safeUrlMediaFilename(desc.title, desc.ext)
@@ -1900,7 +2137,6 @@ export class RemoteServer {
       const origin = safeRequestOrigin(req, fallbackBase, this.boundPort)
       const streamUrl = `${origin}/media/${encodeURIComponent(mediaToken)}/${encodeURIComponent(filename)}`
       const standalone = body.standalone === true
-      const isTizen = body.client === 'tizen'
       const vlcIosUrl = standalone
         ? `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}`
         : `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}&x-success=${encodeURIComponent(origin + '/')}`
@@ -2051,6 +2287,10 @@ export class RemoteServer {
             durationSecs = prog?.durationSecs ?? null
           }
         }
+        this.hlsMediaKey = `${type}:${id}`
+        this.hlsPositionSecs = startSecs > 0 ? startSecs : null
+        this.hlsDurationSecs = durationSecs
+        this.emitStatusIfChanged()
         sendJson(res, 200, {
           ok: true,
           ...session,
@@ -2073,6 +2313,9 @@ export class RemoteServer {
       const sid = typeof body.sessionId === 'string' ? body.sessionId : undefined
       const stopped = sid ? this.hlsManager.stop(sid) : (this.stopAllHls(), true)
       if (stopped && !this.hlsManager.getActiveSession()) {
+        this.hlsMediaKey = null
+        this.hlsPositionSecs = null
+        this.hlsDurationSecs = null
         setSystemKeepAwake('remote-hls', false)
       }
       if (stopped && this.hlsLockToken && !this.hlsManager.hasActiveRemoteSession()) {
@@ -2080,6 +2323,7 @@ export class RemoteServer {
         this.hlsLockToken = null
         deps.streamLock?.release(tok)
       }
+      if (stopped) this.emitStatusIfChanged()
       sendJson(res, 200, { ok: true, stopped })
       return
     }
@@ -2157,6 +2401,11 @@ export class RemoteServer {
             })
           }
         }
+      }
+      if (this.hlsMediaKey === `${type}:${id}` && this.hlsManager.getActiveSession()) {
+        this.hlsPositionSecs = Math.floor(positionSecs)
+        if (durationSecs !== null) this.hlsDurationSecs = Math.floor(durationSecs)
+        this.emitStatusIfChanged()
       }
       sendJson(res, 200, { ok: true })
       return
@@ -2603,6 +2852,7 @@ export class RemoteServer {
     if (tok) {
       this.deps?.streamLock?.release(tok)
     }
+    this.clearMediaEntries('remote')
   }
 
   private stopAllHls(): void {
@@ -2610,6 +2860,9 @@ export class RemoteServer {
     this.hlsLockAcquiring = false
     this.hlsLockCancel?.()
     this.hlsLockCancel = null
+    this.hlsMediaKey = null
+    this.hlsPositionSecs = null
+    this.hlsDurationSecs = null
     this.hlsManager.stopAll()
     setSystemKeepAwake('remote-hls', false)
     const tok = this.hlsLockToken
@@ -2617,6 +2870,7 @@ export class RemoteServer {
     if (tok) {
       this.deps?.streamLock?.release(tok)
     }
+    this.emitStatusIfChanged()
   }
 
   private async acquireHlsLock(deps: RemoteServerDeps): Promise<LockToken | null> {
@@ -2928,13 +3182,20 @@ export class RemoteServer {
       return
     }
 
+    const mediaClient: 'phone' | 'tizen' = payload.client === 'tizen' ? 'tizen' : 'phone'
+    const trackActivity = _method === 'GET'
+
     if (desc.localPath) {
       const reqTag = Symbol('local-media')
       this.activeMediaRequests.add(reqTag)
       setSystemKeepAwake('remote-media', true)
+      const activityKey = trackActivity
+        ? this.beginMediaActivity(mediaClient, payload.type, payload.id, desc.title, true)
+        : null
       try {
         await serveLocalMediaFile(req, res, desc.localPath)
       } finally {
+        if (activityKey) this.endMediaActivity(activityKey)
         this.activeMediaRequests.delete(reqTag)
         if (this.activeMediaRequests.size === 0) setSystemKeepAwake('remote-media', false)
       }
@@ -2965,6 +3226,9 @@ export class RemoteServer {
     this.activeProxyAborts.add(abortController)
     this.activeMediaRequests.add(reqTag)
     setSystemKeepAwake('remote-media', true)
+    const activityKey = trackActivity
+      ? this.beginMediaActivity(mediaClient, payload.type, payload.id, desc.title, false)
+      : null
     try {
       let target: StreamTarget
       try {
@@ -2984,6 +3248,7 @@ export class RemoteServer {
         onErrorLog: (msg) => deps.log('warn', `Télécommande /media proxy : ${msg}`)
       })
     } finally {
+      if (activityKey) this.endMediaActivity(activityKey)
       this.activeProxyAborts.delete(abortController)
       this.activeMediaRequests.delete(reqTag)
       if (this.activeMediaRequests.size === 0) setSystemKeepAwake('remote-media', false)

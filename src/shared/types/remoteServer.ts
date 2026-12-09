@@ -19,6 +19,22 @@ export interface RemoteSearchEvent {
   query: string
 }
 
+export type RemoteDeviceKind = 'samsung' | 'phone'
+export type RemotePlayerKind = 'tizen' | 'safari' | 'vlc'
+
+/** One active remote playback session (Samsung TV, iPhone Safari HLS or VLC). */
+export interface RemotePlaybackActivity {
+  id: string
+  device: RemoteDeviceKind
+  player: RemotePlayerKind
+  title: string
+  state: 'playing' | 'paused'
+  live: boolean
+  local: boolean
+  positionSecs?: number
+  durationSecs?: number
+}
+
 /** Live status of the LAN remote-control HTTP server. */
 export interface RemoteServerStatus {
   enabled: boolean
@@ -36,6 +52,10 @@ export interface RemoteServerStatus {
   qrSvg: string | null
   /** Number of active SSE clients currently connected. */
   connectedClients: number
+  /** True when the Samsung Tizen TV has polled recently. */
+  tizenOnline: boolean
+  /** Active remote playback sessions across connected devices (Samsung TV, phone). */
+  activities: RemotePlaybackActivity[]
   /** Startup / bind error message, if any (e.g. port already in use). */
   error: string | null
 }

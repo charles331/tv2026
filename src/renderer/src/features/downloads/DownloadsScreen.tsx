@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState, type ReactElement } from 'react'
 import type { DownloadItem, SeriesStream, VodStream } from '@shared/index'
 import { useDownloads } from '../../lib/downloads'
 import { useConnectionBusy } from '../../lib/connectionLock'
+import { remoteActivityDeviceLabel, useRemoteServerStatus } from '../../lib/remoteStatus'
 import { api, describeError, unwrap } from '../../lib/ipc'
 import { useToast } from '../../lib/toast'
 import {
@@ -31,6 +32,11 @@ export function DownloadsScreen({
 }): ReactElement {
   const dl = useDownloads()
   const busy = useConnectionBusy()
+  const remoteStatus = useRemoteServerStatus()
+  const remoteStreaming = useMemo(
+    () => remoteStatus?.activities.find((a) => !a.local) ?? null,
+    [remoteStatus?.activities]
+  )
   const toast = useToast()
   const [actionError, setActionError] = useState<string | null>(null)
 
@@ -102,7 +108,11 @@ export function DownloadsScreen({
           <p className="mt-1 text-sm text-gray-400">
             File séquentielle (une connexion à la fois).
             {busy.busy && busy.reason === 'playback' && (
-              <span className="text-amber-300"> En pause pour lecture.</span>
+              <span className="text-amber-300">
+                {remoteStreaming
+                  ? ` En pause : ${remoteStreaming.device === 'samsung' ? '📺' : '📱'} ${remoteActivityDeviceLabel(remoteStreaming)} lit « ${remoteStreaming.title} ».`
+                  : ' En pause pour lecture.'}
+              </span>
             )}
           </p>
         </div>

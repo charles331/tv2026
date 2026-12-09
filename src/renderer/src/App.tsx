@@ -22,6 +22,7 @@ import { RemindersProvider, useReminders } from './lib/reminders'
 import { ProgressProvider, useProgress } from './lib/progress'
 import { TvModeProvider, useTvMode } from './lib/tvMode'
 import { AppNav, type Route } from './components/AppNav'
+import { RemoteActivityBar } from './components/RemoteActivityBar'
 import { doesFocusableExist, setFocus } from '@noriginmedia/norigin-spatial-navigation'
 import {
   dispatchBack,
@@ -621,7 +622,9 @@ function AppShell(): ReactElement {
           updatingAll={updatingAll}
         />
 
-        <main className="relative min-w-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <RemoteActivityBar />
+          <main className="relative min-h-0 min-w-0 flex-1">
           {(route === 'search' || visited.has('search')) && (
             <ScreenSlot id="search" active={route === 'search'}>
               <SearchScreen
@@ -702,7 +705,8 @@ function AppShell(): ReactElement {
               />
             </ScreenSlot>
           )}
-        </main>
+          </main>
+        </div>
       </div>
 
       {/* Non-blocking player bar (mpv plays in its own window; navigation stays free). */}
