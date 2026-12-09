@@ -9,7 +9,7 @@ describe('powerCommand', () => {
     })
     expect(powerCommand('shutdown', 'win32')).toEqual({
       file: 'shutdown.exe',
-      args: ['/s', '/t', '0']
+      args: ['/s', '/f', '/t', '0']
     })
   })
   it('other systems: not offered', () => {

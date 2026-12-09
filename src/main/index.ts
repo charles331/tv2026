@@ -174,9 +174,16 @@ function createWindow(forceShow = false): void {
   })
 
   mainWindow.on('close', (event) => {
-    const minimize =
-      settingsRepo.getSettings().minimizeToTray || (startedInBackground && !windowShownOnce)
-    if (!isAppQuitting() && minimize) {
+    if (isAppQuitting()) return
+    let minimizeToTray = false
+    try {
+      minimizeToTray = settingsRepo.getSettings().minimizeToTray
+    } catch {
+      // DB already closed during updater quitAndInstall
+      return
+    }
+    const minimize = minimizeToTray || (startedInBackground && !windowShownOnce)
+    if (minimize) {
       event.preventDefault()
       mainWindow?.hide()
       syncTray()

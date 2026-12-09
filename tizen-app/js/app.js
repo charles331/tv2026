@@ -17,6 +17,7 @@
     searchMode: 'all',
     detailOpen: false,
     catOpen: false,
+    manualDirect: false,
     loadSeq: 0,
     detailSeq: 0,
     searchSeq: 0,
@@ -273,7 +274,10 @@
     if (activeNav) activeNav.focus();
     startRemotePollLoop();
     if (!window.TV2026Api.isDirectMode()) {
+      stopPcAutoReconnectLoop();
       void syncDirectConfigFromPc(false);
+    } else {
+      startPcAutoReconnectLoop(false);
     }
   }
 
@@ -288,6 +292,8 @@
       var ping = await window.TV2026Api.pingPc(2500);
       sw.disabled = false;
       if (ping.ok) {
+        S.manualDirect = false;
+        stopPcAutoReconnectLoop();
         window.TV2026Api.setMode('pc');
         refreshModeUi();
         toast('Reconnecté au serveur TV2026 sur le PC !');
@@ -303,6 +309,8 @@
       return;
     }
     if (window.TV2026Api.hasDirectConfig()) {
+      S.manualDirect = true;
+      stopPcAutoReconnectLoop();
       notifyRemoteOffline();
       window.TV2026Api.setMode('direct');
       refreshModeUi();
@@ -1479,13 +1487,78 @@
     })();
   }
 
+  var pcReconnectTimer = null;
+
+  function stopPcAutoReconnectLoop() {
+    clearTimeout(pcReconnectTimer);
+    pcReconnectTimer = null;
+  }
+
+  function startPcAutoReconnectLoop(immediate) {
+    stopPcAutoReconnectLoop();
+    if (
+      document.hidden ||
+      S.manualDirect ||
+      !window.TV2026Api.isDirectMode() ||
+      !window.TV2026Api.loadConfig()
+    ) {
+      return;
+    }
+    var check = async function () {
+      pcReconnectTimer = null;
+      if (
+        document.hidden ||
+        S.manualDirect ||
+        !window.TV2026Api.isDirectMode() ||
+        !window.TV2026Api.loadConfig()
+      ) {
+        return;
+      }
+      if (!window.TV2026Player.isActive()) {
+        var ping = await window.TV2026Api.pingPc(2000);
+        if (
+          !document.hidden &&
+          !S.manualDirect &&
+          window.TV2026Api.isDirectMode() &&
+          !window.TV2026Player.isActive()
+        ) {
+          if (ping.ok) {
+            window.TV2026Api.setMode('pc');
+            refreshModeUi();
+            startRemotePollLoop();
+            void syncDirectConfigFromPc(false);
+            toast('🖥 PC TV2026 détecté — connecté au PC');
+            if (S.section === 'library' || S.section === 'guide') {
+              void loadSection(S.section, true);
+            }
+            return;
+          }
+          if (ping.reason === '401') return;
+        }
+      }
+      pcReconnectTimer = setTimeout(check, 15000);
+    };
+    pcReconnectTimer = setTimeout(check, immediate ? 400 : 15000);
+  }
+
+  function resumeRemoteLinks() {
+    if (document.hidden) return;
+    if (canPollPc()) {
+      startRemotePollLoop();
+    } else if (window.TV2026Api.isDirectMode() && window.TV2026Api.loadConfig() && !S.manualDirect) {
+      startPcAutoReconnectLoop(true);
+    }
+  }
+
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
+      stopPcAutoReconnectLoop();
       notifyRemoteOffline();
-    } else if (canPollPc()) {
-      startRemotePollLoop();
+    } else {
+      resumeRemoteLinks();
     }
   });
+  window.addEventListener('pageshow', resumeRemoteLinks);
 
   window.TV2026Player.configure({
     onToast: toast,
@@ -1496,6 +1569,9 @@
         if (first) first.focus();
       } else if (S.lastGridFocus && document.body.contains(S.lastGridFocus)) {
         S.lastGridFocus.focus();
+      }
+      if (window.TV2026Api.isDirectMode() && window.TV2026Api.loadConfig() && !S.manualDirect) {
+        startPcAutoReconnectLoop(true);
       }
     }
   });
