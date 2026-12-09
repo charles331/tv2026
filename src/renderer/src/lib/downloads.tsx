@@ -60,29 +60,45 @@ export function DownloadsProvider({ children }: { children: ReactNode }): ReactE
   // badges survive a restart and the archiving that drops finished items off the
   // queue. Refreshed alongside the queue list.
   const [completedIds, setCompletedIds] = useState<number[]>([])
+  const knownIdsRef = useRef<Set<number>>(new Set())
+  const resyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const refresh = useCallback(async () => {
-    setLoading(true)
+  const refresh = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true)
     setError(null)
     try {
       const list = unwrap(await api().downloads.list())
+      knownIdsRef.current = new Set(list.map((it) => it.id))
       setItems(list)
       const completed = unwrap(await api().downloads.completedIds())
       setCompletedIds(completed.ids)
     } catch (e) {
       setError(describeError(e))
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }, [])
 
-  useEffect(() => {
-    void refresh()
+  const scheduleSilentRefresh = useCallback(() => {
+    if (resyncTimerRef.current) return
+    resyncTimerRef.current = setTimeout(() => {
+      resyncTimerRef.current = null
+      void refresh(true)
+    }, 120)
   }, [refresh])
 
-  // Merge live progress ticks into the matching item.
+  useEffect(() => {
+    void refresh(false)
+  }, [refresh])
+
+  // Merge live progress ticks into the matching item; resync when an item added
+  // outside the renderer (iPhone remote / Samsung TV) emits its first event.
   useEffect(() => {
     const offProgress = api().downloads.onProgress((e: DownloadProgressEvent) => {
+      if (!knownIdsRef.current.has(e.id)) {
+        scheduleSilentRefresh()
+        return
+      }
       setItems((prev) =>
         prev.map((it) =>
           it.id === e.id
@@ -98,6 +114,12 @@ export function DownloadsProvider({ children }: { children: ReactNode }): ReactE
       )
     })
     const offState = api().downloads.onState((e: DownloadStateEvent) => {
+      // Items added via the LAN remote (iPhone / Samsung TV) aren't in local
+      // React state yet; coalesced silent refresh pulls the whole season in 1 IPC.
+      if (!knownIdsRef.current.has(e.id)) {
+        scheduleSilentRefresh()
+        return
+      }
       // A completion/failure can move items between queue/history; the safest
       // path for correctness is to optimistically patch then resync from main.
       setItems((prev) =>
@@ -113,14 +135,18 @@ export function DownloadsProvider({ children }: { children: ReactNode }): ReactE
         )
       )
       if (e.status === 'completed' || e.status === 'failed' || e.status === 'canceled') {
-        void refresh()
+        scheduleSilentRefresh()
       }
     })
     return () => {
       offProgress()
       offState()
+      if (resyncTimerRef.current) {
+        clearTimeout(resyncTimerRef.current)
+        resyncTimerRef.current = null
+      }
     }
-  }, [refresh])
+  }, [scheduleSilentRefresh])
 
   // Live, instantaneous speed/eta is not part of DownloadItem; the panel reads
   // those from a separate progress cache so the list stays serializable.
@@ -134,6 +160,7 @@ export function DownloadsProvider({ children }: { children: ReactNode }): ReactE
 
   const add = useCallback(async (req: AddDownloadRequest) => {
     const item = unwrap(await api().downloads.add(req))
+    knownIdsRef.current.add(item.id)
     setItems((prev) => {
       const without = prev.filter((it) => it.id !== item.id)
       return [...without, item]

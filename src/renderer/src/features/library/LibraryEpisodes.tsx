@@ -132,13 +132,19 @@ export function LibraryEpisodes({
                     </span>
                   )}
                 </FocusButton>
-                <FocusButton
-                  type="button"
-                  onClick={() => onDelete(ep)}
-                  className="shrink-0 rounded-lg px-3 py-2 text-xs text-gray-400 hover:bg-red-500/15 hover:text-red-300"
-                >
-                  Supprimer
-                </FocusButton>
+                {ep.readOnly ? (
+                  <span className="shrink-0 rounded-md px-2.5 py-1.5 text-[11px] text-gray-500">
+                    Lecture seule
+                  </span>
+                ) : (
+                  <FocusButton
+                    type="button"
+                    onClick={() => onDelete(ep)}
+                    className="shrink-0 rounded-lg px-3 py-2 text-xs text-gray-400 hover:bg-red-500/15 hover:text-red-300"
+                  >
+                    Supprimer
+                  </FocusButton>
+                )}
               </li>
             )
           })}

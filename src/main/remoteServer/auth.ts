@@ -22,18 +22,20 @@ export const COOKIE_MAX_AGE_SECS = 60 * 60 * 24 * 365
 export const MEDIA_TOKEN_TTL_SECS = 6 * 60 * 60
 
 export type RemoteMediaType = 'library' | 'movie' | 'episode' | 'live'
+export type RemoteMediaClient = 'phone' | 'tizen'
 
 export interface MediaTokenPayload {
   type: RemoteMediaType
   id: number
   seriesId?: number
+  client?: RemoteMediaClient
   exp: number
 }
 
 /** Mint a short-lived HMAC-signed token scoped to ONE media item (for external players like VLC). */
 export function signMediaToken(
   pairingToken: string,
-  input: { type: RemoteMediaType; id: number; seriesId?: number },
+  input: { type: RemoteMediaType; id: number; seriesId?: number; client?: RemoteMediaClient },
   ttlSecs = MEDIA_TOKEN_TTL_SECS,
   nowSecs = Math.floor(Date.now() / 1000)
 ): string {
@@ -44,6 +46,9 @@ export function signMediaToken(
   }
   if (typeof input.seriesId === 'number' && Number.isInteger(input.seriesId) && input.seriesId > 0) {
     payloadObj.s = input.seriesId
+  }
+  if (input.client === 'tizen' || input.client === 'phone') {
+    payloadObj.c = input.client === 'tizen' ? 't' : 'p'
   }
   const payloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url')
   const sig = createHmac('sha256', pairingToken)
@@ -75,6 +80,7 @@ export function verifyMediaToken(
       t?: unknown
       i?: unknown
       s?: unknown
+      c?: unknown
       exp?: unknown
     }
     if (
@@ -93,6 +99,11 @@ export function verifyMediaToken(
     if (parsed.s !== undefined) {
       if (typeof parsed.s !== 'number' || !Number.isInteger(parsed.s) || parsed.s <= 0) return null
       out.seriesId = parsed.s
+    }
+    if (parsed.c !== undefined) {
+      if (parsed.c === 't') out.client = 'tizen'
+      else if (parsed.c === 'p') out.client = 'phone'
+      else return null
     }
     return out
   } catch {

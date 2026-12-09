@@ -22,9 +22,14 @@ export function getSettings(): AppSettings {
     }
   }
   // Merge defaults <- stored, then re-pin constraint-locked fields.
+  const rawExtras = stored.extraLibraryDirs
+  const extraLibraryDirs = Array.isArray(rawExtras)
+    ? rawExtras.filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+    : []
   const merged: AppSettings = {
     ...DEFAULT_SETTINGS,
     ...(stored as Partial<AppSettings>),
+    extraLibraryDirs,
     maxConcurrentDownloads: 1,
     pauseDownloadsWhilePlaying: true
   }

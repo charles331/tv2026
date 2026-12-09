@@ -21,6 +21,8 @@ export interface LibraryItem {
   /** Epoch ms. */
   addedAt: number
   containerExtension: string | null
+  /** True when the file comes from a read-only extra library folder (cannot be deleted from TV2026). */
+  readOnly?: boolean
 }
 
 export interface LibraryListing {
@@ -31,10 +33,14 @@ export interface LibraryListing {
   usedBytes: number
   /** The configured download folder cannot be found (unplugged drive…). */
   folderMissing: boolean
+  /** Extra library folders that were unreachable during listing (e.g. offline NAS). */
+  missingExtraDirs?: string[]
 }
 
 export interface LibraryRefreshResult {
   added: number
   removed: number
   folderMissing: boolean
+  /** Extra library folders that were unreachable during refresh (e.g. offline NAS). */
+  missingExtraDirs?: string[]
 }

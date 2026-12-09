@@ -43,7 +43,14 @@ import type {
 import { existsSync } from 'fs'
 import { statfs } from 'fs/promises'
 import { normalizeForSearch } from '../store/searchText'
-import { pathKey, pruneAnchor, shouldPrune } from '../library/libraryLogic'
+import {
+  isPathInside,
+  isReadOnlyLibraryPath,
+  normalizeLanUncPath,
+  pathKey,
+  pruneAnchor,
+  shouldPrune
+} from '../library/libraryLogic'
 import { buildMovieIndex, resolveLibraryFile, scanLibrary } from '../library/scanLibrary'
 import { removeLibraryFile } from '../library/removeLibraryFile'
 import {
@@ -327,6 +334,39 @@ export const handlers: IpcHandlers = {
       }
       patch.downloadDir = nextDir
     }
+    if ('extraLibraryDirs' in req) {
+      const rawList = req.extraLibraryDirs
+      assert(Array.isArray(rawList), 'extraLibraryDirs must be an array')
+      assert(rawList.length <= 16, 'Vous pouvez ajouter au maximum 16 dossiers supplémentaires.')
+      const curSet = new Set(settingsRepo.getSettings().extraLibraryDirs.map((d) => pathKey(d)))
+      const seen = new Set<string>()
+      const cleaned: string[] = []
+      for (const rawItem of rawList) {
+        assert(typeof rawItem === 'string', 'extraLibraryDirs entries must be strings')
+        const trimmed = rawItem.trim()
+        assert(trimmed.length > 0 && trimmed.length <= 1024, 'Chemin de dossier invalide.')
+        assert(!trimmed.includes('\0'), 'Chemin de dossier invalide.')
+        let accepted: string | null = null
+        if (
+          (pickedDownloadDirs.has(trimmed) || curSet.has(pathKey(trimmed))) &&
+          isAbsolute(trimmed)
+        ) {
+          accepted = trimmed
+        } else {
+          accepted = normalizeLanUncPath(trimmed)
+        }
+        assert(
+          accepted !== null,
+          'Dossier non autorisé : utilisez « Choisir un dossier » ou un chemin réseau local (ex. \\\\192.168.1.6\\video).'
+        )
+        const key = pathKey(accepted)
+        if (!seen.has(key)) {
+          seen.add(key)
+          cleaned.push(accepted)
+        }
+      }
+      patch.extraLibraryDirs = cleaned
+    }
     if ('filenameTemplate' in req)
       patch.filenameTemplate = requireString(req, 'filenameTemplate', 256)
     if ('theme' in req) {
@@ -427,6 +467,23 @@ export const handlers: IpcHandlers = {
       patch.sourceType = v
     }
     const saved = settingsRepo.setSettings(patch)
+    if (patch.extraLibraryDirs !== undefined) {
+      // Immediately clean up scanned entries that belonged to a removed extra folder (never touches disk).
+      const roots = [saved.downloadDir, ...saved.extraLibraryDirs].filter((d): d is string =>
+        Boolean(d)
+      )
+      const busy = libraryBusyKeys()
+      const staleIds = libraryRepo
+        .listLibraryItems()
+        .filter(
+          (it) =>
+            it.source === 'scan' &&
+            !busy.has(pathKey(it.filePath)) &&
+            !roots.some((r) => isPathInside(it.filePath, r))
+        )
+        .map((it) => it.id)
+      libraryRepo.removeLibraryItems(staleIds)
+    }
     if (patch.sourceType && patch.sourceType !== prevSourceType) {
       clearAllCatalogCaches()
     }
@@ -913,8 +970,9 @@ export const handlers: IpcHandlers = {
   [InvokeChannels.DOWNLOAD_LIST]: () => ok(downloadManager.list()),
 
   [InvokeChannels.LIBRARY_LIST]: async () => {
-    const downloadDir = settingsRepo.getSettings().downloadDir
+    const { downloadDir, extraLibraryDirs } = settingsRepo.getSettings()
     const folderMissing = !!downloadDir && !existsSync(downloadDir)
+    const missingExtraDirs = extraLibraryDirs.filter((d) => !existsSync(d))
     const busy = libraryBusyKeys()
     // Drop entries whose file is gone — never while their folder is unreachable.
     const gone = libraryRepo
@@ -922,11 +980,18 @@ export const handlers: IpcHandlers = {
       .filter(
         (it) =>
           !busy.has(pathKey(it.filePath)) &&
-          shouldPrune(existsSync(it.filePath), existsSync(pruneAnchor(it.filePath, downloadDir)))
+          shouldPrune(
+            existsSync(it.filePath),
+            existsSync(pruneAnchor(it.filePath, downloadDir, process.platform, extraLibraryDirs))
+          )
       )
       .map((it) => it.id)
     libraryRepo.removeLibraryItems(gone)
-    const items = libraryRepo.listLibraryItems()
+    const items = libraryRepo.listLibraryItems().map((it) =>
+      isReadOnlyLibraryPath(it.filePath, downloadDir, extraLibraryDirs)
+        ? { ...it, readOnly: true }
+        : it
+    )
     let freeBytes: number | null = null
     if (downloadDir && !folderMissing) {
       try {
@@ -937,13 +1002,22 @@ export const handlers: IpcHandlers = {
       }
     }
     const usedBytes = items.reduce((sum, it) => sum + (it.sizeBytes ?? 0), 0)
-    return ok({ items, freeBytes, usedBytes, folderMissing })
+    return ok({
+      items,
+      freeBytes,
+      usedBytes,
+      folderMissing,
+      ...(missingExtraDirs.length > 0 ? { missingExtraDirs } : {})
+    })
   },
 
   [InvokeChannels.LIBRARY_REFRESH]: async () => {
-    const downloadDir = settingsRepo.getSettings().downloadDir
-    if (!downloadDir) {
-      return err('INVALID_INPUT', 'Aucun dossier de téléchargement n’est configuré (Réglages → Téléchargements).')
+    const { downloadDir, extraLibraryDirs } = settingsRepo.getSettings()
+    if (!downloadDir && extraLibraryDirs.length === 0) {
+      return err(
+        'INVALID_INPUT',
+        'Aucun dossier configuré (Réglages → Téléchargements).'
+      )
     }
     // Series names read in file names → the catalogue series, when unique.
     const seriesByName = new Map<string, { seriesId: number; image: string | null }[]>()
@@ -955,6 +1029,7 @@ export const handlers: IpcHandlers = {
     }
     const result = await scanLibrary({
       downloadDir,
+      extraDirs: extraLibraryDirs,
       busyKeys: libraryBusyKeys(),
       movieIndex: buildMovieIndex(catalogRepo.listMovieCandidates()),
       findSeries: (name) => {
@@ -975,6 +1050,14 @@ export const handlers: IpcHandlers = {
   [InvokeChannels.LIBRARY_DELETE]: async (req) => {
     assert(isObject(req), 'request must be an object')
     const id = requireInt(req, 'id')
+    const { downloadDir, extraLibraryDirs } = settingsRepo.getSettings()
+    const targetItem = libraryRepo.getLibraryItem(id)
+    if (targetItem && isReadOnlyLibraryPath(targetItem.filePath, downloadDir, extraLibraryDirs)) {
+      return err(
+        'INVALID_INPUT',
+        'Ce fichier provient d’un dossier en lecture seule (serveur) et ne peut pas être supprimé depuis TV2026.'
+      )
+    }
     const busy = libraryBusyKeys()
     const outcome = await removeLibraryFile(id, {
       getItem: libraryRepo.getLibraryItem,
@@ -1099,24 +1182,31 @@ export const handlers: IpcHandlers = {
     if (kind === 'local') {
       assert(playReq.filePath !== undefined, 'filePath is required for local playback')
       // Security: the renderer may only play files inside the configured download
-      // directory. Reject anything that is non-absolute or escapes that dir, so a
-      // compromised renderer cannot ask mpv to open arbitrary local files.
-      const downloadDir = settingsRepo.getSettings().downloadDir
-      if (!downloadDir) {
+      // directory or read-only extra library directories.
+      const { downloadDir, extraLibraryDirs } = settingsRepo.getSettings()
+      const allowedRoots = [downloadDir, ...extraLibraryDirs].filter((d): d is string => Boolean(d))
+      if (allowedRoots.length === 0) {
         return err(
           'INVALID_INPUT',
           'Aucun dossier de téléchargement n’est configuré : impossible de lire le fichier local (Réglages → Téléchargements).'
         )
       }
-      try {
-        playReq.filePath = assertPathWithin(playReq.filePath, downloadDir)
-      } catch {
-        // Typically: the download folder was changed after this film was downloaded.
+      let confined: string | null = null
+      for (const root of allowedRoots) {
+        try {
+          confined = assertPathWithin(playReq.filePath, root)
+          break
+        } catch {
+          // try next configured root
+        }
+      }
+      if (!confined) {
         return err(
           'INVALID_INPUT',
-          'Ce fichier n’est pas dans le dossier de téléchargement actuel : lecture refusée. Vérifiez le dossier dans Réglages → Téléchargements.'
+          'Ce fichier n’est pas dans un dossier configuré : lecture refusée. Vérifiez les dossiers dans Réglages → Téléchargements.'
         )
       }
+      playReq.filePath = confined
     } else {
       assert(playReq.streamId !== undefined, 'streamId is required for stream playback')
       if (!credentials.getCredentialsStatus().hasCredentials) {

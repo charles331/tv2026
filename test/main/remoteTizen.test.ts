@@ -4,12 +4,16 @@ import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { PlayerStatus, WatchProgress } from '@shared/index'
+import { EventChannels, type PlayerStatus, type WatchProgress } from '@shared/index'
+import { signMediaToken, verifyMediaToken } from '@main/remoteServer/auth'
 import {
   buildFfmpegHlsArgs,
   chooseHlsVideoMode,
   isSamsungUnsupportedAudioCodec,
-  needsTizenAudioTranscode
+  needsTizenAudioTranscode,
+  type HlsSessionInfo,
+  type HlsStartInput,
+  type HlsTranscodeManager
 } from '@main/remoteServer/hlsSession'
 import { RemoteServer, type RemoteServerDeps } from '@main/remoteServer/RemoteServer'
 import { renderMobileAppHtml } from '@main/remoteServer/mobileAppHtml'
@@ -1168,5 +1172,239 @@ describe('Phone -> Samsung TV cast bridge & Guide TV search', () => {
     }
     const crlfBundle = loadTizenOtaBundle(crlfDir)
     expect(crlfBundle?.hash).toBe(lfBundle?.hash)
+  })
+})
+
+describe('Remote playback activity tracking (PC "Qui regarde quoi")', () => {
+  it('round-trips optional client tag in media tokens while staying backwards-compatible', () => {
+    const secret = 'test-secret-token-123456'
+    const tizenTok = signMediaToken(secret, { type: 'movie', id: 7, client: 'tizen' })
+    const phoneTok = signMediaToken(secret, { type: 'library', id: 10, client: 'phone' })
+    const legacyTok = signMediaToken(secret, { type: 'live', id: 3 })
+
+    expect(verifyMediaToken(secret, tizenTok)?.client).toBe('tizen')
+    expect(verifyMediaToken(secret, phoneTok)?.client).toBe('phone')
+    expect(verifyMediaToken(secret, legacyTok)?.client).toBeUndefined()
+  })
+
+  it('tracks Samsung TV online/playback, Phone Safari HLS + progress, Phone VLC /media/, and deduplicates Tizen', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-activity-'))
+    tmpDirs.push(tmpDir)
+    const sampleFile = path.join(tmpDir, 'movie.mp4')
+    fs.writeFileSync(sampleFile, Buffer.alloc(4096, 0x41))
+
+    // Fake HlsTranscodeManager so we test Safari & Tizen HLS activity without spawning ffmpeg.
+    let activeHls: HlsSessionInfo | null = null
+    const fakeHls = {
+      isAvailable: () => true,
+      hasActiveRemoteSession: () => activeHls !== null && !activeHls.local,
+      getActiveSession: () => activeHls,
+      start: async (input: HlsStartInput): Promise<HlsSessionInfo> => {
+        activeHls = {
+          sessionId: 'hls-test-1',
+          client: input.client === 'tizen' ? 'tizen' : 'safari',
+          title: input.title,
+          local: input.local,
+          live: input.live,
+          startSecs: input.startSecs ?? 0,
+          durationSecs: 3600,
+          videoMode: 'copy-ts',
+          audioTracks: [],
+          selectedAudio: 0,
+          playlistPath: '/hls/hls-test-1/index.m3u8'
+        }
+        return activeHls
+      },
+      stop: (sid?: string) => {
+        if (!activeHls || (sid && sid !== activeHls.sessionId)) return false
+        activeHls = null
+        return true
+      },
+      stopAll: () => {
+        activeHls = null
+      },
+      disposeForShutdown: () => {
+        activeHls = null
+      },
+      serveAsset: async () => undefined
+    } as unknown as HlsTranscodeManager
+
+    const emit = vi.fn()
+    const server = new RemoteServer(tmpDir, '127.0.0.1', fakeHls)
+    servers.push(server)
+    server.attach(
+      makeDeps({
+        emit: emit as unknown as RemoteServerDeps['emit'],
+        getLibraryItem: (id) =>
+          id === 10
+            ? {
+                id: 10,
+                kind: 'movie',
+                source: 'download',
+                streamId: 42,
+                seriesId: null,
+                seriesName: null,
+                season: null,
+                episode: null,
+                title: 'Blade Runner 2049',
+                image: null,
+                filePath: sampleFile,
+                sizeBytes: 4096,
+                addedAt: 1,
+                containerExtension: 'mp4'
+              }
+            : null,
+        resolveLibraryFile: async (p) => (p === sampleFile ? p : null)
+      })
+    )
+
+    const initial = await server.configure({ enabled: true, port: 0 })
+    expect(initial.tizenOnline).toBe(false)
+    expect(initial.activities).toEqual([])
+
+    const pairRes = await fetch(`${initial.baseUrl}/pair-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: initial.pairingPin, bearer: true })
+    })
+    const pairBody = (await pairRes.json()) as { sessionToken: string }
+    const bearer = `Bearer ${pairBody.sessionToken}`
+    const cookie = (pairRes.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+
+    // 1. Samsung TV comes online & plays a streaming episode
+    emit.mockClear()
+    await fetch(`${initial.baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        waitMs: 0,
+        player: {
+          active: true,
+          state: 'playing',
+          title: 'Andor S01E01',
+          live: false,
+          local: false,
+          positionSecs: 125,
+          durationSecs: 2400
+        }
+      })
+    })
+    let st = server.getStatus()
+    expect(st.tizenOnline).toBe(true)
+    expect(st.activities).toEqual([
+      {
+        id: 'samsung',
+        device: 'samsung',
+        player: 'tizen',
+        title: 'Andor S01E01',
+        state: 'playing',
+        live: false,
+        local: false,
+        positionSecs: 125,
+        durationSecs: 2400
+      }
+    ])
+    expect(emit).toHaveBeenCalledWith(EventChannels.REMOTE_SERVER_STATUS, expect.objectContaining({ tizenOnline: true }))
+
+    // 2. Samsung TV pauses -> state updates immediately
+    await fetch(`${initial.baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        waitMs: 0,
+        player: {
+          active: true,
+          state: 'paused',
+          title: 'Andor S01E01',
+          live: false,
+          local: false,
+          positionSecs: 130,
+          durationSecs: 2400
+        }
+      })
+    })
+    expect(server.getStatus().activities[0]?.state).toBe('paused')
+
+    // 3. Phone starts local Safari HLS simultaneously -> BOTH TV & Phone appear!
+    const hlsRes = await fetch(`${initial.baseUrl}/api/hls/start`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'library', id: 10, startSecs: 60 })
+    })
+    expect(hlsRes.status).toBe(200)
+    st = server.getStatus()
+    expect(st.activities).toHaveLength(2)
+    expect(st.activities.find((a) => a.device === 'phone')).toEqual({
+      id: 'phone-hls',
+      device: 'phone',
+      player: 'safari',
+      title: 'Blade Runner 2049',
+      state: 'playing',
+      live: false,
+      local: true,
+      positionSecs: 60,
+      durationSecs: 3600
+    })
+
+    // Phone reports progress -> updates Safari activity positionSecs
+    await fetch(`${initial.baseUrl}/api/progress`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'library', id: 10, positionSecs: 315, durationSecs: 3600 })
+    })
+    expect(server.getStatus().activities.find((a) => a.device === 'phone')?.positionSecs).toBe(315)
+
+    // Phone stops Safari HLS -> disappears
+    await fetch(`${initial.baseUrl}/api/hls/stop`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'hls-test-1' })
+    })
+    expect(server.getStatus().activities.map((a) => a.device)).toEqual(['samsung'])
+
+    // 4. Samsung TV requests /media/ link (client: 'tizen') while telemetry is active -> deduplicated!
+    const tizenLinkRes = await fetch(`${initial.baseUrl}/api/media-link`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'library', id: 10, client: 'tizen' })
+    })
+    const tizenLink = (await tizenLinkRes.json()) as { streamUrl: string }
+    const tizenMediaGet = await fetch(tizenLink.streamUrl)
+    expect(tizenMediaGet.status).toBe(200)
+    await tizenMediaGet.arrayBuffer()
+    expect(server.getStatus().activities.filter((a) => a.device === 'samsung')).toHaveLength(1)
+
+    // 5. Phone VLC requests /media/ link: HEAD does not trigger, GET registers phone VLC activity
+    const phoneLinkRes = await fetch(`${initial.baseUrl}/api/media-link`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'library', id: 10 })
+    })
+    const phoneLink = (await phoneLinkRes.json()) as { streamUrl: string }
+    const headRes = await fetch(phoneLink.streamUrl, { method: 'HEAD' })
+    expect(headRes.status).toBe(200)
+    expect(server.getStatus().activities.some((a) => a.player === 'vlc')).toBe(false)
+
+    const vlcGet = await fetch(phoneLink.streamUrl)
+    expect(vlcGet.status).toBe(200)
+    await vlcGet.arrayBuffer()
+    expect(server.getStatus().activities.find((a) => a.player === 'vlc')).toEqual({
+      id: 'phone-vlc:phone:library:10',
+      device: 'phone',
+      player: 'vlc',
+      title: 'Blade Runner 2049',
+      state: 'playing',
+      live: false,
+      local: true
+    })
+
+    // 6. Samsung TV goes offline -> tizenOnline becomes false and Samsung telemetry disappears
+    await fetch(`${initial.baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ offline: true })
+    })
+    expect(server.getStatus().tizenOnline).toBe(false)
+    expect(server.getStatus().activities.some((a) => a.id === 'samsung')).toBe(false)
   })
 })

@@ -7,6 +7,7 @@ import {
   type RemoteServerStatus
 } from '@shared/index'
 import { api, describeError, unwrap } from '../../lib/ipc'
+import { remoteActivityDeviceLabel } from '../../lib/remoteStatus'
 import { Badge, Button, Field, FocusCheckbox, IconRefresh, TextInput } from '../../components/ui'
 
 /**
@@ -138,10 +139,13 @@ export function PhoneRemoteCard({
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-base font-medium text-gray-100">Télécommande sur téléphone</h2>
         {status?.running ? (
-          <Badge tone="success">
-            Serveur actif · {status.connectedClients}{' '}
-            {status.connectedClients > 1 ? 'téléphones connectés' : 'téléphone connecté'}
-          </Badge>
+          <>
+            <Badge tone="success">
+              Serveur actif · {status.connectedClients}{' '}
+              {status.connectedClients > 1 ? 'téléphones connectés' : 'téléphone connecté'}
+            </Badge>
+            {status.tizenOnline && <Badge tone="success">📺 TV Samsung en ligne</Badge>}
+          </>
         ) : enabled && status?.error ? (
           <Badge tone="danger">Erreur</Badge>
         ) : (
@@ -196,6 +200,29 @@ export function PhoneRemoteCard({
       {status?.error && (
         <div className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
           {status.error}
+        </div>
+      )}
+
+      {status?.running && status.activities.length > 0 && (
+        <div className="mt-3 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-100">
+          <p className="font-medium text-emerald-200">
+            {status.activities.length > 1 ? 'Lectures distantes en cours' : 'Lecture distante en cours'}
+          </p>
+          <ul className="mt-1 space-y-1">
+            {status.activities.map((act) => (
+              <li key={act.id} className="flex flex-wrap items-center gap-1.5 text-gray-200">
+                <span>
+                  {act.device === 'samsung' ? '📺' : '📱'} {remoteActivityDeviceLabel(act)}
+                </span>
+                <span className="text-gray-500">·</span>
+                <span className="font-medium text-white">{act.title}</span>
+                <span className="text-gray-400">
+                  ({act.state === 'paused' ? 'En pause · ' : ''}
+                  {act.live ? 'En direct' : act.local ? 'Local' : 'Streaming'})
+                </span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 

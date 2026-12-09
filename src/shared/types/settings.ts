@@ -81,6 +81,11 @@ export interface ConnectionTestResult {
 export interface AppSettings {
   /** Absolute path of the download directory (Windows path at runtime). */
   downloadDir: string | null
+  /**
+   * Additional read-only directories (local drives or LAN SMB shares such as
+   * `\\192.168.1.6\video`) scanned into the Bibliothèque alongside `downloadDir`.
+   */
+  extraLibraryDirs: string[]
   /** Filename template, e.g. "{title} ({year})". */
   filenameTemplate: string
   /** Theme preference. */
@@ -168,6 +173,7 @@ export interface AppSettings {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   downloadDir: null,
+  extraLibraryDirs: [],
   filenameTemplate: '{title} ({year})',
   theme: 'dark',
   maxConcurrentDownloads: 1,
