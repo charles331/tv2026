@@ -82,7 +82,9 @@ const MAX_BODY_BYTES = 32 * 1024
 const SSE_HEARTBEAT_MS = 25_000
 const MAX_SSE_CLIENTS = 16
 const MAX_MEDIA_STREAMS = 8
-const PROXY_LOCK_GRACE_MS = 3_000
+const PROXY_LOCK_GRACE_MS = 15_000
+const TIZEN_STOP_GRACE_MS = 4_000
+const TIZEN_START_RESERVATION_MS = 15_000
 const PROXY_LOCK_ACQUIRE_TIMEOUT_MS = 8_000
 const MEDIA_ACTIVITY_VOD_GRACE_MS = 15_000
 const MEDIA_ACTIVITY_LIVE_GRACE_MS = 2_000
@@ -490,20 +492,20 @@ export class RemoteServer {
   private opChain: Promise<void> = Promise.resolve()
 
   /** Ref-counted ConnectionLock lease & abort handles for VLC remote stream proxying. */
-  private proxyLockToken: LockToken | null = null
-  private proxyLockAcquiring: Promise<LockToken | null> | null = null
+  /** Unified ConnectionLock lease shared by remote /media/ proxy, remote HLS and active Samsung TV playback. */
+  private remoteLockToken: LockToken | null = null
+  private remoteLockAcquiring: Promise<LockToken | null> | null = null
+  private remoteLockCancel: (() => void) | null = null
+  private remoteLockReleaseTimer: ReturnType<typeof setTimeout> | null = null
+  private remoteLockGeneration = 0
+  private tizenRemoteReserveUntil = 0
+  private tizenRemoteReserveTimer: ReturnType<typeof setTimeout> | null = null
+
   private proxyActiveStreams = 0
-  private proxyReleaseTimer: ReturnType<typeof setTimeout> | null = null
-  private proxyGeneration = 0
   private activeProxyAborts = new Set<AbortController>()
 
-  /** On-demand ffmpeg HLS session manager (built-in iPhone Safari player). */
+  /** On-demand ffmpeg HLS session manager (built-in iPhone Safari / Tizen fallback player). */
   private hlsManager: HlsTranscodeManager
-  private hlsLockToken: LockToken | null = null
-  private hlsLockAcquiring = false
-  private hlsLockCancel: (() => void) | null = null
-  private proxyLockCancel: (() => void) | null = null
-  private hlsGeneration = 0
   private hlsMediaKey: string | null = null
   private hlsPositionSecs: number | null = null
   private hlsDurationSecs: number | null = null
@@ -541,6 +543,7 @@ export class RemoteServer {
             this.hlsMediaKey = null
             this.hlsPositionSecs = null
             this.hlsDurationSecs = null
+            this.scheduleRemoteLockRelease(0)
           }
           this.emitStatusIfChanged()
         }
@@ -601,9 +604,10 @@ export class RemoteServer {
     this.cachedQrForUrl = null
     this.closeAllSse()
     this.resetTizenBridge()
-    this.abortAllProxies()
+    this.abortAllProxies(false)
     this.clearMediaEntries('all')
-    this.stopAllHls()
+    this.stopAllHls(false)
+    this.forceReleaseRemoteLock()
     this.deps?.log('info', 'Télécommande téléphone : QR code régénéré (appareils déconnectés)')
     this.emitStatus()
     return this.getStatus()
@@ -630,20 +634,19 @@ export class RemoteServer {
         st.state === 'playing' ||
         st.state === 'paused')
     ) {
-      if (
-        this.proxyLockToken !== null ||
-        this.proxyLockAcquiring !== null ||
-        this.activeProxyAborts.size > 0
-      ) {
-        this.abortAllProxies()
+      if (this.activeProxyAborts.size > 0 || this.proxyActiveStreams > 0) {
+        this.abortAllProxies(false)
       }
       // Only stop remote HLS sessions on TV stream start — local Bibliothèque HLS uses 0 provider connection!
+      if (this.hlsManager.hasActiveRemoteSession()) {
+        this.stopAllHls(false)
+      }
       if (
-        this.hlsManager.hasActiveRemoteSession() ||
-        this.hlsLockToken !== null ||
-        this.hlsLockAcquiring
+        this.remoteLockToken !== null ||
+        this.remoteLockAcquiring !== null ||
+        this.tizenRemoteReserveUntil > 0
       ) {
-        this.stopAllHls()
+        this.forceReleaseRemoteLock()
       }
     }
     if (this.sseClients.size === 0) return
@@ -985,15 +988,9 @@ export class RemoteServer {
     }
     this.closeAllSse()
     this.resetTizenBridge()
-    this.abortAllProxies()
-    this.hlsGeneration++
-    this.hlsLockAcquiring = false
-    this.hlsLockCancel?.()
-    this.hlsLockCancel = null
+    this.abortAllProxies(false)
     this.hlsManager.disposeForShutdown()
-    const tok = this.hlsLockToken
-    this.hlsLockToken = null
-    if (tok) this.deps?.streamLock?.release(tok)
+    this.forceReleaseRemoteLock()
     this.activeMediaRequests.clear()
     this.clearMediaEntries('all', true)
     this.hlsMediaKey = null
@@ -1020,8 +1017,9 @@ export class RemoteServer {
     }
     this.closeAllSse()
     this.resetTizenBridge()
-    this.abortAllProxies()
-    this.stopAllHls()
+    this.abortAllProxies(false)
+    this.stopAllHls(false)
+    this.forceReleaseRemoteLock()
     this.activeMediaRequests.clear()
     this.clearMediaEntries('all')
     this.hlsMediaKey = null
@@ -1113,10 +1111,13 @@ export class RemoteServer {
       if (!this.isTizenOnline()) {
         this.tizenPlayer = { ...IDLE_TIZEN_PLAYER }
         this.tizenCommands = []
+        this.clearTizenReservation()
+        this.scheduleRemoteLockRelease(0)
         this.broadcastTizenIfChanged()
       }
     }, TIZEN_OFFLINE_TTL_MS + 500)
     this.tizenOfflineTimer.unref?.()
+    this.syncTizenRemoteLock()
     this.broadcastTizenIfChanged()
   }
 
@@ -1128,6 +1129,8 @@ export class RemoteServer {
     this.tizenLastSeenAt = null
     this.tizenPlayer = { ...IDLE_TIZEN_PLAYER }
     this.tizenCommands = []
+    this.clearTizenReservation()
+    this.scheduleRemoteLockRelease(0)
     this.resolveTizenWaiter([])
     this.broadcastTizenIfChanged()
   }
@@ -2126,6 +2129,11 @@ export class RemoteServer {
         }
       }
       const isTizen = body.client === 'tizen'
+      if (isTizen && !local) {
+        // Reserve the single IPTV connection BEFORE Samsung AVPlay even opens /media/,
+        // so DownloadManager yields immediately instead of triggering an HTTP 429 on startup.
+        this.reserveForTizenStart(deps)
+      }
       const mediaToken = signMediaToken(pairingToken, {
         type,
         id,
@@ -2224,7 +2232,8 @@ export class RemoteServer {
       if (local && desc.localPath) {
         source = desc.localPath
         // Local HLS uses 0 provider connection, so only stop any previous HLS session.
-        this.stopAllHls()
+        this.stopAllHls(false)
+        this.scheduleRemoteLockRelease(0)
       } else {
         if (!desc.remote || !deps.resolveMediaStream) {
           throw { status: 503, message: 'Lecture sur téléphone non disponible.' } satisfies HttpError
@@ -2232,18 +2241,14 @@ export class RemoteServer {
         if (this.isExternalPlaybackBusy(deps)) {
           throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
         }
-        // Release any previous phone remote playback (HLS or VLC proxy) before acquiring for the new stream.
-        this.stopAllHls()
-        this.abortAllProxies()
+        // Stop old HLS / abort old proxy sockets WITHOUT releasing the unified remoteLockToken,
+        // eliminating the race window where DownloadManager could steal the connection mid-fallback!
+        this.stopAllHls(false)
+        this.abortAllProxies(false)
 
-        const lockTok = await this.acquireHlsLock(deps)
-        if (lockTok) {
-          onReleaseLock = () => {
-            if (this.hlsLockToken === lockTok) {
-              this.hlsLockToken = null
-              deps.streamLock?.release(lockTok)
-            }
-          }
+        await this.acquireRemoteLock(deps)
+        onReleaseLock = () => {
+          this.scheduleRemoteLockRelease(0)
         }
         try {
           const target = deps.resolveMediaStream(desc.remote)
@@ -2311,19 +2316,17 @@ export class RemoteServer {
     if (method === 'POST' && path === '/api/hls/stop') {
       const body = await readJsonBody(req)
       const sid = typeof body.sessionId === 'string' ? body.sessionId : undefined
-      const stopped = sid ? this.hlsManager.stop(sid) : (this.stopAllHls(), true)
+      const stopped = sid ? this.hlsManager.stop(sid) : (this.stopAllHls(false), true)
       if (stopped && !this.hlsManager.getActiveSession()) {
         this.hlsMediaKey = null
         this.hlsPositionSecs = null
         this.hlsDurationSecs = null
         setSystemKeepAwake('remote-hls', false)
       }
-      if (stopped && this.hlsLockToken && !this.hlsManager.hasActiveRemoteSession()) {
-        const tok = this.hlsLockToken
-        this.hlsLockToken = null
-        deps.streamLock?.release(tok)
+      if (stopped) {
+        this.scheduleRemoteLockRelease(0)
+        this.emitStatusIfChanged()
       }
-      if (stopped) this.emitStatusIfChanged()
       sendJson(res, 200, { ok: true, stopped })
       return
     }
@@ -2829,15 +2832,68 @@ export class RemoteServer {
     throw { status: 400, message: 'Type de média invalide.' } satisfies HttpError
   }
 
-  private abortAllProxies(): void {
-    this.proxyGeneration++
-    this.proxyLockAcquiring = null
-    this.proxyLockCancel?.()
-    this.proxyLockCancel = null
-    if (this.proxyReleaseTimer) {
-      clearTimeout(this.proxyReleaseTimer)
-      this.proxyReleaseTimer = null
+  private needsRemoteLock(now = Date.now()): boolean {
+    if (this.proxyActiveStreams > 0) return true
+    if (this.hlsManager.hasActiveRemoteSession()) return true
+    if (this.isTizenOnline(now) && this.tizenPlayer.active && !this.tizenPlayer.local) return true
+    if (this.tizenRemoteReserveUntil > now) return true
+    return false
+  }
+
+  private clearTizenReservation(): void {
+    this.tizenRemoteReserveUntil = 0
+    if (this.tizenRemoteReserveTimer) {
+      clearTimeout(this.tizenRemoteReserveTimer)
+      this.tizenRemoteReserveTimer = null
     }
+  }
+
+  private reserveForTizenStart(deps: RemoteServerDeps): void {
+    this.tizenRemoteReserveUntil = Date.now() + TIZEN_START_RESERVATION_MS
+    if (this.tizenRemoteReserveTimer) clearTimeout(this.tizenRemoteReserveTimer)
+    this.tizenRemoteReserveTimer = setTimeout(() => {
+      this.tizenRemoteReserveTimer = null
+      this.tizenRemoteReserveUntil = 0
+      this.scheduleRemoteLockRelease(0)
+    }, TIZEN_START_RESERVATION_MS + 100)
+    this.tizenRemoteReserveTimer.unref?.()
+    if (deps.streamLock && !this.remoteLockToken && !this.remoteLockAcquiring && !this.isExternalPlaybackBusy(deps)) {
+      void this.acquireRemoteLock(deps).catch(() => undefined)
+    } else if (this.remoteLockReleaseTimer) {
+      clearTimeout(this.remoteLockReleaseTimer)
+      this.remoteLockReleaseTimer = null
+    }
+  }
+
+  private syncTizenRemoteLock(): void {
+    const deps = this.deps
+    if (!deps?.streamLock) return
+    if (this.isTizenOnline() && this.tizenPlayer.active && !this.tizenPlayer.local) {
+      // Active remote Samsung TV playback: hold ConnectionLock continuously (even across
+      // AVPlay buffer/Range gaps and pauses) so downloads never steal the IPTV connection!
+      this.clearTizenReservation()
+      if (this.remoteLockReleaseTimer) {
+        clearTimeout(this.remoteLockReleaseTimer)
+        this.remoteLockReleaseTimer = null
+      }
+      if (!this.remoteLockToken && !this.remoteLockAcquiring && !this.isExternalPlaybackBusy(deps)) {
+        void this.acquireRemoteLock(deps).catch(() => undefined)
+      }
+      return
+    }
+    if (this.tizenPlayer.active && this.tizenPlayer.local) {
+      // Confirmed local file playback: release any startup reservation immediately.
+      this.clearTizenReservation()
+      this.scheduleRemoteLockRelease(0)
+      return
+    }
+    // TV became idle (stopped or finished episode): release after short grace unless still needed.
+    if (this.remoteLockToken && !this.needsRemoteLock()) {
+      this.scheduleRemoteLockRelease(TIZEN_STOP_GRACE_MS)
+    }
+  }
+
+  private abortAllProxies(releaseLock = true): void {
     for (const ctrl of this.activeProxyAborts) {
       try {
         ctrl.abort()
@@ -2847,91 +2903,69 @@ export class RemoteServer {
     }
     this.activeProxyAborts.clear()
     this.proxyActiveStreams = 0
-    const tok = this.proxyLockToken
-    this.proxyLockToken = null
-    if (tok) {
-      this.deps?.streamLock?.release(tok)
-    }
     this.clearMediaEntries('remote')
+    if (releaseLock) {
+      this.forceReleaseRemoteLock()
+    }
   }
 
-  private stopAllHls(): void {
-    this.hlsGeneration++
-    this.hlsLockAcquiring = false
-    this.hlsLockCancel?.()
-    this.hlsLockCancel = null
+  private stopAllHls(releaseLock = true): void {
     this.hlsMediaKey = null
     this.hlsPositionSecs = null
     this.hlsDurationSecs = null
     this.hlsManager.stopAll()
     setSystemKeepAwake('remote-hls', false)
-    const tok = this.hlsLockToken
-    this.hlsLockToken = null
-    if (tok) {
-      this.deps?.streamLock?.release(tok)
+    if (releaseLock) {
+      this.scheduleRemoteLockRelease(0)
     }
     this.emitStatusIfChanged()
   }
 
-  private async acquireHlsLock(deps: RemoteServerDeps): Promise<LockToken | null> {
-    if (!deps.streamLock) return null
-    if (this.isExternalPlaybackBusy(deps)) {
-      throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
+  private forceReleaseRemoteLock(): void {
+    this.remoteLockGeneration++
+    this.clearTizenReservation()
+    if (this.remoteLockReleaseTimer) {
+      clearTimeout(this.remoteLockReleaseTimer)
+      this.remoteLockReleaseTimer = null
     }
-    const gen = this.hlsGeneration
-    const lock = deps.streamLock
-    this.hlsLockAcquiring = true
-    let timedOut = false
-    let timer: ReturnType<typeof setTimeout> | null = null
-    let resolveWait: ((v: null) => void) | null = null
-    this.hlsLockCancel = () => {
-      timedOut = true
-      if (timer) {
-        clearTimeout(timer)
-        timer = null
-      }
-      resolveWait?.(null)
+    this.remoteLockAcquiring = null
+    this.remoteLockCancel?.()
+    this.remoteLockCancel = null
+    const tok = this.remoteLockToken
+    this.remoteLockToken = null
+    if (tok) {
+      this.deps?.streamLock?.release(tok)
     }
-    try {
-      const rawAcquire = lock
-        .acquire()
-        .then(
-          (tok) => {
-            if (timedOut || gen !== this.hlsGeneration) {
-              lock.release(tok)
-              return null
-            }
-            return tok
-          },
-          () => null
-        )
-        .finally(() => {
-          if (timer) {
-            clearTimeout(timer)
-            timer = null
-          }
-        })
-      const timeoutP = new Promise<null>((resolve) => {
-        resolveWait = resolve
-        timer = setTimeout(() => {
-          timedOut = true
-          resolve(null)
-        }, PROXY_LOCK_ACQUIRE_TIMEOUT_MS)
-        timer.unref?.()
-      })
-      const tok = await Promise.race([rawAcquire, timeoutP])
-      if (!tok || gen !== this.hlsGeneration) {
-        if (tok) lock.release(tok)
-        throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
+  }
+
+  private scheduleRemoteLockRelease(graceMs: number): void {
+    if (this.needsRemoteLock()) {
+      if (this.remoteLockReleaseTimer) {
+        clearTimeout(this.remoteLockReleaseTimer)
+        this.remoteLockReleaseTimer = null
       }
-      this.hlsLockToken = tok
-      return tok
-    } finally {
-      if (gen === this.hlsGeneration) {
-        this.hlsLockAcquiring = false
-        this.hlsLockCancel = null
-      }
+      return
     }
+    if (!this.remoteLockToken) return
+    if (this.remoteLockReleaseTimer) {
+      clearTimeout(this.remoteLockReleaseTimer)
+      this.remoteLockReleaseTimer = null
+    }
+    if (graceMs <= 0) {
+      const tok = this.remoteLockToken
+      this.remoteLockToken = null
+      if (tok) this.deps?.streamLock?.release(tok)
+      return
+    }
+    const gen = this.remoteLockGeneration
+    this.remoteLockReleaseTimer = setTimeout(() => {
+      this.remoteLockReleaseTimer = null
+      if (gen !== this.remoteLockGeneration || this.needsRemoteLock()) return
+      const tok = this.remoteLockToken
+      this.remoteLockToken = null
+      if (tok) this.deps?.streamLock?.release(tok)
+    }, graceMs)
+    this.remoteLockReleaseTimer.unref?.()
   }
 
   private isExternalPlaybackBusy(deps: RemoteServerDeps): boolean {
@@ -2947,10 +2981,8 @@ export class RemoteServer {
     }
     if (
       deps.streamLock &&
-      !this.proxyLockToken &&
-      !this.proxyLockAcquiring &&
-      !this.hlsLockToken &&
-      !this.hlsLockAcquiring &&
+      !this.remoteLockToken &&
+      !this.remoteLockAcquiring &&
       deps.streamLock.current() === 'playback'
     ) {
       return true
@@ -2958,26 +2990,25 @@ export class RemoteServer {
     return false
   }
 
-  private async acquireProxyLease(deps: RemoteServerDeps): Promise<number> {
+  private async acquireRemoteLock(deps: RemoteServerDeps): Promise<number> {
     if (this.isExternalPlaybackBusy(deps)) {
       throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
     }
-    if (this.proxyReleaseTimer) {
-      clearTimeout(this.proxyReleaseTimer)
-      this.proxyReleaseTimer = null
+    if (this.remoteLockReleaseTimer) {
+      clearTimeout(this.remoteLockReleaseTimer)
+      this.remoteLockReleaseTimer = null
     }
-    const gen = this.proxyGeneration
-    if (!deps.streamLock || this.proxyLockToken) {
-      this.proxyActiveStreams++
+    const gen = this.remoteLockGeneration
+    if (!deps.streamLock || this.remoteLockToken) {
       return gen
     }
 
-    if (!this.proxyLockAcquiring) {
+    if (!this.remoteLockAcquiring) {
       const lock = deps.streamLock
       let timedOut = false
       let timer: ReturnType<typeof setTimeout> | null = null
       let resolveWait: ((v: null) => void) | null = null
-      this.proxyLockCancel = () => {
+      this.remoteLockCancel = () => {
         timedOut = true
         if (timer) {
           clearTimeout(timer)
@@ -2989,7 +3020,7 @@ export class RemoteServer {
         .acquire()
         .then(
           (tok) => {
-            if (timedOut || gen !== this.proxyGeneration) {
+            if (timedOut || gen !== this.remoteLockGeneration) {
               lock.release(tok)
               return null
             }
@@ -3013,47 +3044,31 @@ export class RemoteServer {
       })
       const acquiring = Promise.race([rawAcquire, timeoutP])
         .then((tok) => {
-          if (tok && gen === this.proxyGeneration) {
-            this.proxyLockToken = tok
+          if (tok && gen === this.remoteLockGeneration) {
+            this.remoteLockToken = tok
             return tok
           }
           if (tok) lock.release(tok)
           return null
         })
         .finally(() => {
-          if (this.proxyLockAcquiring === acquiring) {
-            this.proxyLockAcquiring = null
-            this.proxyLockCancel = null
+          if (this.remoteLockAcquiring === acquiring) {
+            this.remoteLockAcquiring = null
+            this.remoteLockCancel = null
           }
         })
-      this.proxyLockAcquiring = acquiring
+      this.remoteLockAcquiring = acquiring
     }
 
-    const tok = await this.proxyLockAcquiring
-    if (!tok || gen !== this.proxyGeneration) {
+    const tok = await this.remoteLockAcquiring
+    if (!tok || gen !== this.remoteLockGeneration) {
       throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
     }
-    if (this.proxyReleaseTimer) {
-      clearTimeout(this.proxyReleaseTimer)
-      this.proxyReleaseTimer = null
+    if (this.remoteLockReleaseTimer) {
+      clearTimeout(this.remoteLockReleaseTimer)
+      this.remoteLockReleaseTimer = null
     }
-    this.proxyActiveStreams++
     return gen
-  }
-
-  private releaseProxyLease(deps: RemoteServerDeps, leaseGen: number): void {
-    if (leaseGen !== this.proxyGeneration) return
-    this.proxyActiveStreams = Math.max(0, this.proxyActiveStreams - 1)
-    if (this.proxyActiveStreams > 0 || !this.proxyLockToken) return
-    if (this.proxyReleaseTimer) clearTimeout(this.proxyReleaseTimer)
-    this.proxyReleaseTimer = setTimeout(() => {
-      this.proxyReleaseTimer = null
-      if (this.proxyActiveStreams > 0 || leaseGen !== this.proxyGeneration) return
-      const tok = this.proxyLockToken
-      this.proxyLockToken = null
-      if (tok) deps.streamLock?.release(tok)
-    }, PROXY_LOCK_GRACE_MS)
-    this.proxyReleaseTimer.unref?.()
   }
 
   private async resolveMediaDescriptor(
@@ -3207,20 +3222,21 @@ export class RemoteServer {
       return
     }
 
-    // If an older phone remote HLS session holds or is acquiring the lock, release it so VLC can take over.
-    if (this.hlsManager.hasActiveRemoteSession() || this.hlsLockToken || this.hlsLockAcquiring) {
-      this.stopAllHls()
+    // Stop any older remote HLS session WITHOUT releasing the unified remoteLockToken.
+    if (this.hlsManager.hasActiveRemoteSession()) {
+      this.stopAllHls(false)
     }
 
     let leaseGen: number
     try {
-      leaseGen = await this.acquireProxyLease(deps)
+      leaseGen = await this.acquireRemoteLock(deps)
     } catch (e) {
       if (isHttpError(e)) sendJson(res, e.status, { error: e.message })
       else sendJson(res, 409, { error: TV_BUSY_MSG })
       return
     }
 
+    this.proxyActiveStreams++
     const abortController = new AbortController()
     const reqTag = Symbol('proxy-media')
     this.activeProxyAborts.add(abortController)
@@ -3252,7 +3268,10 @@ export class RemoteServer {
       this.activeProxyAborts.delete(abortController)
       this.activeMediaRequests.delete(reqTag)
       if (this.activeMediaRequests.size === 0) setSystemKeepAwake('remote-media', false)
-      this.releaseProxyLease(deps, leaseGen)
+      if (leaseGen === this.remoteLockGeneration) {
+        this.proxyActiveStreams = Math.max(0, this.proxyActiveStreams - 1)
+        this.scheduleRemoteLockRelease(PROXY_LOCK_GRACE_MS)
+      }
     }
   }
 

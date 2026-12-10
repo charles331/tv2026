@@ -85,6 +85,9 @@ interface ActiveHlsSession {
   proc: ChildProcess
   lastAccessAt: number
   exited: boolean
+  exitCode: number | null
+  stopping: boolean
+  started: boolean
   lockReleased: boolean
   onReleaseLock?: () => void
 }
@@ -173,7 +176,16 @@ export function buildFfmpegHlsArgs(opts: {
       const ref = sanitizeHttpHeaderValue(opts.referrer)
       if (ref) args.push('-headers', `Referer: ${ref}\r\n`)
     }
-    args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5')
+    args.push(
+      '-reconnect',
+      '1',
+      '-reconnect_streamed',
+      '1',
+      '-reconnect_on_network_error',
+      '1',
+      '-reconnect_delay_max',
+      '5'
+    )
   }
 
   if (!opts.live) {
@@ -487,12 +499,23 @@ export class HlsTranscodeManager {
       proc,
       lastAccessAt: Date.now(),
       exited: false,
+      exitCode: null,
+      stopping: false,
+      started: false,
       lockReleased: false,
       onReleaseLock: releaseLockOnce
     }
 
-    proc.once('exit', () => {
+    proc.once('exit', (code, signal) => {
       session.exited = true
+      session.exitCode = code
+      if (!session.stopping && code !== 0 && session.started) {
+        const detail = stderrLines.slice(-2).join(' ').slice(0, 180)
+        this.log?.(
+          'warn',
+          `Télécommande HLS interrompue (${code != null ? `code ${code}` : String(signal ?? 'erreur')}${detail ? ` : ${detail}` : ''})`
+        )
+      }
       if (!session.lockReleased) {
         session.lockReleased = true
         session.onReleaseLock?.()
@@ -506,6 +529,7 @@ export class HlsTranscodeManager {
     })
     proc.once('error', () => {
       session.exited = true
+      session.exitCode = -1
       if (!session.lockReleased) {
         session.lockReleased = true
         session.onReleaseLock?.()
@@ -523,6 +547,7 @@ export class HlsTranscodeManager {
 
     try {
       await this.waitForFirstSegment(session, myGen, stderrLines)
+      session.started = true
     } catch (e) {
       if (this.active === session) {
         this.destroySession(session)
@@ -559,6 +584,7 @@ export class HlsTranscodeManager {
     const cur = this.active
     this.active = null
     if (!cur) return
+    cur.stopping = true
     if (!cur.lockReleased) {
       cur.lockReleased = true
       cur.onReleaseLock?.()
@@ -666,6 +692,7 @@ export class HlsTranscodeManager {
   }
 
   private destroySession(session: ActiveHlsSession): void {
+    session.stopping = true
     if (!session.lockReleased) {
       session.lockReleased = true
       session.onReleaseLock?.()
@@ -705,6 +732,16 @@ export class HlsTranscodeManager {
     while (Date.now() < deadline) {
       if (myGen !== this.generation || this.active !== session) {
         throw new Error('Session interrompue.')
+      }
+      if (session.exited && session.exitCode !== 0) {
+        const detail = stderrLines.slice(-2).join(' ').slice(0, 180)
+        if (detail) {
+          this.log?.('warn', `Télécommande Safari HLS (ffmpeg) : ${detail}`)
+        }
+        if (!session.info.local) {
+          throw new Error('Flux indisponible auprès du fournisseur.')
+        }
+        throw new Error('Échec de la préparation vidéo (ffmpeg).')
       }
       try {
         const text = await readFile(manifestPath, 'utf8')
