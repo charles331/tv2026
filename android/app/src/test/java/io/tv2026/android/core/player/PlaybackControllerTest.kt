@@ -1,0 +1,191 @@
+package io.tv2026.android.core.player
+
+import android.view.View
+import android.view.ViewGroup
+import io.tv2026.android.core.connection.ConnectionLock
+import io.tv2026.android.core.connection.LockHolder
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private class FakeEngine : PlayerEngine {
+    val opens = mutableListOf<Pair<MediaSource, Long>>()
+    var stops = 0
+    private val _s = MutableStateFlow(EngineSnapshot())
+    override val snapshot: StateFlow<EngineSnapshot> = _s
+    fun emit(f: (EngineSnapshot) -> EngineSnapshot) = _s.update(f)
+
+    override fun createVideoView(parent: ViewGroup): View = throw UnsupportedOperationException()
+    override fun attach(view: View) = Unit
+    override fun detach() = Unit
+    override fun open(source: MediaSource, startMs: Long) {
+        opens += source to startMs
+        _s.value = EngineSnapshot(state = EngineState.OPENING)
+    }
+    override fun play() = emit { it.copy(state = EngineState.PLAYING) }
+    override fun pause() = emit { it.copy(state = EngineState.PAUSED) }
+    override fun seekTo(ms: Long) = emit { it.copy(positionMs = ms) }
+    override fun stop() { stops++; emit { it.copy(state = EngineState.IDLE) } }
+    override fun selectAudio(trackId: Int) = Unit
+    override fun selectSubtitle(trackId: Int) = Unit
+    override fun setScale(scale: VideoScale) = Unit
+    override fun release() = Unit
+}
+
+private class MemProgress : ProgressStore {
+    val saved = mutableMapOf<Long, Pair<Long, Long>>()
+    override suspend fun get(req: PlayRequest) = saved[req.id]?.first
+    override suspend fun save(req: PlayRequest, positionMs: Long, durationMs: Long) { saved[req.id] = positionMs to durationMs }
+    override suspend fun clear(req: PlayRequest) { saved.remove(req.id) }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PlaybackControllerTest {
+    private val movie = PlayRequest(PlayKind.MOVIE, 42, "mkv", "Film")
+    private val live = PlayRequest(PlayKind.LIVE, 7, "ts", "TF")
+    private val engine = FakeEngine()
+    private val lock = ConnectionLock()
+    private val progress = MemProgress()
+
+    private fun TestScope.controller() = PlaybackController(
+        engine, lock, progress,
+        resolveUrl = { "http://p/${it.kind}/u/p/${it.id}" },
+        scope = backgroundScope,
+    )
+
+    private fun playingAt(pos: Long, dur: Long = 6_000_000) =
+        engine.emit { it.copy(state = EngineState.PLAYING, positionMs = pos, durationMs = dur, seekable = true) }
+
+    @Test
+    fun open_takesPlaybackLock_andClose_releasesAndSaves() = runTest {
+        val c = controller()
+        c.open(movie); runCurrent()
+        assertEquals(LockHolder.PLAYBACK, lock.current())
+        assertEquals(1, engine.opens.size)
+        assertEquals(0L, engine.opens[0].second)
+        playingAt(120_000); runCurrent()
+        assertEquals(Phase.ACTIVE, c.state.value.phase)
+        c.close(); runCurrent()
+        assertFalse(lock.isBusy())
+        assertEquals(120_000L, progress.saved[42]?.first)
+    }
+
+    @Test
+    fun open_resumesFromSavedPosition() = runTest {
+        progress.saved[42] = 600_000L to 6_000_000L
+        val c = controller()
+        c.open(movie); runCurrent()
+        assertEquals(600_000L, engine.opens.single().second)
+        assertEquals(600_000L, c.state.value.resumedFromMs)
+    }
+
+    @Test
+    fun waitsForBusyConnection_andPreemptsDownload() = runTest {
+        val preempted = mutableListOf<LockHolder>()
+        lock.onPreemptRequested { preempted += it }
+        val dl = lock.acquire(LockHolder.DOWNLOAD)
+        val c = controller()
+        c.open(movie); runCurrent()
+        assertEquals(Phase.WAITING_CONNECTION, c.state.value.phase)
+        assertEquals(listOf(LockHolder.DOWNLOAD), preempted)
+        assertTrue(engine.opens.isEmpty())
+        lock.release(dl); runCurrent()
+        assertEquals(1, engine.opens.size)
+        assertEquals(LockHolder.PLAYBACK, lock.current())
+    }
+
+    @Test
+    fun vodError_reconnectsAtLastPosition_thenFailsAndReleases() = runTest {
+        val c = controller()
+        c.open(movie); runCurrent()
+        playingAt(300_000); runCurrent()
+        repeat(PlaybackController.MAX_RECONNECTS) { i ->
+            engine.emit { it.copy(state = EngineState.ERROR) }; runCurrent()
+            assertEquals(Phase.RECONNECTING, c.state.value.phase)
+            advanceTimeBy(PlaybackController.RECONNECT_DELAY_MS * (i + 1) + 1); runCurrent()
+            assertEquals(300_000L, engine.opens.last().second)
+        }
+        assertEquals(1 + PlaybackController.MAX_RECONNECTS, engine.opens.size)
+        assertTrue(lock.isBusy()) // still ours while retrying
+        engine.emit { it.copy(state = EngineState.ERROR) }; runCurrent()
+        assertEquals(Phase.FAILED, c.state.value.phase)
+        assertFalse(lock.isBusy())
+    }
+
+    @Test
+    fun repeatedErrorSnapshots_triggerOneReconnect() = runTest {
+        val c = controller()
+        c.open(movie); runCurrent()
+        engine.emit { it.copy(state = EngineState.ERROR) }; runCurrent()
+        engine.emit { it.copy(state = EngineState.ERROR, positionMs = 5) }; runCurrent()
+        assertEquals(1, c.state.value.reconnectAttempt)
+    }
+
+    @Test
+    fun liveEndOfStream_isReconnectedFromLiveEdge() = runTest {
+        val c = controller()
+        c.open(live); runCurrent()
+        engine.emit { it.copy(state = EngineState.PLAYING, positionMs = 90_000) }; runCurrent()
+        engine.emit { it.copy(state = EngineState.ENDED) }; runCurrent()
+        assertEquals(Phase.RECONNECTING, c.state.value.phase)
+        advanceTimeBy(PlaybackController.RECONNECT_DELAY_MS + 1); runCurrent()
+        assertEquals(0L, engine.opens.last().second)
+        assertTrue(engine.opens.last().first.isLive)
+    }
+
+    @Test
+    fun vodEnd_clearsProgress_andReleasesLock() = runTest {
+        progress.saved[42] = 600_000L to 6_000_000L
+        val c = controller()
+        c.open(movie); runCurrent()
+        engine.emit { it.copy(state = EngineState.ENDED) }; runCurrent()
+        assertEquals(Phase.ENDED, c.state.value.phase)
+        assertNull(progress.saved[42])
+        assertFalse(lock.isBusy())
+    }
+
+    @Test
+    fun progressRules_shortNotSaved_nearEndCleared_periodicSave() = runTest {
+        val c = controller()
+        c.open(movie); runCurrent()
+        playingAt(10_000); runCurrent()
+        advanceTimeBy(PlaybackController.SAVE_EVERY_MS + 1); runCurrent()
+        assertNull(progress.saved[42]) // < 30 s
+        playingAt(2_000_000); runCurrent()
+        advanceTimeBy(PlaybackController.SAVE_EVERY_MS + 1); runCurrent()
+        assertEquals(2_000_000L, progress.saved[42]?.first)
+        playingAt(5_900_000); runCurrent() // 98 %
+        c.close(); runCurrent()
+        assertNull(progress.saved[42])
+    }
+
+    @Test
+    fun openingAnotherTitle_releasesThenReacquires() = runTest {
+        val c = controller()
+        c.open(movie); runCurrent()
+        c.open(live); runCurrent()
+        assertEquals(2, engine.opens.size)
+        assertTrue(engine.stops >= 1)
+        assertEquals(LockHolder.PLAYBACK, lock.current())
+        c.close(); runCurrent()
+        assertFalse(lock.isBusy())
+    }
+
+    @Test
+    fun urlFailure_failsWithoutTakingLock() = runTest {
+        val c = PlaybackController(engine, lock, progress, resolveUrl = { error("no creds") }, scope = backgroundScope)
+        c.open(movie); runCurrent()
+        assertEquals(Phase.FAILED, c.state.value.phase)
+        assertFalse(lock.isBusy())
+    }
+}

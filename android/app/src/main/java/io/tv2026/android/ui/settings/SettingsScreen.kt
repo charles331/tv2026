@@ -1,0 +1,220 @@
+package io.tv2026.android.ui.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.tv2026.android.core.data.CatalogRepository
+import io.tv2026.android.core.model.AccountInfo
+import io.tv2026.android.core.model.XtreamCredentials
+import io.tv2026.android.ui.common.appContainer
+import io.tv2026.android.ui.common.factory
+import io.tv2026.android.ui.common.userMessage
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Date
+
+data class SettingsUiState(
+    val busy: String? = null,
+    val account: AccountInfo? = null,
+    val message: String? = null,
+    val error: String? = null,
+)
+
+class SettingsViewModel(private val repo: CatalogRepository) : ViewModel() {
+    val credentials = repo.credentials
+    val vodCount = repo.vodCount()
+    val seriesCount = repo.seriesCount()
+    val liveCount = repo.liveCount()
+
+    private val _state = MutableStateFlow(SettingsUiState())
+    val state: StateFlow<SettingsUiState> = _state.asStateFlow()
+
+    private fun run(label: String, block: suspend () -> Unit) {
+        if (_state.value.busy != null) return
+        _state.update { it.copy(busy = label, error = null, message = null) }
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.userMessage()) }
+            } finally {
+                _state.update { it.copy(busy = null) }
+            }
+        }
+    }
+
+    fun save(baseUrl: String, username: String, password: String) = run("Vérification…") {
+        val info = repo.saveCredentials(XtreamCredentials(normalizeUrl(baseUrl), username.trim(), password))
+        _state.update { it.copy(account = info, message = "Connexion réussie. Lancez « Tout mettre à jour ».") }
+    }
+
+    fun test() = run("Test de la connexion…") {
+        val info = repo.testConnection()
+        _state.update { it.copy(account = info, message = "Connexion OK.") }
+    }
+
+    fun refreshAll() = run("Mise à jour…") {
+        _state.update { it.copy(busy = "Films…") }
+        val vod = repo.refreshVod()
+        _state.update { it.copy(busy = "Séries…") }
+        val series = repo.refreshSeries()
+        _state.update { it.copy(busy = "Direct…") }
+        val live = repo.refreshLive()
+        _state.update {
+            it.copy(message = "${vod.items} films, ${series.items} séries, ${live.items} chaînes mis à jour.")
+        }
+    }
+
+    fun signOut() {
+        repo.clearCredentials()
+        _state.value = SettingsUiState(message = "Identifiants supprimés.")
+    }
+
+    private fun normalizeUrl(raw: String): String {
+        val t = raw.trim().trimEnd('/')
+        return if (t.startsWith("http://", true) || t.startsWith("https://", true)) t else "http://$t"
+    }
+}
+
+@Composable
+fun SettingsScreen() {
+    val container = appContainer()
+    val vm: SettingsViewModel = viewModel(factory = factory { SettingsViewModel(container.catalog) })
+    val creds by vm.credentials.collectAsStateWithLifecycle()
+    val state by vm.state.collectAsStateWithLifecycle()
+    val vod by vm.vodCount.collectAsStateWithLifecycle(0)
+    val series by vm.seriesCount.collectAsStateWithLifecycle(0)
+    val live by vm.liveCount.collectAsStateWithLifecycle(0)
+
+    var baseUrl by rememberSaveable(creds.baseUrl) { mutableStateOf(creds.baseUrl ?: "") }
+    var username by rememberSaveable(creds.username) { mutableStateOf(creds.username ?: "") }
+    var password by rememberSaveable { mutableStateOf("") }
+    val busy = state.busy != null
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text("Réglages", style = MaterialTheme.typography.headlineSmall)
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Fournisseur Xtream Codes", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(
+                    baseUrl, { baseUrl = it }, Modifier.fillMaxWidth(),
+                    label = { Text("URL du serveur (ex. http://panel.exemple:8080)") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), enabled = !busy,
+                )
+                OutlinedTextField(
+                    username, { username = it }, Modifier.fillMaxWidth(),
+                    label = { Text("Nom d'utilisateur") }, singleLine = true, enabled = !busy,
+                )
+                OutlinedTextField(
+                    password, { password = it }, Modifier.fillMaxWidth(),
+                    label = { Text("Mot de passe") },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), enabled = !busy,
+                )
+                Text(
+                    "Le mot de passe est chiffré sur l'appareil (Android Keystore).",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val canSave = baseUrl.isNotBlank() && username.isNotBlank() && password.isNotEmpty()
+                    Button(onClick = { vm.save(baseUrl, username, password); password = "" }, enabled = !busy && canSave) {
+                        Text("Enregistrer et tester")
+                    }
+                    if (creds.configured) {
+                        OutlinedButton(onClick = vm::test, enabled = !busy) { Text("Tester") }
+                    }
+                }
+            }
+        }
+
+        if (state.busy != null || state.message != null || state.error != null) {
+            Card(Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (state.busy != null) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Text(state.busy!!)
+                    } else if (state.error != null) {
+                        Text(state.error!!, color = MaterialTheme.colorScheme.error)
+                    } else {
+                        Text(state.message!!)
+                    }
+                }
+            }
+        }
+
+        state.account?.let { AccountCard(it) }
+
+        if (creds.configured) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Catalogue local", style = MaterialTheme.typography.titleMedium)
+                    Text("$vod films · $series séries · $live chaînes")
+                    Button(onClick = vm::refreshAll, enabled = !busy) { Text("Tout mettre à jour") }
+                }
+            }
+            TextButton(onClick = vm::signOut, enabled = !busy) {
+                Text("Supprimer les identifiants", color = MaterialTheme.colorScheme.error)
+            }
+        }
+
+        Text(
+            "TV2026 est un client générique : il ne fournit aucun contenu ni abonnement. " +
+                "Vous êtes responsable de disposer des droits sur les contenus auxquels vous accédez.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun AccountCard(info: AccountInfo) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Compte", style = MaterialTheme.typography.titleMedium)
+            Text("Statut : ${info.status.name.lowercase()}")
+            Text(
+                "Expiration : " + (info.expiresAt?.let {
+                    DateFormat.getDateInstance(DateFormat.LONG).format(Date(it * 1000))
+                } ?: "illimitée"),
+            )
+            info.maxConnections?.let { Text("Connexions : ${info.activeConnections ?: 0} / $it") }
+        }
+    }
+}

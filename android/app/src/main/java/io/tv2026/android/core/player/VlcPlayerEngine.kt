@@ -1,0 +1,187 @@
+package io.tv2026.android.core.player
+
+import android.content.Context
+import android.net.Uri
+import android.view.View
+import android.view.ViewGroup
+import io.tv2026.android.core.net.XtreamClient
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
+
+/**
+ * libVLC implementation of [PlayerEngine].
+ *
+ * - Hardware decoding when the device supports the codec, software (FFmpeg)
+ *   fallback otherwise: MPEG-2, VC-1, Xvid, DTS, TrueHD… all play.
+ * - Auto-deinterlacing for 1080i live channels.
+ * - HTTP reconnect; the provider's 302 → signed URL is followed by VLC itself
+ *   and never stored (rule from the desktop app).
+ */
+class VlcPlayerEngine(context: Context) : PlayerEngine {
+    private val libVlc = LibVLC(context.applicationContext, OPTIONS).apply {
+        setUserAgent("TV2026", XtreamClient.USER_AGENT)
+    }
+    private val player = MediaPlayer(libVlc)
+    private val _snapshot = MutableStateFlow(EngineSnapshot())
+    override val snapshot: StateFlow<EngineSnapshot> = _snapshot.asStateFlow()
+    private var released = false
+    /** VLC must have its surface before playback starts, or the video output fails for good. */
+    private var attached = false
+    private var playWhenAttached = false
+
+    init {
+        player.setEventListener { e -> onEvent(e) }
+    }
+
+    override fun createVideoView(parent: ViewGroup): View = VLCVideoLayout(parent.context)
+
+    override fun attach(view: View) {
+        if (released) return
+        player.detachViews()
+        // subtitles rendered by VLC (full ASS styling), SurfaceView (best for HDR / performance)
+        player.attachViews(view as VLCVideoLayout, null, true, false)
+        attached = true
+        applyScale(_snapshot.value.scale)
+        if (playWhenAttached) {
+            playWhenAttached = false
+            player.play()
+        }
+    }
+
+    override fun detach() {
+        if (released) return
+        attached = false
+        player.detachViews()
+    }
+
+    override fun open(source: MediaSource, startMs: Long) {
+        if (released) return
+        val media = Media(libVlc, Uri.parse(source.uri)).apply {
+            setHWDecoderEnabled(true, false)
+            addOption(":network-caching=${if (source.isLive) LIVE_CACHE_MS else VOD_CACHE_MS}")
+            if (startMs > 0) addOption(":start-time=${startMs / 1000.0}")
+        }
+        _snapshot.update { EngineSnapshot(state = EngineState.OPENING, scale = it.scale) }
+        player.media = media
+        media.release() // the player keeps its own reference
+        if (attached) player.play() else playWhenAttached = true
+    }
+
+    override fun play() { if (!released) player.play() }
+    override fun pause() { if (!released && player.isPlaying) player.pause() }
+    override fun seekTo(ms: Long) {
+        if (released || !player.isSeekable) return
+        player.setTime(ms.coerceAtLeast(0), true)
+        _snapshot.update { it.copy(positionMs = ms) }
+    }
+    override fun stop() {
+        if (released) return
+        playWhenAttached = false
+        player.stop()
+        _snapshot.update { it.copy(state = EngineState.IDLE) }
+    }
+
+    override fun selectAudio(trackId: Int) {
+        if (released) return
+        player.setAudioTrack(trackId)
+        refreshTracks()
+    }
+
+    override fun selectSubtitle(trackId: Int) {
+        if (released) return
+        player.setSpuTrack(trackId)
+        refreshTracks()
+    }
+
+    override fun setScale(scale: VideoScale) {
+        if (released) return
+        applyScale(scale)
+        _snapshot.update { it.copy(scale = scale) }
+    }
+
+    override fun release() {
+        if (released) return
+        released = true
+        player.setEventListener(null)
+        player.stop()
+        player.detachViews()
+        player.release()
+        libVlc.release()
+    }
+
+    private fun applyScale(scale: VideoScale) {
+        player.videoScale = when (scale) {
+            VideoScale.FIT -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
+            VideoScale.FILL -> MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
+            VideoScale.STRETCH -> MediaPlayer.ScaleType.SURFACE_FILL
+            VideoScale.RATIO_16_9 -> MediaPlayer.ScaleType.SURFACE_16_9
+            VideoScale.RATIO_4_3 -> MediaPlayer.ScaleType.SURFACE_4_3
+            VideoScale.ORIGINAL -> MediaPlayer.ScaleType.SURFACE_ORIGINAL
+        }
+    }
+
+    private fun refreshTracks() {
+        fun list(a: Array<MediaPlayer.TrackDescription>?) = a?.map { Track(it.id, it.name ?: "Piste ${it.id}") } ?: emptyList()
+        _snapshot.update {
+            it.copy(
+                audioTracks = list(player.audioTracks),
+                audioTrack = player.audioTrack,
+                subtitleTracks = list(player.spuTracks),
+                subtitleTrack = player.spuTrack,
+            )
+        }
+    }
+
+    private fun onEvent(e: MediaPlayer.Event) {
+        when (e.type) {
+            MediaPlayer.Event.Opening -> _snapshot.update { it.copy(state = EngineState.OPENING) }
+            MediaPlayer.Event.Buffering -> _snapshot.update {
+                val pct = e.buffering
+                it.copy(
+                    bufferingPercent = pct,
+                    state = when {
+                        pct < 100f && it.state != EngineState.PAUSED -> EngineState.BUFFERING
+                        pct >= 100f && it.state == EngineState.BUFFERING ->
+                            if (player.isPlaying) EngineState.PLAYING else EngineState.PAUSED
+                        else -> it.state
+                    },
+                )
+            }
+            MediaPlayer.Event.Playing -> {
+                _snapshot.update { it.copy(state = EngineState.PLAYING, seekable = player.isSeekable) }
+                refreshTracks()
+            }
+            MediaPlayer.Event.Paused -> _snapshot.update { it.copy(state = EngineState.PAUSED) }
+            MediaPlayer.Event.Stopped -> _snapshot.update {
+                // VLC sends Stopped after EndReached/EncounteredError: keep those final states.
+                if (it.state == EngineState.ENDED || it.state == EngineState.ERROR) it else it.copy(state = EngineState.IDLE)
+            }
+            MediaPlayer.Event.EndReached -> _snapshot.update { it.copy(state = EngineState.ENDED) }
+            MediaPlayer.Event.EncounteredError -> _snapshot.update { it.copy(state = EngineState.ERROR) }
+            MediaPlayer.Event.TimeChanged -> _snapshot.update { it.copy(positionMs = e.timeChanged) }
+            MediaPlayer.Event.LengthChanged -> _snapshot.update { it.copy(durationMs = e.lengthChanged) }
+            MediaPlayer.Event.SeekableChanged -> _snapshot.update { it.copy(seekable = e.seekable) }
+            MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESDeleted, MediaPlayer.Event.ESSelected -> refreshTracks()
+        }
+    }
+
+    private companion object {
+        const val LIVE_CACHE_MS = 3000
+        const val VOD_CACHE_MS = 2000
+        val OPTIONS = arrayListOf(
+            "--http-reconnect",
+            "--audio-time-stretch",
+            "--deinterlace=-1",          // auto: only interlaced sources
+            "--deinterlace-mode=yadif",
+            "--avcodec-skiploopfilter=0",
+            "--subsdec-encoding=Windows-1252", // legacy French .srt files
+            "--quiet",
+        )
+    }
+}
