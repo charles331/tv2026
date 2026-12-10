@@ -5,6 +5,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EventChannels, type PlayerStatus, type WatchProgress } from '@shared/index'
+import { ConnectionLock } from '@main/lock/ConnectionLock'
 import { signMediaToken, verifyMediaToken } from '@main/remoteServer/auth'
 import {
   buildFfmpegHlsArgs,
@@ -1406,5 +1407,188 @@ describe('Remote playback activity tracking (PC "Qui regarde quoi")', () => {
     })
     expect(server.getStatus().tizenOnline).toBe(false)
     expect(server.getStatus().activities.some((a) => a.id === 'samsung')).toBe(false)
+  })
+
+  it('holds ConnectionLock continuously during Samsung TV remote playback, pauses and proxy->HLS fallback without releasing to downloads', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-tizen-lock-'))
+    tmpDirs.push(tmpDir)
+
+    let activeHls: HlsSessionInfo | null = null
+    const fakeHls = {
+      isAvailable: () => true,
+      hasActiveRemoteSession: () => activeHls !== null && !activeHls.local,
+      getActiveSession: () => activeHls,
+      start: async (input: HlsStartInput): Promise<HlsSessionInfo> => {
+        activeHls = {
+          sessionId: 'hls-fallback-1',
+          client: input.client === 'tizen' ? 'tizen' : 'safari',
+          title: input.title,
+          local: input.local,
+          live: input.live,
+          startSecs: input.startSecs ?? 0,
+          durationSecs: 2400,
+          videoMode: 'transcode-h264',
+          audioTracks: [],
+          selectedAudio: 0,
+          playlistPath: '/hls/hls-fallback-1/index.m3u8'
+        }
+        return activeHls
+      },
+      stop: () => {
+        activeHls = null
+        return true
+      },
+      stopAll: () => {
+        activeHls = null
+      },
+      disposeForShutdown: () => {
+        activeHls = null
+      },
+      serveAsset: async () => undefined
+    } as unknown as HlsTranscodeManager
+
+    const lock = new ConnectionLock()
+    const server = new RemoteServer(tmpDir, '127.0.0.1', fakeHls)
+    servers.push(server)
+    server.attach(
+      makeDeps({
+        getVodStream: (id) =>
+          id === 500
+            ? {
+                streamId: 500,
+                name: 'And Just Like That S03E06',
+                streamIcon: null,
+                rating: 7.5,
+                containerExtension: 'mkv',
+                categoryId: '1',
+                year: 2025,
+                addedAt: 100
+              }
+            : null,
+        resolveMediaStream: () => ({ url: 'http://198.51.100.10/stream.mkv' }),
+        streamLock: {
+          current: () => lock.current(),
+          acquire: () => lock.acquire('playback'),
+          release: (tok) => lock.release(tok)
+        }
+      })
+    )
+
+    const initial = await server.configure({ enabled: true, port: 0 })
+    const pairRes = await fetch(`${initial.baseUrl}/pair-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: initial.pairingPin, bearer: true })
+    })
+    const { sessionToken } = (await pairRes.json()) as { sessionToken: string }
+    const bearer = `Bearer ${sessionToken}`
+
+    // Simulate active download holding ConnectionLock
+    const dlTok = await lock.acquire('download')
+    const preempted = vi.fn(() => lock.release(dlTok))
+    lock.onPreemptRequested((holder) => {
+      if (holder === 'download') preempted()
+    })
+
+    // 1. Samsung TV requests non-local /api/media-link -> immediately preempts download!
+    const linkRes = await fetch(`${initial.baseUrl}/api/media-link`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'movie', id: 500, client: 'tizen' })
+    })
+    expect(linkRes.status).toBe(200)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(preempted).toHaveBeenCalledTimes(1)
+    expect(lock.current()).toBe('playback')
+
+    // 2. Samsung TV reports active remote playback (playing & paused) -> lock stays held!
+    await fetch(`${initial.baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        waitMs: 0,
+        player: {
+          active: true,
+          state: 'paused',
+          title: 'And Just Like That S03E06',
+          live: false,
+          local: false,
+          positionSecs: 400,
+          durationSecs: 2400
+        }
+      })
+    })
+    expect(lock.current()).toBe('playback')
+
+    // 3. Track lock releases during proxy -> HLS fallback: MUST NEVER drop to busy:false!
+    const busyDrops: boolean[] = []
+    const offBusy = lock.onBusyChange((s) => {
+      if (!s.busy) busyDrops.push(true)
+    })
+
+    const hlsStart = await fetch(`${initial.baseUrl}/api/hls/start`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'movie', id: 500, client: 'tizen', startSecs: 400 })
+    })
+    expect(hlsStart.status).toBe(200)
+    expect(busyDrops).toEqual([])
+    expect(lock.current()).toBe('playback')
+
+    // Even if HLS stops while Tizen telemetry still reports active remote playback, lock stays held!
+    await fetch(`${initial.baseUrl}/api/hls/stop`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'hls-fallback-1' })
+    })
+    expect(busyDrops).toEqual([])
+    expect(lock.current()).toBe('playback')
+    offBusy()
+
+    // 4. Switching to a LOCAL file releases ConnectionLock immediately so downloads can run!
+    await fetch(`${initial.baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        waitMs: 0,
+        player: {
+          active: true,
+          state: 'playing',
+          title: 'Blade Runner 2049',
+          live: false,
+          local: true,
+          positionSecs: 10,
+          durationSecs: 7200
+        }
+      })
+    })
+    expect(lock.isBusy()).toBe(false)
+
+    // 5. Going back to remote playback re-acquires lock, and offline:true releases it immediately!
+    await fetch(`${initial.baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        waitMs: 0,
+        player: {
+          active: true,
+          state: 'playing',
+          title: 'And Just Like That S03E06',
+          live: false,
+          local: false,
+          positionSecs: 410,
+          durationSecs: 2400
+        }
+      })
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(lock.current()).toBe('playback')
+
+    await fetch(`${initial.baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ offline: true })
+    })
+    expect(lock.isBusy()).toBe(false)
   })
 })
