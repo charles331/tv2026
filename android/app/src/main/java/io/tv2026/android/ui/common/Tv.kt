@@ -1,5 +1,7 @@
 package io.tv2026.android.ui.common
 
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.focusProperties
 import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
@@ -241,4 +243,34 @@ fun Modifier.tvGridItem(
         }
         true
     }
+}
+
+/**
+ * TV: a row of category chips entered from above (search) or below (grid) lands on the
+ * selected chip — not on whichever chip happens to be geometrically nearest (or, from the
+ * wide search field, straight on the grid below).
+ */
+class TvChipRow {
+    internal val selected = androidx.compose.ui.focus.FocusRequester()
+    internal var selectedShown = false
+}
+
+@Composable
+fun rememberTvChipRow() = remember { TvChipRow() }
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+fun Modifier.tvChipRow(row: TvChipRow): Modifier =
+    this.focusProperties { enter = { if (row.selectedShown) row.selected else androidx.compose.ui.focus.FocusRequester.Default } }
+        .focusGroup()
+
+/** On the search field above a [tvChipRow]: "down" goes to the selected chip. */
+fun Modifier.tvAboveChips(row: TvChipRow): Modifier =
+    this.focusProperties { down = if (row.selectedShown) row.selected else androidx.compose.ui.focus.FocusRequester.Default }
+
+/** On the selected chip of a [tvChipRow]. */
+@Composable
+fun Modifier.tvSelectedChip(row: TvChipRow, selected: Boolean): Modifier {
+    if (!selected) return this
+    androidx.compose.runtime.DisposableEffect(row) { row.selectedShown = true; onDispose { row.selectedShown = false } }
+    return this.focusRequester(row.selected)
 }

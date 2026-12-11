@@ -206,7 +206,9 @@ fun SettingsScreen() {
             DisplaySettingsCard()
             TmdbSettingsCard()
             DownloadSettingsCard()
-            TextButton(onClick = vm::signOut, enabled = !busy, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) {
+            // Indented under the cards' content: at the column edge, "left" from a field above went
+            // to this button (further left) instead of the side menu.
+            TextButton(onClick = vm::signOut, enabled = !busy, modifier = Modifier.padding(start = 24.dp).tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) {
                 Text("Supprimer les identifiants", color = MaterialTheme.colorScheme.error)
             }
         }

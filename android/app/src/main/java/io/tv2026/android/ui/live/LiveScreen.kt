@@ -1,5 +1,8 @@
 package io.tv2026.android.ui.live
 
+import io.tv2026.android.ui.common.tvAboveChips
+import io.tv2026.android.ui.common.tvSelectedChip
+import io.tv2026.android.ui.common.tvChipRow
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import io.tv2026.android.ui.common.tvBackToTop
@@ -114,6 +117,7 @@ fun LiveScreen() {
         val searchField = rememberTvField()
         val listState = androidx.compose.foundation.lazy.rememberLazyListState()
         val searchFocus = remember { FocusRequester() }
+    val chips = io.tv2026.android.ui.common.rememberTvChipRow()
         val tv = io.tv2026.android.ui.common.LocalTvMode.current
         val searchActions: @androidx.compose.runtime.Composable () -> Unit = {
             if (search.isNotEmpty()) androidx.compose.material3.IconButton(onClick = { vm.search.value = "" }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) {
@@ -127,7 +131,7 @@ fun LiveScreen() {
         ) {
             OutlinedTextField(
                 search, { vm.search.value = it },
-                Modifier.weight(1f).focusRequester(searchFocus).tvTextField(searchField), readOnly = searchField.readOnly,
+                Modifier.weight(1f).focusRequester(searchFocus).tvAboveChips(chips).tvTextField(searchField), readOnly = searchField.readOnly,
                 singleLine = true, keyboardOptions = tvKeyboard(), placeholder = { Text("Rechercher une chaîne") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
                 // On TV the buttons sit next to the field, where the remote can reach them.
@@ -135,10 +139,10 @@ fun LiveScreen() {
             )
             if (tv) searchActions()
         }
-        LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { FilterChip(selected == null, { vm.category.value = null }, { Text("Tout") }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f)) }
+        LazyRow(Modifier.tvChipRow(chips), contentPadding = if (io.tv2026.android.ui.common.LocalTvMode.current) PaddingValues(horizontal = 12.dp, vertical = 10.dp) else PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { FilterChip(selected == null, { vm.category.value = null }, { Text("Tout") }, modifier = Modifier.tvSelectedChip(chips, selected == null).tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f)) }
             items(categories, key = { it.categoryId }) { c ->
-                FilterChip(selected == c.categoryId, { vm.category.value = c.categoryId }, { Text(c.categoryName) }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f))
+                FilterChip(selected == c.categoryId, { vm.category.value = c.categoryId }, { Text(c.categoryName) }, modifier = Modifier.tvSelectedChip(chips, selected == c.categoryId).tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f))
             }
         }
         if (total == 0) {

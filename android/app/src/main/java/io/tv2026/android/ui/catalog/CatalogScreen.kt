@@ -1,5 +1,8 @@
 package io.tv2026.android.ui.catalog
 
+import io.tv2026.android.ui.common.tvAboveChips
+import io.tv2026.android.ui.common.tvSelectedChip
+import io.tv2026.android.ui.common.tvChipRow
 import io.tv2026.android.ui.common.rememberTvGridFocus
 import io.tv2026.android.ui.common.tvGridItem
 import androidx.compose.ui.focus.focusRequester
@@ -126,6 +129,7 @@ fun CatalogScreen(kind: CatalogKind, onOpen: (Long) -> Unit) {
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     val gridFocus = rememberTvGridFocus()
     val searchFocus = remember { FocusRequester() }
+    val chips = io.tv2026.android.ui.common.rememberTvChipRow()
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             val searchField = rememberTvField()
@@ -137,7 +141,7 @@ fun CatalogScreen(kind: CatalogKind, onOpen: (Long) -> Unit) {
             OutlinedTextField(
                 value = search,
                 onValueChange = { vm.search.value = it },
-                modifier = Modifier.weight(1f).focusRequester(searchFocus).tvTextField(searchField), readOnly = searchField.readOnly,
+                modifier = Modifier.weight(1f).focusRequester(searchFocus).tvAboveChips(chips).tvTextField(searchField), readOnly = searchField.readOnly,
                 singleLine = true, keyboardOptions = tvKeyboard(),
                 placeholder = { Text(if (kind == CatalogKind.VOD) "Rechercher un film" else "Rechercher une série") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
@@ -148,12 +152,14 @@ fun CatalogScreen(kind: CatalogKind, onOpen: (Long) -> Unit) {
             SortMenu(sort) { vm.sort.value = it }
         }
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 12.dp),
+            Modifier.tvChipRow(chips),
+            // TV: room above/below for the focus outline (the row clips its content).
+            contentPadding = if (io.tv2026.android.ui.common.LocalTvMode.current) PaddingValues(horizontal = 12.dp, vertical = 10.dp) else PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item { FilterChip(selected == null, { vm.category.value = null }, { Text("Tout") }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f)) }
+            item { FilterChip(selected == null, { vm.category.value = null }, { Text("Tout") }, modifier = Modifier.tvSelectedChip(chips, selected == null).tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f)) }
             items(categories, key = { it.categoryId }) { c ->
-                FilterChip(selected == c.categoryId, { vm.category.value = c.categoryId }, { Text(c.categoryName) }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f))
+                FilterChip(selected == c.categoryId, { vm.category.value = c.categoryId }, { Text(c.categoryName) }, modifier = Modifier.tvSelectedChip(chips, selected == c.categoryId).tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f))
             }
         }
         when {

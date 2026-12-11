@@ -1,5 +1,7 @@
 package io.tv2026.android.ui.catalog
 
+import io.tv2026.android.ui.common.tvSelectedChip
+import io.tv2026.android.ui.common.tvChipRow
 import androidx.compose.material.icons.filled.CheckCircle
 import io.tv2026.android.core.data.playRequest
 import io.tv2026.android.core.data.episodeAfter
@@ -303,9 +305,13 @@ fun SeriesDetailScreen(seriesId: Long, onBack: () -> Unit) {
 private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
     val context = LocalContext.current
     val progressDao = appContainer().database.progressDao()
-    val progress by remember(info.seriesId) { progressDao.observeAll(MediaKind.EPISODE) }.collectAsStateWithLifecycle(emptyList())
+    // null until read: the season shown on arrival must not be picked from empty data.
+    val progressOrNull by remember(info.seriesId) { progressDao.observeAll(MediaKind.EPISODE) }.collectAsStateWithLifecycle(null)
+    val progress = progressOrNull.orEmpty()
     val resumeById = progress.associate { it.mediaId to it }
-    val watched by remember(info.seriesId) { progressDao.observeWatchedEpisodes(info.seriesId) }.collectAsStateWithLifecycle(emptyList())
+    val watchedOrNull by remember(info.seriesId) { progressDao.observeWatchedEpisodes(info.seriesId) }.collectAsStateWithLifecycle(null)
+    val watched = watchedOrNull.orEmpty()
+    val loaded = progressOrNull != null && watchedOrNull != null
     val watchedIds = remember(watched) { watched.mapTo(HashSet()) { it.mediaId } }
     val tv = io.tv2026.android.ui.common.LocalTvMode.current
     // Where to pick up: the episode in progress (latest), else the one after the last watched,
@@ -318,13 +324,14 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
         ?: ordered.firstOrNull()?.takeIf { watched.isEmpty() }
     var seasonIndex by rememberSaveable(info.seriesId) { mutableIntStateOf(0) }
     var seasonChosen by rememberSaveable(info.seriesId) { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(target?.season) {
-        if (!seasonChosen && target != null) {
+    androidx.compose.runtime.LaunchedEffect(target?.season, loaded) {
+        if (!seasonChosen && loaded && target != null) {
             info.seasons.indexOfFirst { it.seasonNumber == target.season }.takeIf { it >= 0 }?.let { seasonIndex = it }
             seasonChosen = true
         }
     }
     val season = info.seasons.getOrNull(seasonIndex)
+    val seasonChips = io.tv2026.android.ui.common.rememberTvChipRow()
     val resumeRow: @Composable () -> Unit = {
         target?.let { ep ->
             val left = ordered.size - ordered.indexOf(ep)
@@ -370,9 +377,15 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
             item { Meta(listOf("Aucun épisode disponible.")) }
         } else {
             item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // TV: room around the chips for the focus outline (the row clips its content).
+                LazyRow(
+                    Modifier.tvChipRow(seasonChips),
+                    contentPadding = if (tv) androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                        else androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     items(info.seasons.size) { i ->
-                        FilterChip(i == seasonIndex, { seasonIndex = i }, { Text("Saison ${info.seasons[i].seasonNumber}") }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f))
+                        FilterChip(i == seasonIndex, { seasonIndex = i }, { Text("Saison ${info.seasons[i].seasonNumber}") }, modifier = Modifier.tvSelectedChip(seasonChips, i == seasonIndex).tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f))
                     }
                 }
             }

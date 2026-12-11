@@ -137,15 +137,26 @@ private fun AppRoot(openRequest: MutableState<String?>) {
     val tv = remember(uiMode) { useTvLayout(uiMode, context) }
     fun isCurrent(tab: Tab) = dest?.hierarchy?.any { it.route == tab.route } == true
     val currentTab = Tab.entries.firstOrNull { isCurrent(it) }
-    // TV: after a tab change, the focus goes to that tab in the menu (instead of
-    // falling back to the first item when the old page disappears). Coming back
-    // from a detail page keeps the focus where Compose restores it (the poster).
+    // TV: after a tab change, the focus goes into the new page, at its top (the
+    // menu item if the page has nothing to focus). Coming back from a detail page
+    // keeps the focus where Compose restores it (the poster).
+    // TV: entering a page from the menu goes back to where the focus was in it, or to the
+    // top of the page (its first focusable element) after a tab change — not to whatever is
+    // geometrically nearest the menu item (a field half-way down Réglages…).
+    // One per tab: during the transition the old page is still composed and must not be picked.
+    val pageFocus = remember { Tab.entries.associateWith { PageFocus() } }
     val tabFocus = remember { Tab.entries.associateWith { FocusRequester() } }
     var lastTab by remember { mutableStateOf<Tab?>(null) }
     LaunchedEffect(currentTab, onTab) {
         val previous = lastTab
         if (onTab) lastTab = currentTab
         if (tv && onTab && previous != null && previous != currentTab && currentTab != null) {
+            // The new page composes over the next frames: wait (≤ ~0.5 s) for its first element.
+            val page = pageFocus.getValue(currentTab)
+            repeat(30) {
+                page.target()?.let { if (runCatching { it.requestFocus() }.isSuccess) return@LaunchedEffect }
+                androidx.compose.runtime.withFrameNanos { }
+            }
             runCatching { tabFocus.getValue(currentTab).requestFocus() }
         }
     }
@@ -154,15 +165,12 @@ private fun AppRoot(openRequest: MutableState<String?>) {
         launchSingleTop = true
         restoreState = true
     }
-    // TV: entering a page from the menu goes back to where the focus was in it, or to the
-    // top of the page (its first focusable element) after a tab change — not to whatever is
-    // geometrically nearest the menu item (a field half-way down Réglages…).
-    val pageFocus = remember { PageFocus() }
     @Composable
-    fun Page(content: @Composable () -> Unit) = CompositionLocalProvider(LocalPageFocus provides pageFocus, content = content)
+    fun Page(tab: Tab, content: @Composable () -> Unit) =
+        CompositionLocalProvider(LocalPageFocus provides pageFocus.getValue(tab), content = content)
     val host: @Composable (Modifier) -> Unit = { m ->
         NavHost(nav, startDestination = start, modifier = m) {
-            composable(Tab.HOME.route) { Page {
+            composable(Tab.HOME.route) { Page(Tab.HOME) {
                 HomeScreen(
                     onOpenMovie = { id -> nav.navigate("movie/$id") },
                     onOpenSeries = { id -> nav.navigate("show/$id") },
@@ -175,11 +183,11 @@ private fun AppRoot(openRequest: MutableState<String?>) {
                     },
                 )
             } }
-            composable(Tab.MOVIES.route) { Page { CatalogScreen(CatalogKind.VOD) { id -> nav.navigate("movie/$id") } } }
-            composable(Tab.SERIES.route) { Page { CatalogScreen(CatalogKind.SERIES) { id -> nav.navigate("show/$id") } } }
-            composable(Tab.LIVE.route) { Page { LiveScreen() } }
-            composable(Tab.DOWNLOADS.route) { Page { DownloadsScreen() } }
-            composable(Tab.SETTINGS.route) { Page { SettingsScreen() } }
+            composable(Tab.MOVIES.route) { Page(Tab.MOVIES) { CatalogScreen(CatalogKind.VOD) { id -> nav.navigate("movie/$id") } } }
+            composable(Tab.SERIES.route) { Page(Tab.SERIES) { CatalogScreen(CatalogKind.SERIES) { id -> nav.navigate("show/$id") } } }
+            composable(Tab.LIVE.route) { Page(Tab.LIVE) { LiveScreen() } }
+            composable(Tab.DOWNLOADS.route) { Page(Tab.DOWNLOADS) { DownloadsScreen() } }
+            composable(Tab.SETTINGS.route) { Page(Tab.SETTINGS) { SettingsScreen() } }
             composable("movie/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
                 MovieDetailScreen(it.arguments!!.getLong("id")) { nav.popBackStack() }
             }
@@ -229,7 +237,7 @@ private fun AppRoot(openRequest: MutableState<String?>) {
                                     else FocusRequester.Default
                                 }
                                 // Same element as when we left (same tab), else the top of the page.
-                                enter = { pageFocus.target() ?: FocusRequester.Default }
+                                enter = { currentTab?.let { pageFocus.getValue(it).target() } ?: FocusRequester.Default }
                             }.focusGroup(),
                     )
                     // Back from anywhere in a tab's page (deep in a long grid…) jumps to the
