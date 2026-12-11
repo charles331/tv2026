@@ -1,6 +1,16 @@
 package io.tv2026.android.ui
 
+import android.content.Intent
 import android.os.Bundle
+import androidx.lifecycle.lifecycleScope
+import io.tv2026.android.core.download.DownloadService
+import kotlinx.coroutines.launch
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
+import io.tv2026.android.Tv2026App
+import io.tv2026.android.ui.downloads.DownloadsScreen
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -41,7 +51,30 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { Tv2026Theme { AppRoot() } }
+        openRequest.value = intent?.getStringExtra(EXTRA_OPEN)
+        setContent { Tv2026Theme { AppRoot(openRequest) } }
+    }
+
+    private val openRequest = mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.getStringExtra(EXTRA_OPEN)?.let { openRequest.value = it }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Back in the foreground: downloads held by the system's background limit may resume.
+        val c = (application as Tv2026App).container
+        c.downloads.releaseHold()
+        lifecycleScope.launch {
+            if (c.database.downloadDao().pendingCount() > 0) DownloadService.start(this@MainActivity)
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN = "open"
+        const val OPEN_DOWNLOADS = "downloads"
     }
 }
 
@@ -49,12 +82,20 @@ private enum class Tab(val route: String, val label: String, val icon: ImageVect
     MOVIES("movies", "Films", Icons.Default.Movie),
     SERIES("series", "Séries", Icons.Default.VideoLibrary),
     LIVE("live", "Direct", Icons.Default.LiveTv),
+    DOWNLOADS("downloads", "Fichiers", Icons.Default.Download),
     SETTINGS("settings", "Réglages", Icons.Default.Settings),
 }
 
 @Composable
-private fun AppRoot() {
+private fun AppRoot(openRequest: MutableState<String?>) {
     val nav = rememberNavController()
+    val open by openRequest
+    LaunchedEffect(open) {
+        if (open == MainActivity.OPEN_DOWNLOADS) {
+            nav.navigate(Tab.DOWNLOADS.route) { launchSingleTop = true }
+            openRequest.value = null
+        }
+    }
     val creds by appContainer().catalog.credentials.collectAsStateWithLifecycle()
     val start = remember0(if (creds.configured) Tab.MOVIES.route else Tab.SETTINGS.route)
     val backStack by nav.currentBackStackEntryAsState()
@@ -76,7 +117,7 @@ private fun AppRoot() {
                                 }
                             },
                             icon = { Icon(tab.icon, null) },
-                            label = { Text(tab.label) },
+                            label = { Text(tab.label, maxLines = 1, softWrap = false) },
                         )
                     }
                 }
@@ -87,6 +128,7 @@ private fun AppRoot() {
             composable(Tab.MOVIES.route) { CatalogScreen(CatalogKind.VOD) { id -> nav.navigate("movie/$id") } }
             composable(Tab.SERIES.route) { CatalogScreen(CatalogKind.SERIES) { id -> nav.navigate("show/$id") } }
             composable(Tab.LIVE.route) { LiveScreen() }
+            composable(Tab.DOWNLOADS.route) { DownloadsScreen() }
             composable(Tab.SETTINGS.route) { SettingsScreen() }
             composable("movie/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
                 MovieDetailScreen(it.arguments!!.getLong("id")) { nav.popBackStack() }

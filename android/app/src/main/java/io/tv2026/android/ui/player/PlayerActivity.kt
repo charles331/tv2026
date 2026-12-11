@@ -23,6 +23,7 @@ import androidx.lifecycle.viewModelScope
 import io.tv2026.android.AppContainer
 import io.tv2026.android.Tv2026App
 import io.tv2026.android.core.player.EngineState
+import io.tv2026.android.core.download.DownloadKind
 import io.tv2026.android.core.player.Phase
 import io.tv2026.android.core.player.PlayKind
 import io.tv2026.android.core.player.PlayRequest
@@ -41,7 +42,15 @@ class PlayerViewModel(container: AppContainer, context: Context) : ViewModel() {
         engine = engine,
         lock = container.connectionLock,
         progress = container.progress,
-        resolveUrl = { container.catalog.mediaUrl(it) },
+        // A finished download plays from disk (offline, no provider connection).
+        resolveUrl = { req ->
+            val local = when (req.kind) {
+                PlayKind.MOVIE -> container.downloads.localFile(DownloadKind.MOVIE, req.id)
+                PlayKind.EPISODE -> container.downloads.localFile(DownloadKind.EPISODE, req.id)
+                PlayKind.LIVE -> null
+            }
+            local?.let { android.net.Uri.fromFile(it).toString() } ?: container.catalog.mediaUrl(req)
+        },
         scope = viewModelScope,
         persistScope = container.appScope,
     )

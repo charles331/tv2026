@@ -1,6 +1,11 @@
 package io.tv2026.android
 
 import android.app.Application
+import io.tv2026.android.core.download.DownloadService
+import io.tv2026.android.core.download.DownloadStatus
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class Tv2026App : Application() {
     lateinit var container: AppContainer
@@ -9,5 +14,13 @@ class Tv2026App : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        container.downloads.start()
+        // Keep the foreground service up whenever the queue has work.
+        container.appScope.launch {
+            container.database.downloadDao().observeAll()
+                .map { rows -> rows.any { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.RETRYING } }
+                .distinctUntilChanged()
+                .collect { pending -> if (pending) DownloadService.start(this@Tv2026App) }
+        }
     }
 }

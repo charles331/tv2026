@@ -155,6 +155,15 @@ class CatalogRepository(
         }
     }
 
+    /** Provider URL of a download (credentials read now, never stored with the item). */
+    fun downloadUrl(item: io.tv2026.android.core.download.DownloadEntity): String {
+        val c = client()
+        return when (item.kind) {
+            io.tv2026.android.core.download.DownloadKind.MOVIE -> c.buildMovieUrl(item.streamId, item.containerExtension)
+            io.tv2026.android.core.download.DownloadKind.EPISODE -> c.buildEpisodeUrl(item.streamId, item.containerExtension)
+        }
+    }
+
     private companion object {
         val PAGING = PagingConfig(pageSize = 60, prefetchDistance = 30, enablePlaceholders = false)
     }

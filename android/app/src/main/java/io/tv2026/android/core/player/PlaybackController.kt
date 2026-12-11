@@ -88,11 +88,13 @@ class PlaybackController(
         openJob = scope.launch {
             try {
                 val url = resolveUrl(req)
-                token = lock.acquire(LockHolder.PLAYBACK)
+                // A downloaded file plays from disk: it needs no provider connection.
+                val network = url.startsWith("http://", true) || url.startsWith("https://", true)
+                if (network) token = lock.acquire(LockHolder.PLAYBACK)
                 internal.update { it.copy(phase = Phase.STARTING) }
                 val resumeMs = if (req.isLive) 0L else progress.get(req) ?: 0L
                 lastPositionMs = resumeMs
-                val src = MediaSource(url, isLive = req.isLive, isNetwork = true)
+                val src = MediaSource(url, isLive = req.isLive, isNetwork = network)
                 source = src
                 engine.open(src, resumeMs)
                 internal.update { it.copy(resumedFromMs = resumeMs) }

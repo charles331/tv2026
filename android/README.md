@@ -11,7 +11,7 @@ Xtream Codes provider directly; no PC is needed. Porting plan: see the phases be
 | 1 | Keystore credentials, Xtream client, catalog refresh into Room, tolerant search | ✅ |
 | 2 | Browsing: movies / series grids, categories, sort, search, details, live channels + now/next | ✅ first cut (favorites, "continue watching", TMDB: todo) |
 | 3 | Playback with **libVLC** behind a `PlayerEngine` interface: ConnectionLock, resume points, auto-reconnect, audio/subtitle tracks, picture-in-picture, media keys | ✅ first cut (lock-screen controls / MediaSession, background audio: todo) |
-| 4 | Downloads (foreground service, Range resume, queue) + library | todo |
+| 4 | Downloads (foreground service, Range resume, queue) + library | ✅ first cut (tested on emulator) |
 | 5 | Full EPG, guide search, reminders (exact alarms), recording | todo |
 | 6 | Android TV (Compose for TV, D-pad) | todo |
 | 7 | Signed release, GitHub Releases APK, update check | todo |
@@ -57,3 +57,25 @@ ASS subtitles, teletext… all play. `PlayerEngine` keeps the door open for an
 ExoPlayer engine on Android TV boxes (Dolby Vision) if ever needed.
 
 Create `local.properties` with `sdk.dir=/path/to/Android/Sdk` if `ANDROID_HOME` is not set.
+
+## Downloads
+
+Port of the desktop engine (`src/main/downloads/`):
+
+- **Block engine** (`core/download/BlockDownloader.kt`): sequential bounded `Range`
+  requests of 2 MiB, each on a fresh connection (`Connection: close`), which keeps
+  re-triggering the provider's initial burst. Integrity rules from the desktop:
+  every block's `Content-Range` start must equal the `.part` size, the total is
+  latched, and a `200` after a `206` is an error, never a restart from zero.
+- **Queue** (`DownloadManager.kt`): one transfer at a time, holding the
+  `ConnectionLock` as DOWNLOAD. Starting playback preempts it: the item goes back
+  to the queue with its `.part` kept and resumes once the player closes.
+  Retries follow the desktop policy: progress resets the budget, and 8 attempts
+  in a row without progress mark the item failed.
+- **Android:** a `dataSync` foreground service with a progress notification
+  (wake lock and Wi-Fi lock while transferring). "Wi-Fi uniquement" is on by default.
+  On Android 15, when the daily background limit is reached, downloads pause until the
+  app is opened again.
+- Files go to app-specific storage (`Android/data/io.tv2026.android/files/Movies/Films|Séries`).
+  They need no permission and are removed with the app. A finished download plays from
+  disk, with no provider connection.

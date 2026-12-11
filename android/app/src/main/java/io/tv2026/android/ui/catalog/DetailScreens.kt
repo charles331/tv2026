@@ -51,6 +51,13 @@ import androidx.compose.ui.Alignment
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import io.tv2026.android.core.db.MediaKind
+import io.tv2026.android.core.download.DownloadKind
+import io.tv2026.android.core.download.DownloadRequest
+import io.tv2026.android.core.download.DownloadStatus
+import io.tv2026.android.ui.downloads.DownloadButton
+import io.tv2026.android.ui.downloads.DownloadIconButton
+import io.tv2026.android.ui.downloads.rememberDownload
+import io.tv2026.android.ui.downloads.rememberEnqueue
 import io.tv2026.android.core.player.PlayKind
 import io.tv2026.android.core.player.PlayRequest
 import io.tv2026.android.ui.player.PlayerActivity
@@ -99,16 +106,13 @@ private fun DetailScaffold(title: String, onBack: () -> Unit, content: @Composab
 }
 
 @Composable
-private fun PlayButtons(resumeMs: Long?, onPlay: () -> Unit) {
+private fun PlayButtons(resumeMs: Long?, onPlay: () -> Unit, download: @Composable () -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = onPlay) {
             Icon(Icons.Default.PlayArrow, null)
             Text(if (resumeMs != null) "Reprendre à ${formatTime(resumeMs)}" else "Lire")
         }
-        // Downloads arrive in phase 4.
-        OutlinedButton(onClick = {}, enabled = false) {
-            Icon(Icons.Default.Download, null); Text("Télécharger")
-        }
+        download()
     }
 }
 
@@ -146,9 +150,16 @@ private fun MovieBody(info: VodInfo, modifier: Modifier) {
             }
         }
         item {
-            PlayButtons(resume?.positionMs) {
-                PlayerActivity.start(context, PlayRequest(PlayKind.MOVIE, info.streamId, info.containerExtension, info.name))
+            val dl = rememberDownload(DownloadKind.MOVIE, info.streamId)
+            PlayButtons(
+                resume?.positionMs,
+                onPlay = { PlayerActivity.start(context, PlayRequest(PlayKind.MOVIE, info.streamId, info.containerExtension, info.name)) },
+            ) {
+                DownloadButton(dl) {
+                    DownloadRequest(DownloadKind.MOVIE, info.streamId, info.name, info.containerExtension, image = info.posterUrl)
+                }
             }
+            if (dl?.status == DownloadStatus.COMPLETED) Meta(listOf("Lecture depuis le fichier téléchargé, sans connexion."))
         }
         info.plot?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium) } }
         info.cast?.let { item { Meta(listOf("Avec : $it")) } }
@@ -207,6 +218,15 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
                     }
                 }
             }
+            season?.takeIf { it.episodes.isNotEmpty() }?.let { s ->
+                item {
+                    val enqueue = rememberEnqueue()
+                    OutlinedButton(onClick = { s.episodes.forEach { enqueue(episodeRequest(info, it)) } }) {
+                        Icon(Icons.Default.Download, null)
+                        Text("Télécharger la saison ${s.seasonNumber} (${s.episodes.size})")
+                    }
+                }
+            }
             items(season?.episodes ?: emptyList(), key = { it.episodeId }) { ep ->
                 Column(
                     Modifier.fillMaxWidth().clickable {
@@ -219,7 +239,10 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
-                        Text("${ep.episodeNum}. ${ep.title}", style = MaterialTheme.typography.titleSmall)
+                        Text("${ep.episodeNum}. ${ep.title}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        DownloadIconButton(rememberDownload(DownloadKind.EPISODE, ep.episodeId)) {
+                            episodeRequest(info, ep)
+                        }
                     }
                     Meta(listOfNotNull(
                         formatDuration(ep.durationSecs),
@@ -233,6 +256,12 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
         }
     }
 }
+
+private fun episodeRequest(info: SeriesInfo, ep: io.tv2026.android.core.model.Episode) = DownloadRequest(
+    kind = DownloadKind.EPISODE, streamId = ep.episodeId, name = "${info.name} S${ep.season}É${ep.episodeNum}",
+    containerExtension = ep.containerExtension, image = info.cover, seriesId = info.seriesId,
+    seriesName = info.name, season = ep.season, episodeNum = ep.episodeNum, episodeTitle = ep.title,
+)
 
 @Composable
 private fun Poster(url: String?, modifier: Modifier) {

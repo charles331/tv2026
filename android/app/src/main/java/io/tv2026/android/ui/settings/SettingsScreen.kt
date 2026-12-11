@@ -190,6 +190,7 @@ fun SettingsScreen() {
                     Button(onClick = vm::refreshAll, enabled = !busy) { Text("Tout mettre à jour") }
                 }
             }
+            DownloadSettingsCard()
             TextButton(onClick = vm::signOut, enabled = !busy) {
                 Text("Supprimer les identifiants", color = MaterialTheme.colorScheme.error)
             }
@@ -200,6 +201,31 @@ fun SettingsScreen() {
                 "Vous êtes responsable de disposer des droits sur les contenus auxquels vous accédez.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+@Composable
+private fun DownloadSettingsCard() {
+    val settings = appContainer().settings
+    val wifiOnly by settings.wifiOnly.collectAsStateWithLifecycle()
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Téléchargements", style = MaterialTheme.typography.titleMedium)
+            androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Wi-Fi uniquement")
+                    Text(
+                        "Attend un réseau non facturé à l'usage avant de télécharger.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                androidx.compose.material3.Switch(checked = wifiOnly, onCheckedChange = settings::setWifiOnly)
+            }
+            Text(
+                "Les fichiers sont gardés dans l'espace de l'application et supprimés si elle est désinstallée.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

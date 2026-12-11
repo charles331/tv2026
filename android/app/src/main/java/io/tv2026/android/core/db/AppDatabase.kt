@@ -5,6 +5,8 @@ import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import io.tv2026.android.core.download.DownloadDao
+import io.tv2026.android.core.download.DownloadEntity
 
 /**
  * Local catalogue cache — Room counterpart of the desktop SQLite store
@@ -14,15 +16,16 @@ import androidx.room.RoomDatabase
 @Database(
     entities = [
         CategoryEntity::class, VodStreamEntity::class, SeriesEntity::class, LiveStreamEntity::class,
-        ProgressEntity::class,
+        ProgressEntity::class, DownloadEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
-    autoMigrations = [AutoMigration(from = 1, to = 2)],
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)],
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun catalogDao(): CatalogDao
     abstract fun progressDao(): ProgressDao
+    abstract fun downloadDao(): DownloadDao
 
     companion object {
         fun build(context: Context): AppDatabase =
