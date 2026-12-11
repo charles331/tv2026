@@ -14,8 +14,12 @@
     live: false,
     local: false,
     directXtream: false,
+    lastPlayUrl: null,
     fallbackStreamUrl: null,
     hasPlayed: false,
+    directRetryCount: 0,
+    smoothSince: 0,
+    retryTimer: null,
     paused: false,
     positionSecs: 0,
     durationSecs: 0,
@@ -116,6 +120,8 @@
 
   function stopHardwareEngines() {
     clearTimeout(state.osdTimer);
+    clearTimeout(state.retryTimer);
+    state.retryTimer = null;
     el('subBox').textContent = '';
     el('subBox').classList.add('hidden');
     if (hasAvplay()) {
@@ -235,6 +241,10 @@
       oncurrentplaytime: function (ms) {
         if (!state.active || seq !== state.playSeq) return;
         state.hasPlayed = true;
+        if (!state.smoothSince) state.smoothSince = Date.now();
+        else if (state.directRetryCount > 0 && Date.now() - state.smoothSince > 30000) {
+          state.directRetryCount = 0;
+        }
         var relSecs = Math.floor((ms || 0) / 1000);
         state.positionSecs = state.usingHls ? (state.hlsStartSecs + relSecs) : relSecs;
         updateProgressUi();
@@ -263,6 +273,12 @@
       },
       onerror: function (errType) {
         if (!state.active || seq !== state.playSeq) return;
+        // Mid-playback network hiccup after video already played cleanly: retry Direct Play
+        // at current position instead of panicking into PC CPU transcoding!
+        if (!state.usingHls && state.hasPlayed && state.directRetryCount < 2) {
+          retryDirectPlayback(seq);
+          return;
+        }
         if (state.directXtream) {
           if (state.fallbackStreamUrl) {
             var fb = state.fallbackStreamUrl;
@@ -282,6 +298,13 @@
         if (!state.usingHls && !state.triedHlsFallback) {
           state.triedHlsFallback = true;
           if (state.onToast) state.onToast('Bascule automatique en conversion audio/vidéo PC…');
+          void startHlsPlayback(state.positionSecs || 0);
+          return;
+        }
+        if (state.usingHls && state.hasPlayed && state.directRetryCount < 1) {
+          state.directRetryCount++;
+          state.smoothSince = 0;
+          showSpinner('Reconnexion du flux…');
           void startHlsPlayback(state.positionSecs || 0);
           return;
         }
@@ -438,6 +461,39 @@
     }
   }
 
+  function retryDirectPlayback(seq) {
+    state.directRetryCount++;
+    state.smoothSince = 0;
+    var resumeMs = state.live ? 0 : Math.max(0, Math.floor(state.positionSecs || 0)) * 1000;
+    stopHardwareEngines();
+    showSpinner('Reconnexion du flux (' + state.directRetryCount + '/2)…');
+    state.retryTimer = setTimeout(function () {
+      state.retryTimer = null;
+      if (!state.active || seq !== state.playSeq) return;
+      if (state.directXtream && state.lastPlayUrl) {
+        openInAvplay(state.lastPlayUrl, resumeMs, seq);
+        return;
+      }
+      window.TV2026Api.post('/api/media-link', Object.assign({}, state.payload, { client: 'tizen' }))
+        .then(function (link) {
+          if (!state.active || seq !== state.playSeq) return;
+          state.lastPlayUrl = link.streamUrl;
+          openInAvplay(link.streamUrl, resumeMs, seq);
+        })
+        .catch(function () {
+          if (!state.active || seq !== state.playSeq) return;
+          if (!state.triedHlsFallback) {
+            state.triedHlsFallback = true;
+            void startHlsPlayback(state.positionSecs || 0);
+          } else {
+            hideSpinner();
+            if (state.onToast) state.onToast('Connexion perdue avec le serveur.');
+            stop();
+          }
+        });
+    }, 1500);
+  }
+
   async function play(payload, opts) {
     var options = opts || {};
     var seq = ++state.playSeq;
@@ -452,8 +508,11 @@
     state.live = payload.type === 'live';
     state.local = false;
     state.directXtream = false;
+    state.lastPlayUrl = null;
     state.fallbackStreamUrl = null;
     state.hasPlayed = false;
+    state.directRetryCount = 0;
+    state.smoothSince = 0;
     state.paused = false;
     state.positionSecs = 0;
     state.durationSecs = 0;
@@ -476,11 +535,13 @@
       state.title = link.title || state.title;
       state.local = Boolean(link.local);
       state.directXtream = Boolean(link.directXtream);
+      state.lastPlayUrl = link.streamUrl || null;
       state.fallbackStreamUrl = link.fallbackStreamUrl || null;
       if (link.durationSecs > 0) state.durationSecs = link.durationSecs;
       var resumeSecs = options.fromStart ? 0 : (link.resumeSecs || options.startSecs || 0);
       state.positionSecs = resumeSecs;
       el('osdTitle').textContent = state.title;
+      notifyStateChange();
 
       if (!state.directXtream && link.needsAudioTranscode) {
         if (state.onToast) state.onToast('Piste DTS détectée → conversion audio AC3/AAC sur le PC');

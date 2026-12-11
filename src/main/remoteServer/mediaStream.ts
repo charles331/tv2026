@@ -262,7 +262,7 @@ async function fetchUpstreamSafe(
   method: string,
   headers: Record<string, string>,
   signal: AbortSignal
-): Promise<Response> {
+): Promise<{ res: Response; cleanup: () => void }> {
   let currentUrl = initialUrl
   const initialIsPrivate = (() => {
     try {
@@ -289,9 +289,9 @@ async function fetchUpstreamSafe(
         signal: hopAbort.signal
       })
       clearTimeout(timer)
-      signal.removeEventListener('abort', onOuterAbort)
 
       if (res.status >= 300 && res.status < 400) {
+        signal.removeEventListener('abort', onOuterAbort)
         const loc = res.headers.get('location')
         await res.body?.cancel().catch(() => undefined)
         if (!loc || hop === MAX_UPSTREAM_REDIRECTS) {
@@ -307,7 +307,12 @@ async function fetchUpstreamSafe(
         currentUrl = resolved.toString()
         continue
       }
-      return res
+      // Keep `onOuterAbort` wired to `hopAbort` while the body streams so aborting
+      // immediately tears down the upstream TCP socket (critical for 1-connection IPTV).
+      return {
+        res,
+        cleanup: () => signal.removeEventListener('abort', onOuterAbort)
+      }
     } catch (e) {
       clearTimeout(timer)
       signal.removeEventListener('abort', onOuterAbort)
@@ -335,6 +340,7 @@ export async function proxyUpstreamMedia(
   res.on('close', onResClose)
   req.on('aborted', onReqAborted)
 
+  let cleanupUpstreamAbort: (() => void) | null = null
   try {
     const headers: Record<string, string> = {
       'user-agent': opts.userAgent || 'tv2026',
@@ -350,12 +356,14 @@ export async function proxyUpstreamMedia(
 
     let upstream: Response
     try {
-      upstream = await fetchUpstreamSafe(
+      const fetched = await fetchUpstreamSafe(
         opts.url,
         req.method === 'HEAD' ? 'HEAD' : 'GET',
         headers,
         abortController.signal
       )
+      upstream = fetched.res
+      cleanupUpstreamAbort = fetched.cleanup
     } catch (e) {
       if (abortController.signal.aborted || res.destroyed || res.writableEnded) return
       opts.onErrorLog?.(scrubSecrets((e as Error).message || 'erreur réseau'))
@@ -473,6 +481,7 @@ export async function proxyUpstreamMedia(
         opts.onErrorLog?.(scrubSecrets((e as Error).message || 'erreur lecture flux'))
       }
     } finally {
+      cleanupUpstreamAbort?.()
       if (!finishedNormally) {
         await reader.cancel().catch(() => undefined)
       }
@@ -484,6 +493,7 @@ export async function proxyUpstreamMedia(
       }
     }
   } finally {
+    cleanupUpstreamAbort?.()
     res.off('close', onResClose)
     req.off('aborted', onReqAborted)
   }
