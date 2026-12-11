@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">TV2026</string>
+    <string name="dl_channel">Téléchargements</string>
+    <string name="dl_notif_starting">Préparation des téléchargements…</string>
+    <string name="dl_notif_waiting">Téléchargements en attente</string>
+    <string name="dl_notif_more">+%1$d en file</string>
+    <string name="dl_notif_queued">%1$d en file d\'attente</string>
+    <string name="dl_waiting_playback">En pause pendant la lecture</string>
+    <string name="dl_waiting_network">En attente du Wi-Fi</string>
+</resources>

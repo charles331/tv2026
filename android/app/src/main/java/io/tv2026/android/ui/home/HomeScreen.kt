@@ -1,0 +1,253 @@
+package io.tv2026.android.ui.home
+
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import io.tv2026.android.ui.common.LocalTvMode
+import io.tv2026.android.ui.common.tvFocus
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import io.tv2026.android.core.data.ContinueItem
+import io.tv2026.android.core.db.MediaKind
+import io.tv2026.android.ui.catalog.PosterCard
+import io.tv2026.android.ui.catalog.PosterItem
+import io.tv2026.android.ui.common.appContainer
+import io.tv2026.android.ui.player.PlayerActivity
+import io.tv2026.android.ui.player.formatTime
+import kotlinx.coroutines.launch
+
+/** Accueil: "Continuer à regarder", then (with a TMDB key) this week's trending titles. */
+@Composable
+fun HomeScreen(onOpenMovie: (Long) -> Unit, onOpenSeries: (Long) -> Unit, onOpenSettings: () -> Unit) {
+    val home = appContainer().home
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val resume by home.continueWatching.collectAsStateWithLifecycle(emptyList())
+    val hasKey by home.hasTmdbKey.collectAsStateWithLifecycle()
+    val movies by home.trendingMovies.collectAsStateWithLifecycle(emptyList())
+    val shows by home.trendingSeries.collectAsStateWithLifecycle(emptyList())
+
+    // At most every 12 h (the repository decides); quiet on failure, Réglages shows errors.
+    LaunchedEffect(hasKey) { if (hasKey) home.refreshTrending() }
+    val removeFocus = remember { mutableMapOf<String, FocusRequester>() }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        item { Text("Accueil", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 16.dp)) }
+
+        val resumeMovies = resume.filter { it.kind == MediaKind.MOVIE }
+        val resumeEpisodes = resume.filter { it.kind == MediaKind.EPISODE }
+        for ((title, list) in listOf("Films en cours" to resumeMovies, "Séries en cours" to resumeEpisodes)) {
+            if (list.isEmpty()) continue
+            item(key = title) {
+                Row(title, hint = if (LocalTvMode.current) "Maintenir OK pour retirer" else null) {
+                    items(list, key = { "${it.kind}:${it.id}" }) { item ->
+                        val key = "${item.kind}:${item.id}"
+                        ContinueCard(
+                            item,
+                            // Opens the page (the exact version watched, "Reprendre" ready, episodes
+                            // left…) rather than playing straight away.
+                            onPlay = {
+                                when {
+                                    item.kind == MediaKind.MOVIE -> onOpenMovie(item.id)
+                                    item.parentId != null -> onOpenSeries(item.parentId)
+                                    else -> PlayerActivity.start(context, item.request())
+                                }
+                            },
+                            onRemove = {
+                                // Remote: move to the neighbouring card before this one disappears,
+                                // otherwise the focus falls back to the side menu.
+                                val i = list.indexOf(item)
+                                val next = list.getOrNull(i + 1) ?: list.getOrNull(i - 1)
+                                next?.let { removeFocus["${it.kind}:${it.id}"] }?.let { runCatching { it.requestFocus() } }
+                                scope.launch { home.removeContinue(item) }
+                            },
+                            removeFocus = removeFocus.getOrPut(key) { FocusRequester() },
+                        )
+                    }
+                }
+            }
+        }
+        if (hasKey && movies.isNotEmpty()) {
+            item {
+                Row("Tendances films") {
+                    items(movies, key = { it.streamId }) { v ->
+                        Box(Modifier.width(posterWidth())) {
+                            PosterCard(PosterItem(v.streamId, v.displayName.ifEmpty { v.name }, v.streamIcon, v.rating, v.year, v.versionCount)) {
+                                onOpenMovie(v.streamId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (hasKey && shows.isNotEmpty()) {
+            item {
+                Row("Tendances séries") {
+                    items(shows, key = { it.seriesId }) { s ->
+                        Box(Modifier.width(posterWidth())) {
+                            PosterCard(PosterItem(s.seriesId, s.displayName.ifEmpty { s.name }, s.cover, s.rating, s.year, s.versionCount)) {
+                                onOpenSeries(s.seriesId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Explanations for empty rows.
+        item {
+            // TV: not left of the cards above, or "left" from a card would land on the button
+            // below instead of the side menu.
+            Column(Modifier.padding(horizontal = if (LocalTvMode.current) 24.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (resume.isEmpty()) Hint("Les films et séries commencés apparaîtront ici, pour reprendre où vous en étiez.")
+                if (!hasKey) {
+                    Hint("Pour voir les films et séries tendance de la semaine, ajoutez une clé TMDB (gratuite) dans les Réglages.")
+                    TextButton(onClick = onOpenSettings, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Ouvrir les Réglages") }
+                } else if (movies.isEmpty() && shows.isEmpty()) {
+                    Hint("Aucune tendance de la semaine trouvée dans votre catalogue. Lancez « Tout mettre à jour » dans les Réglages si ce n'est pas fait.")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Row(title: String, hint: String? = null, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.foundation.layout.Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.Bottom) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (hint != null) Text(
+                "   $hint", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        LazyRow(
+            contentPadding = if (LocalTvMode.current) PaddingValues(horizontal = 20.dp, vertical = 14.dp) else PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun Hint(text: String) {
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** Poster with the progress bar; tap opens its page, ✕ (or a long press) removes it from the list. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () -> Unit, removeFocus: FocusRequester) {
+    var menu by remember { mutableStateOf(false) }
+    val tv = LocalTvMode.current
+    // TV: OK resumes, a long OK press opens the menu (Compose doesn't turn a held key into a
+    // long click). Both halves of the press are handled here, so clickable never sees them.
+    var held by remember { mutableStateOf(false) }
+    val remote = if (!tv) Modifier else Modifier.onPreviewKeyEvent { e ->
+        if (e.key != Key.DirectionCenter && e.key != Key.Enter && e.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+        when (e.type) {
+            // A new press resets: when the menu opens, the release goes to the menu, not here.
+            KeyEventType.KeyDown -> if (e.nativeKeyEvent.repeatCount == 0) held = false
+                else if (!held) { held = true; menu = true }
+            KeyEventType.KeyUp -> { if (!held) onPlay(); held = false }
+        }
+        true
+    }
+    Column(
+        Modifier.width(posterWidth()).focusRequester(removeFocus).then(remote).tvFocus()
+            .combinedClickable(onClick = onPlay, onLongClick = { menu = true }),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            if (item.image != null) {
+                AsyncImage(item.image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } else {
+                Text(item.title, Modifier.align(Alignment.TopCenter).padding(8.dp), style = MaterialTheme.typography.labelMedium)
+            }
+            Icon(
+                Icons.Default.PlayArrow, "Reprendre", tint = Color.White,
+                modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(50)).background(Color(0x99000000)).padding(6.dp),
+            )
+            // Visible remove button (long press does the same). On TV the remote can't reach a
+            // button inside the card: a long OK press opens the menu (hint by the row title).
+            if (!tv) IconButton(
+                onClick = onRemove,
+                modifier = Modifier.align(Alignment.TopEnd).size(36.dp).tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f),
+            ) {
+                Icon(
+                    Icons.Default.Close, "Retirer de la liste", tint = Color.White,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0x99000000)).padding(3.dp).size(18.dp),
+                )
+            }
+            LinearProgressIndicator(
+                progress = { item.progress },
+                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
+            )
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("Retirer de la liste") }, onClick = { menu = false; onRemove() })
+            }
+        }
+        Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 4.dp))
+        Text(
+            item.subtitle ?: "Reprise à ${formatTime(item.positionMs)}",
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun posterWidth() = if (LocalTvMode.current) 150.dp else 120.dp

@@ -1,0 +1,47 @@
+package io.tv2026.android.core.db
+
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+
+/**
+ * 5 → 6: `is_primary` marks the preferred copy of each group so the unfiltered
+ * film/series lists avoid a GROUP BY over the whole table. Filled here for the
+ * catalogue already on the device (same rule as [io.tv2026.android.core.data.Versions]:
+ * highest rank, ties → lowest id), so the lists stay complete without a refresh.
+ */
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        addPrimary(db, table = "vod_streams", id = "stream_id", recent = "added_at")
+        addPrimary(db, table = "series", id = "series_id", recent = "last_modified")
+    }
+
+    private fun addPrimary(db: SupportSQLiteDatabase, table: String, id: String, recent: String) {
+        db.execSQL("ALTER TABLE `$table` ADD COLUMN `is_primary` INTEGER NOT NULL DEFAULT 1")
+        // Temporary: makes the per-row lookup below an index seek (2.4x faster on 200k rows).
+        // Dropped afterwards — Room checks that the indices match the entities.
+        db.execSQL("CREATE INDEX IF NOT EXISTS `tmp_${table}_rank` ON `$table` (group_key, version_rank DESC, $id)")
+        db.execSQL(
+            """
+            UPDATE `$table` SET is_primary = (
+                group_key = '' OR $id = (
+                    SELECT v.$id FROM `$table` v WHERE v.group_key = `$table`.group_key
+                    ORDER BY v.version_rank DESC, v.$id LIMIT 1
+                )
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("DROP INDEX IF EXISTS `tmp_${table}_rank`")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_${table}_is_primary_$recent` ON `$table` (`is_primary`, `$recent`)")
+    }
+}
+
+/** v7: films / episodes watched to the end (the ✓ on episodes, "Épisode suivant"). */
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `watched` (`kind` TEXT NOT NULL, `media_id` INTEGER NOT NULL, " +
+                "`parent_id` INTEGER, `watched_at` INTEGER NOT NULL, PRIMARY KEY(`kind`, `media_id`))",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_watched_parent_id` ON `watched` (`parent_id`)")
+    }
+}

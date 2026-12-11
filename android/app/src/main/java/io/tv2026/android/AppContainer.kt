@@ -1,0 +1,66 @@
+package io.tv2026.android
+
+import android.content.Context
+import android.os.Environment
+import android.util.Log
+import io.tv2026.android.core.download.BlockDownloader
+import io.tv2026.android.core.download.DownloadManager
+import io.tv2026.android.core.download.NetworkMonitor
+import io.tv2026.android.core.settings.AppSettings
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
+import io.tv2026.android.core.connection.ConnectionLock
+import io.tv2026.android.core.data.CatalogRepository
+import io.tv2026.android.core.data.HomeRepository
+import io.tv2026.android.core.data.RoomProgressStore
+import io.tv2026.android.core.security.TmdbKeyStore
+import io.tv2026.android.core.db.AppDatabase
+import io.tv2026.android.core.security.CredentialStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+
+/**
+ * Manual dependency container (kept deliberately small; can move to Hilt once
+ * the module graph grows). One instance per process, owned by [Tv2026App].
+ */
+class AppContainer(context: Context) {
+    /** Process-wide scope for work that must outlive a screen (e.g. final progress save). */
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val database: AppDatabase = AppDatabase.build(context)
+    val credentialStore = CredentialStore(context)
+    /** THE single-connection lock: shared by the player and (phase 4) the download engine. */
+    val connectionLock = ConnectionLock()
+    val catalog = CatalogRepository(database.catalogDao(), credentialStore)
+    val progress = RoomProgressStore(database.progressDao())
+    val tmdbKey = TmdbKeyStore(context)
+    val home = HomeRepository(
+        database.progressDao(), database.catalogDao(), database.trendingDao(), tmdbKey,
+        context.getSharedPreferences("tmdb_cache", Context.MODE_PRIVATE),
+    )
+    val settings = AppSettings(context)
+    val network = NetworkMonitor(context, settings.wifiOnly, appScope)
+
+    /** Downloads land in app-specific storage (no permission; removed with the app). */
+    val downloadRoot: File =
+        context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: File(context.filesDir, "downloads")
+
+    val downloads = DownloadManager(
+        dao = database.downloadDao(),
+        lock = connectionLock,
+        downloader = BlockDownloader(downloadHttp()),
+        urlFor = catalog::downloadUrl,
+        root = { downloadRoot },
+        networkAllowed = network.downloadsAllowed,
+        scope = appScope,
+        log = { Log.i("tv2026.dl", it) },
+    )
+
+    private fun downloadHttp(): OkHttpClient =
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false) // one request in flight, never a silent second one
+            .build()
+}
