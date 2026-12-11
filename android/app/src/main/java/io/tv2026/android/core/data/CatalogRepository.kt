@@ -1,5 +1,7 @@
 package io.tv2026.android.core.data
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
@@ -70,7 +72,9 @@ class CatalogRepository(
 
     // ------------------------------------------------------------ refresh
 
-    suspend fun refreshVod(): RefreshResult = coroutineScope {
+    // CPU-heavy (200k rows: parsing, grouping, normalising): never on the caller's thread —
+    // on a TV box this froze the UI long enough for an ANR.
+    suspend fun refreshVod(): RefreshResult = withContext(Dispatchers.Default) { coroutineScope {
         val c = client()
         val cats = async { c.getVodCategories() }
         val streams = async { c.getVodStreams() }
@@ -90,9 +94,9 @@ class CatalogRepository(
         }
         dao.replaceVod(catRows, rows)
         RefreshResult(catRows.size, rows.size)
-    }
+    } }
 
-    suspend fun refreshSeries(): RefreshResult = coroutineScope {
+    suspend fun refreshSeries(): RefreshResult = withContext(Dispatchers.Default) { coroutineScope {
         val c = client()
         val cats = async { c.getSeriesCategories() }
         val list = async { c.getSeries() }
@@ -112,7 +116,7 @@ class CatalogRepository(
         }
         dao.replaceSeries(catRows, rows)
         RefreshResult(catRows.size, rows.size)
-    }
+    } }
 
     // ------------------------------------------------------------ versions
 
@@ -121,7 +125,7 @@ class CatalogRepository(
      * refresh. Reads only the five columns grouping needs and writes back only the version
      * columns — loading 200k full rows at once runs a phone out of memory.
      */
-    suspend fun regroupIfNeeded() {
+    suspend fun regroupIfNeeded(): Unit = withContext(Dispatchers.Default) {
         if (dao.vodNeedsGrouping()) {
             val cats = dao.categoryList(CatalogKind.VOD).associate { it.categoryId to it.categoryName }
             val out = Versions.group(dao.vodGroupingRows().map { Versions.Input(it.id, it.name, it.year, cats[it.categoryId], it.tmdbId) })
@@ -138,7 +142,7 @@ class CatalogRepository(
     fun vodVersions(id: Long): Flow<List<VodStreamEntity>> = dao.vodVersions(id)
     fun seriesVersions(id: Long): Flow<List<SeriesEntity>> = dao.seriesVersions(id)
 
-    suspend fun refreshLive(): RefreshResult = coroutineScope {
+    suspend fun refreshLive(): RefreshResult = withContext(Dispatchers.Default) { coroutineScope {
         val c = client()
         val cats = async { c.getLiveCategories() }
         val list = async { c.getLiveStreams() }
@@ -152,7 +156,7 @@ class CatalogRepository(
         }
         dao.replaceLive(catRows, rows)
         RefreshResult(catRows.size, rows.size)
-    }
+    } }
 
     // ------------------------------------------------------------ reads
 
