@@ -23,6 +23,15 @@ android {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        // For sideloading on the phone / TV box: like debug (same key, so it installs over it
+        // and keeps the data) but not debuggable, so ART fully optimises the code. A debuggable
+        // build ran the 200k-title catalogue refresh many times slower on the 32-bit box.
+        create("fast") {
+            initWith(getByName("debug"))
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("debug")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
