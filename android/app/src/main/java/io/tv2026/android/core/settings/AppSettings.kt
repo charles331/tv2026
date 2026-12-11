@@ -20,8 +20,15 @@ class AppSettings(context: Context) {
     }
 
     private val _player = MutableStateFlow(
-        prefs.getString(K_PLAYER, null)?.let { runCatching { PlayerKind.valueOf(it) }.getOrNull() } ?: PlayerKind.VLC,
+        prefs.getString(K_PLAYER, null)?.let { runCatching { PlayerKind.valueOf(it) }.getOrNull() } ?: defaultPlayer(context),
     )
+    /**
+     * TV boxes: ExoPlayer by default (hardware decoders; VLC stuttered on the Homatics box).
+     * Phones: VLC, which plays every codec.
+     */
+    private fun defaultPlayer(context: Context): PlayerKind =
+        if (io.tv2026.android.ui.common.isTvDevice(context)) PlayerKind.EXO else PlayerKind.VLC
+
     /** Video engine: VLC (every codec) or ExoPlayer (device decoders, HDR). */
     val player: StateFlow<PlayerKind> = _player.asStateFlow()
 

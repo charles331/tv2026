@@ -1,5 +1,6 @@
 package io.tv2026.android.ui.catalog
 
+import androidx.compose.foundation.layout.height
 import androidx.compose.ui.focus.focusRequester
 import io.tv2026.android.ui.common.tvFocus
 import android.content.Intent
@@ -119,7 +120,7 @@ private fun PlayButtons(resumeMs: Long?, onPlay: () -> Unit, download: @Composab
     val tv = io.tv2026.android.ui.common.LocalTvMode.current
     val playFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     if (tv) androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { playFocus.requestFocus() } }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 8.dp)) {
         Button(onClick = onPlay, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f).focusRequester(playFocus)) {
             Icon(Icons.Default.PlayArrow, null)
             Text(if (resumeMs != null) "Reprendre à ${formatTime(resumeMs)}" else "Lire")
@@ -224,21 +225,12 @@ private fun MovieBody(info: VodInfo, modifier: Modifier) {
     val context = LocalContext.current
     val progressDao = appContainer().database.progressDao()
     val resume by remember(info.streamId) { progressDao.observe(MediaKind.MOVIE, info.streamId) }.collectAsStateWithLifecycle(null)
+    val tv = io.tv2026.android.ui.common.LocalTvMode.current
     LazyColumn(modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Poster(info.posterUrl, Modifier.width(130.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(info.name, style = MaterialTheme.typography.titleLarge)
-                    info.title?.takeIf { it != info.name }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                    Meta(listOfNotNull(info.year?.toString(), formatDuration(info.durationSecs), info.genre))
-                    info.rating?.takeIf { it > 0 }?.let { Text("★ %.1f".format(it)) }
-                    info.director?.let { Meta(listOf("Réalisation : $it")) }
-                }
-            }
-        }
-        item {
+        // TV: the buttons sit beside the poster. Below it, focusing "Lire" made the list
+        // scroll (TV pivot scrolling) and pushed the poster off the top of the screen.
+        val playRow: @Composable () -> Unit = {
             val dl = rememberDownload(DownloadKind.MOVIE, info.streamId)
             PlayButtons(
                 resume?.positionMs,
@@ -250,7 +242,25 @@ private fun MovieBody(info: VodInfo, modifier: Modifier) {
             }
             if (dl?.status == DownloadStatus.COMPLETED) Meta(listOf("Lecture depuis le fichier téléchargé, sans connexion."))
         }
-        info.plot?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium) } }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Poster(info.posterUrl, Modifier.width(if (tv) 180.dp else 130.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(info.name, style = MaterialTheme.typography.titleLarge)
+                    info.title?.takeIf { it != info.name }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                    Meta(listOfNotNull(info.year?.toString(), formatDuration(info.durationSecs), info.genre))
+                    info.rating?.takeIf { it > 0 }?.let { Text("★ %.1f".format(it)) }
+                    info.director?.let { Meta(listOf("Réalisation : $it")) }
+                    if (tv) {
+                        androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
+                        playRow()
+                        info.plot?.let { Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 6) }
+                    }
+                }
+            }
+        }
+        if (!tv) item { playRow() }
+        if (!tv) info.plot?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium) } }
         info.cast?.let { item { Meta(listOf("Avec : $it")) } }
         info.trailer?.let { url ->
             item {

@@ -140,7 +140,7 @@ private fun Row(title: String, content: androidx.compose.foundation.lazy.LazyLis
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp))
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
+            contentPadding = if (LocalTvMode.current) PaddingValues(horizontal = 20.dp, vertical = 14.dp) else PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             content = content,
         )

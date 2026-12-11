@@ -153,7 +153,8 @@ fun CatalogScreen(kind: CatalogKind, onOpen: (Long) -> Unit) {
             items.itemCount == 0 && search.isNotBlank() -> CenteredMessage("Aucun résultat pour « $search ».")
             else -> LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = if (LocalTvMode.current) 150.dp else 110.dp),
-                contentPadding = PaddingValues(12.dp),
+                // TV: the focused poster grows and gets an outline; leave room so it isn't clipped.
+                contentPadding = if (LocalTvMode.current) PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 48.dp) else PaddingValues(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize(),
