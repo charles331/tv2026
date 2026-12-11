@@ -1,5 +1,8 @@
 package io.tv2026.android.ui.catalog
 
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import io.tv2026.android.ui.common.tvBackToTop
 import io.tv2026.android.ui.common.rememberTvField
 import io.tv2026.android.ui.common.tvTextField
 import io.tv2026.android.ui.common.tvKeyboard
@@ -118,6 +121,8 @@ fun CatalogScreen(kind: CatalogKind, onOpen: (Long) -> Unit) {
     val total by vm.count.collectAsStateWithLifecycle(-1)
     val items = vm.items.collectAsLazyPagingItems()
 
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val searchFocus = remember { FocusRequester() }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             val searchField = rememberTvField()
@@ -129,7 +134,7 @@ fun CatalogScreen(kind: CatalogKind, onOpen: (Long) -> Unit) {
             OutlinedTextField(
                 value = search,
                 onValueChange = { vm.search.value = it },
-                modifier = Modifier.weight(1f).tvTextField(searchField), readOnly = searchField.readOnly,
+                modifier = Modifier.weight(1f).focusRequester(searchFocus).tvTextField(searchField), readOnly = searchField.readOnly,
                 singleLine = true, keyboardOptions = tvKeyboard(),
                 placeholder = { Text(if (kind == CatalogKind.VOD) "Rechercher un film" else "Rechercher une série") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
@@ -152,12 +157,14 @@ fun CatalogScreen(kind: CatalogKind, onOpen: (Long) -> Unit) {
             total == 0 -> CenteredMessage("Catalogue vide. Configurez le fournisseur puis « Tout mettre à jour » dans les Réglages.")
             items.itemCount == 0 && search.isNotBlank() -> CenteredMessage("Aucun résultat pour « $search ».")
             else -> LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = if (LocalTvMode.current) 150.dp else 110.dp),
                 // TV: the focused poster grows and gets an outline; leave room so it isn't clipped.
                 contentPadding = if (LocalTvMode.current) PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 48.dp) else PaddingValues(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize(),
+                // TV: Back deep in the grid → back to the top, on the search field.
+                modifier = Modifier.fillMaxSize().tvBackToTop { gridState.scrollToItem(0); searchFocus.requestFocus() },
             ) {
                 items(items.itemCount, key = items.itemKey { it.id }) { i ->
                     items[i]?.let { PosterCard(it) { onOpen(it.id) } }

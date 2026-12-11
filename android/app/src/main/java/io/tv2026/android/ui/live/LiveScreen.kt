@@ -1,5 +1,8 @@
 package io.tv2026.android.ui.live
 
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import io.tv2026.android.ui.common.tvBackToTop
 import io.tv2026.android.ui.common.rememberTvField
 import io.tv2026.android.ui.common.tvTextField
 import io.tv2026.android.ui.common.tvKeyboard
@@ -109,6 +112,8 @@ fun LiveScreen() {
 
     Column(Modifier.fillMaxSize()) {
         val searchField = rememberTvField()
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        val searchFocus = remember { FocusRequester() }
         val tv = io.tv2026.android.ui.common.LocalTvMode.current
         val searchActions: @androidx.compose.runtime.Composable () -> Unit = {
             if (search.isNotEmpty()) androidx.compose.material3.IconButton(onClick = { vm.search.value = "" }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) {
@@ -122,7 +127,7 @@ fun LiveScreen() {
         ) {
             OutlinedTextField(
                 search, { vm.search.value = it },
-                Modifier.weight(1f).tvTextField(searchField), readOnly = searchField.readOnly,
+                Modifier.weight(1f).focusRequester(searchFocus).tvTextField(searchField), readOnly = searchField.readOnly,
                 singleLine = true, keyboardOptions = tvKeyboard(), placeholder = { Text("Rechercher une chaîne") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
                 // On TV the buttons sit next to the field, where the remote can reach them.
@@ -139,7 +144,11 @@ fun LiveScreen() {
         if (total == 0) {
             CenteredMessage("Aucune chaîne. Lancez « Tout mettre à jour » dans les Réglages.")
         } else {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+            LazyColumn(
+                // TV: Back deep in the list → back to the top, on the search field.
+                Modifier.fillMaxSize().tvBackToTop { listState.scrollToItem(0); searchFocus.requestFocus() },
+                state = listState, contentPadding = PaddingValues(vertical = 8.dp),
+            ) {
                 items(channels.itemCount, key = channels.itemKey { it.streamId }) { i ->
                     channels[i]?.let { ch ->
                         ChannelRow(ch, onWatch = { watch(ch) }, onInfo = { open = ch })

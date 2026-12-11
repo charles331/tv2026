@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -140,3 +141,19 @@ private val TV_FIELD_KEYS = setOf(
     Key.DirectionDown, Key.DirectionUp, Key.DirectionLeft, Key.DirectionRight,
     Key.DirectionCenter, Key.Enter, Key.NumPadEnter,
 )
+
+/**
+ * TV: Back pressed inside a long list runs [onBack] — scroll to the top and focus the
+ * search field — instead of leaving the page. Only while the focus is in this list,
+ * so Back on the search field still goes to the side menu.
+ */
+fun Modifier.tvBackToTop(onBack: suspend () -> Unit): Modifier = composed {
+    if (!LocalTvMode.current) return@composed this
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    onPreviewKeyEvent { e ->
+        if (e.key != Key.Back) return@onPreviewKeyEvent false
+        // The activity acts on the release; swallow both halves of the press.
+        if (e.type == KeyEventType.KeyUp) scope.launch { runCatching { onBack() } }
+        true
+    }
+}
