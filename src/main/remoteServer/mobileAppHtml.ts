@@ -359,6 +359,8 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     display: inline-flex; align-items: center; gap: 5px;
   }
   .scope-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .scope-chip.has-lib { background: var(--phone-soft); border-color: rgba(16,185,129,0.45); color: #a7f3d0; }
+  .scope-chip.has-lib.active { background: var(--phone); border-color: var(--phone); color: #052e16; }
   .scope-chip.zero { opacity: 0.45; }
   .scope-chip.guide-chip-link { background: var(--accent-soft); border-color: rgba(99,102,241,0.45); color: #c7d2fe; }
   .scope-cnt { font-size: 11px; opacity: 0.85; font-weight: 700; }
@@ -438,6 +440,12 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   }
 
   .sub-lbl { font-size: 12px; color: var(--muted); margin: 8px 0 6px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+  .sub-lbl.lib-lbl { color: #6ee7b7; }
+  .src-pill {
+    display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px;
+    margin-right: 5px; vertical-align: middle; letter-spacing: 0.01em;
+  }
+  .src-pill.biblio { background: var(--phone-soft); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.42); }
   .refresh-banner {
     display: none; align-items: center; justify-content: space-between; gap: 8px;
     padding: 8px 10px; margin-bottom: 8px; border-radius: 10px;
@@ -484,6 +492,7 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     overflow-wrap: break-word;
   }
   .card-sub { font-size: 10.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card-sub.is-lib { color: #6ee7b7; font-weight: 600; }
 
   /* Spacious Live / Episode rows with inline 1-tap download & ⋯ drawer */
   .live-list, .ep-list { display: flex; flex-direction: column; gap: 7px; }
@@ -1783,9 +1792,18 @@ window._fbLogo = (el) => { el.replaceWith(document.createTextNode(el.dataset.fb 
 window._hideImg = (el) => { el.style.display = 'none'; };
 
 function cardHtml(kind, item, opts = {}) {
-  const badge = opts.badge || (item.local ? 'Local' : '');
+  const isLib = Boolean(item.local || item.localEpisodes > 0);
+  const autoBadge = item.localEpisodes > 0 ? ('Biblio · ' + item.localEpisodes + ' ép.') : item.local ? 'Biblio' : '';
+  const badge = opts.badge || autoBadge;
   const badgeCls = opts.badgeClass ? ' ' + opts.badgeClass : '';
   const pct = opts.progressPct || 0;
+  let subTxt = opts.sub || item.categoryName || (item.year ? String(item.year) : '');
+  let subCls = 'card-sub';
+  if (opts.showSource) {
+    const src = isLib ? 'Bibliothèque' : 'IPTV';
+    subTxt = [src, item.year ? String(item.year) : ''].filter(Boolean).join(' • ');
+    if (isLib) subCls = 'card-sub is-lib';
+  }
   return '<button type="button" class="card" data-kind="' + kind + '" data-id="' + item.id + '" data-lib="' + (opts.libraryId ?? '') + '">' +
     '<div class="poster-box">' +
       (item.image ? '<img src="' + esc(item.image) + '" loading="lazy" alt="" data-fb="' + esc(item.title) + '" data-fb-kind="poster" />' : '<div class="poster-fallback">' + esc(item.title) + '</div>') +
@@ -1794,7 +1812,7 @@ function cardHtml(kind, item, opts = {}) {
       (pct > 0 ? '<div class="prog-track"><div class="prog-fill" style="width:' + pct + '%"></div></div>' : '') +
     '</div>' +
     '<div class="card-info"><div class="card-title">' + esc(item.title) + '</div>' +
-    '<div class="card-sub">' + esc(opts.sub || item.categoryName || (item.year ? String(item.year) : '')) + '</div></div></button>';
+    '<div class="' + subCls + '">' + esc(subTxt) + '</div></div></button>';
 }
 
 function liveRowHtml(ch) {
@@ -1820,12 +1838,13 @@ function liveRowHtml(ch) {
 function libOtherRowHtml(o) {
   const modeCls = S.target === 'phone' ? ' phone' : '';
   const modeLbl = modeTagLabel();
+  const srcTag = o.source === 'extra' ? 'NAS' : 'Biblio';
   const subTxt = [o.seriesName, fmtSize(o.sizeBytes)].filter(Boolean).join(' • ');
   return '<div class="row-wrap"><div class="row-head">' +
     '<button type="button" class="live-row" data-lib-primary="' + o.libraryId + '" data-title="' + esc(o.title) + '">' +
-      '<div class="live-logo">' + (o.image ? '<img src="' + esc(o.image) + '" loading="lazy" alt="" data-fb="🎞" data-fb-kind="logo" />' : '🎞') + '</div>' +
+      '<div class="live-logo">' + (o.image ? '<img src="' + esc(o.image) + '" loading="lazy" alt="" data-fb="LOC" data-fb-kind="logo" />' : 'LOC') + '</div>' +
       '<div class="live-meta"><div class="live-name">' + esc(o.title) + '</div>' +
-      (subTxt ? '<div class="live-cat">' + esc(subTxt) + '</div>' : '') + '</div>' +
+      '<div class="live-cat"><span class="src-pill biblio">' + srcTag + '</span>' + esc(subTxt || 'Hors-ligne') + '</div></div>' +
       '<span class="mode-tag' + modeCls + '" data-auto-mode="1">' + modeLbl + '</span>' +
     '</button>' +
     '<button type="button" class="more-btn" data-toggle-drawer aria-label="Plus d’options">⋯</button>' +
@@ -2031,10 +2050,10 @@ function renderScopeChips() {
     chips.push({ key: eff, label: eff === 'favorites' ? '★ Favoris' : '▶ Reprendre', count: null });
   }
   chips.push(
-    { key: 'series', label: '📺 Séries', count: t ? t.series : null },
-    { key: 'movie', label: '🎬 Films', count: t ? t.movies : null },
-    { key: 'live', label: '📡 Direct', count: t ? t.live : null },
-    { key: 'library', label: '💾 Biblio', count: t ? t.library : null },
+    { key: 'library', label: 'Biblio', count: t ? t.library : null, isLib: Boolean(t && t.library > 0) },
+    { key: 'series', label: 'Séries', count: t ? t.series : null },
+    { key: 'movie', label: 'Films', count: t ? t.movies : null },
+    { key: 'live', label: 'Direct', count: t ? t.live : null },
     { key: 'all', label: 'Tout', count: totalAll }
   );
   // Put the active chip first so it is always visible without horizontal scrolling
@@ -2046,10 +2065,10 @@ function renderScopeChips() {
     const isAct = c.key === eff;
     const isZero = !isAct && c.count === 0;
     const cntHtml = c.count != null ? '<span class="scope-cnt">(' + c.count + ')</span>' : '';
-    return '<button type="button" class="scope-chip' + (isAct ? ' active' : '') + (isZero ? ' zero' : '') + '" data-chip-scope="' + c.key + '">' + c.label + ' ' + cntHtml + '</button>';
+    return '<button type="button" class="scope-chip' + (isAct ? ' active' : '') + (c.isLib ? ' has-lib' : '') + (isZero ? ' zero' : '') + '" data-chip-scope="' + c.key + '">' + c.label + ' ' + cntHtml + '</button>';
   }).join('');
   if (S.guideAvailable && q.length >= 2) {
-    html += '<button type="button" class="scope-chip guide-chip-link" data-chip-scope="guide">📅 Guide TV →</button>';
+    html += '<button type="button" class="scope-chip guide-chip-link" data-chip-scope="guide">Guide TV →</button>';
   }
   el.innerHTML = html;
   el.classList.add('show');
@@ -2203,8 +2222,8 @@ function renderBrowseResults() {
         bindBrowseHandlers(resEl);
         return;
       }
-      let html = '<div class="sub-lbl"><span>Séries (' + totals.series + ')</span></div>' +
-        '<div class="poster-grid" id="searchList">' + r.series.map((s) => cardHtml('series', s)).join('') + '</div>';
+      let html = '<div class="sub-lbl"><span>Séries • Catalogue (' + totals.series + ')</span></div>' +
+        '<div class="poster-grid" id="searchList">' + r.series.map((s) => cardHtml('series', s, { showSource: true })).join('') + '</div>';
       if (r.series.length < totals.series) {
         html += '<button type="button" class="load-more" id="searchMoreBtn">Afficher plus (' + r.series.length + ' / ' + totals.series + ')</button>';
       }
@@ -2221,8 +2240,8 @@ function renderBrowseResults() {
         bindBrowseHandlers(resEl);
         return;
       }
-      let html = '<div class="sub-lbl"><span>Films (' + totals.movies + ')</span></div>' +
-        '<div class="poster-grid" id="searchList">' + r.movies.map((m) => cardHtml('movie', m)).join('') + '</div>';
+      let html = '<div class="sub-lbl"><span>Films • Catalogue (' + totals.movies + ')</span></div>' +
+        '<div class="poster-grid" id="searchList">' + r.movies.map((m) => cardHtml('movie', m, { showSource: true })).join('') + '</div>';
       if (r.movies.length < totals.movies) {
         html += '<button type="button" class="load-more" id="searchMoreBtn">Afficher plus (' + r.movies.length + ' / ' + totals.movies + ')</button>';
       }
@@ -2239,7 +2258,7 @@ function renderBrowseResults() {
         bindBrowseHandlers(resEl);
         return;
       }
-      let html = '<div class="sub-lbl"><span>Chaînes Direct (' + totals.live + ')</span></div>' +
+      let html = '<div class="sub-lbl"><span>Chaînes Direct • IPTV (' + totals.live + ')</span></div>' +
         '<div class="live-list" id="searchList">' + r.live.map(liveRowHtml).join('') + '</div>';
       if (r.live.length < totals.live) {
         html += '<button type="button" class="load-more" id="searchMoreBtn">Afficher plus (' + r.live.length + ' / ' + totals.live + ')</button>';
@@ -2257,7 +2276,7 @@ function renderBrowseResults() {
         bindBrowseHandlers(resEl);
         return;
       }
-      let html = '<div class="sub-lbl"><span>Bibliothèque (' + totals.library + ')</span></div>' +
+      let html = '<div class="sub-lbl lib-lbl"><span>Bibliothèque • Fichiers locaux / NAS (' + totals.library + ')</span></div>' +
         '<div class="live-list" id="searchList">' + libHits.map(libOtherRowHtml).join('') + '</div>';
       if (libHits.length < totals.library) {
         html += '<button type="button" class="load-more" id="searchMoreBtn">Afficher plus (' + libHits.length + ' / ' + totals.library + ')</button>';
@@ -2268,7 +2287,7 @@ function renderBrowseResults() {
       return;
     }
 
-    // Scope 'all': render active section first, then others cleanly
+    // Scope 'all': Bibliothèque (local/NAS) always clearly distinguished & placed first
     const totalAll = r.movies.length + r.series.length + r.live.length + libHits.length;
     if (!totalAll) {
       resEl.innerHTML = '<div class="empty">Aucun résultat pour « ' + esc(q) + ' ».' +
@@ -2277,15 +2296,13 @@ function renderBrowseResults() {
       return;
     }
     const blocks = {
-      library: libHits.length ? '<div class="sub-lbl"><span>Bibliothèque (' + totals.library + ')</span></div><div class="live-list">' + libHits.map(libOtherRowHtml).join('') + '</div>' : '',
-      series: r.series.length ? '<div class="sub-lbl"><span>Séries (' + totals.series + ')</span></div><div class="poster-grid">' + r.series.map((s) => cardHtml('series', s)).join('') + '</div>' : '',
-      movies: r.movies.length ? '<div class="sub-lbl"><span>Films (' + totals.movies + ')</span></div><div class="poster-grid">' + r.movies.map((m) => cardHtml('movie', m)).join('') + '</div>' : '',
-      live: r.live.length ? '<div class="sub-lbl"><span>Chaînes Direct (' + totals.live + ')</span></div><div class="live-list">' + r.live.map(liveRowHtml).join('') + '</div>' : ''
+      library: libHits.length ? '<div class="sub-lbl lib-lbl"><span>Bibliothèque • Local / NAS (' + totals.library + ')</span></div><div class="live-list">' + libHits.map(libOtherRowHtml).join('') + '</div>' : '',
+      series: r.series.length ? '<div class="sub-lbl"><span>Séries • IPTV (' + totals.series + ')</span></div><div class="poster-grid">' + r.series.map((s) => cardHtml('series', s, { showSource: true })).join('') + '</div>' : '',
+      movies: r.movies.length ? '<div class="sub-lbl"><span>Films • IPTV (' + totals.movies + ')</span></div><div class="poster-grid">' + r.movies.map((m) => cardHtml('movie', m, { showSource: true })).join('') + '</div>' : '',
+      live: r.live.length ? '<div class="sub-lbl"><span>Chaînes Direct • IPTV (' + totals.live + ')</span></div><div class="live-list">' + r.live.map(liveRowHtml).join('') + '</div>' : ''
     };
-    const defaultOrder = ['series', 'movies', 'live', 'library'];
-    const secKey = S.section === 'movies' || S.section === 'series' || S.section === 'live' || S.section === 'library' ? S.section : 'series';
-    const order = [secKey, ...defaultOrder.filter((k) => k !== secKey)];
-    resEl.innerHTML = order.map((k) => blocks[k]).join('');
+    const defaultOrder = ['library', 'series', 'movies', 'live'];
+    resEl.innerHTML = defaultOrder.map((k) => blocks[k]).join('');
     bindBrowseHandlers(resEl);
     return;
   }

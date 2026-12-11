@@ -1903,6 +1903,9 @@ export class RemoteServer {
         }))
         const catNames = new Map(categories.map((c) => [c.id, c.name]))
         const completed = new Set(deps.listCompletedMovieIds())
+        for (const libItem of deps.listLibrary()) {
+          if (libItem.kind === 'movie' && libItem.streamId != null) completed.add(libItem.streamId)
+        }
         const resPage = deps.listVodStreams({
           categoryId,
           page,
@@ -1953,6 +1956,15 @@ export class RemoteServer {
           count: c.seriesCount ?? null
         }))
         const catNames = new Map(categories.map((c) => [c.id, c.name]))
+        const localSeriesEpCounts = new Map<number, number>()
+        for (const libItem of deps.listLibrary()) {
+          if (libItem.kind === 'episode' && libItem.seriesId != null) {
+            localSeriesEpCounts.set(
+              libItem.seriesId,
+              (localSeriesEpCounts.get(libItem.seriesId) ?? 0) + 1
+            )
+          }
+        }
         const resPage = deps.listSeries({
           categoryId,
           page,
@@ -1968,16 +1980,21 @@ export class RemoteServer {
           total: resPage.total,
           page: resPage.page,
           pageSize: resPage.pageSize,
-          items: resPage.items.map((s) => ({
-            id: s.seriesId,
-            title: displayName(s.name),
-            categoryId: s.categoryId,
-            categoryName: catNames.get(s.categoryId) ?? '',
-            image: img(s.cover),
-            rating: cleanRating(s.rating),
-            year: s.year,
-            plot: s.plot
-          }))
+          items: resPage.items.map((s) => {
+            const localEpisodes = localSeriesEpCounts.get(s.seriesId) ?? 0
+            return {
+              id: s.seriesId,
+              title: displayName(s.name),
+              categoryId: s.categoryId,
+              categoryName: catNames.get(s.categoryId) ?? '',
+              image: img(s.cover),
+              rating: cleanRating(s.rating),
+              year: s.year,
+              plot: s.plot,
+              local: localEpisodes > 0,
+              localEpisodes
+            }
+          })
         })
         return
       }
@@ -2058,7 +2075,19 @@ export class RemoteServer {
         return
       }
 
+      const allLibrary = deps.listLibrary()
       const completed = new Set(deps.listCompletedMovieIds())
+      const localSeriesEpCounts = new Map<number, number>()
+      for (const libItem of allLibrary) {
+        if (libItem.kind === 'movie' && libItem.streamId != null) {
+          completed.add(libItem.streamId)
+        } else if (libItem.kind === 'episode' && libItem.seriesId != null) {
+          localSeriesEpCounts.set(
+            libItem.seriesId,
+            (localSeriesEpCounts.get(libItem.seriesId) ?? 0) + 1
+          )
+        }
+      }
       const movieSortBy: 'name' | 'addedAt' | 'rating' | 'year' =
         rawSortBy === 'name' || rawSortBy === 'addedAt' || rawSortBy === 'rating' || rawSortBy === 'year'
           ? rawSortBy
@@ -2118,7 +2147,7 @@ export class RemoteServer {
       const words = normalizeForSearch(q).split(' ').filter(Boolean)
       const matchedLib =
         words.length > 0
-          ? deps.listLibrary().filter((it) => {
+          ? allLibrary.filter((it) => {
               const hay = normalizeForSearch(`${it.title} ${it.seriesName ?? ''}`)
               return words.every((w) => hay.includes(w))
             })
@@ -2132,6 +2161,7 @@ export class RemoteServer {
       const library = librarySlice.map((i) => ({
         libraryId: i.id,
         kind: i.kind,
+        source: i.source,
         streamId: i.streamId,
         seriesId: i.seriesId,
         seriesName: i.seriesName ? displayName(i.seriesName) : null,
@@ -2155,13 +2185,18 @@ export class RemoteServer {
           : []
       const series =
         scope === 'series' || scope === 'all'
-          ? seriesPage.items.map((s) => ({
-              id: s.seriesId,
-              title: displayName(s.name),
-              image: img(s.cover),
-              rating: cleanRating(s.rating),
-              year: s.year
-            }))
+          ? seriesPage.items.map((s) => {
+              const localEpisodes = localSeriesEpCounts.get(s.seriesId) ?? 0
+              return {
+                id: s.seriesId,
+                title: displayName(s.name),
+                image: img(s.cover),
+                rating: cleanRating(s.rating),
+                year: s.year,
+                local: localEpisodes > 0,
+                localEpisodes
+              }
+            })
           : []
       const live =
         scope === 'live' || scope === 'all'
