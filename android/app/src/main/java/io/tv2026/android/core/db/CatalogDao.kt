@@ -1,5 +1,6 @@
 package io.tv2026.android.core.db
 
+import androidx.room.RoomDatabase
 import androidx.paging.PagingSource
 import androidx.room.ColumnInfo
 import androidx.room.Dao
@@ -22,7 +23,22 @@ data class GroupingRow(
 )
 
 @Dao
-abstract class CatalogDao {
+abstract class CatalogDao(private val db: RoomDatabase) {
+    /**
+     * Bulk rewrite of a 200k-row table: drop its indexes, rewrite, recreate them. Maintaining
+     * 7 indexes row by row (and deleting row by row: Room's invalidation trigger prevents
+     * SQLite's fast truncate) made the write ~3.5x slower. Run inside the transaction, so a
+     * failure restores the old rows and indexes. The SQL is Room's own, from sqlite_master.
+     */
+    protected suspend fun withoutIndexes(table: String, block: suspend () -> Unit) {
+        val w = db.openHelper.writableDatabase
+        val indexes = w.query("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL", arrayOf(table))
+            .use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
+        indexes.forEach { (name, _) -> w.execSQL("DROP INDEX `$name`") }
+        block()
+        indexes.forEach { (_, sql) -> w.execSQL(sql) }
+    }
+
     // ------------------------------------------------------------ categories
 
     @Query("SELECT * FROM categories WHERE kind = :kind")
@@ -70,8 +86,10 @@ abstract class CatalogDao {
     open suspend fun replaceVod(categories: List<CategoryEntity>, rows: List<VodStreamEntity>) {
         deleteCategories(CatalogKind.VOD)
         insertCategories(categories)
-        deleteVod()
-        rows.chunked(CHUNK).forEach { insertVod(it) }
+        withoutIndexes("vod_streams") {
+            deleteVod()
+            rows.chunked(CHUNK).forEach { insertVod(it) }
+        }
     }
 
     // ------------------------------------------------------------ series
@@ -107,8 +125,10 @@ abstract class CatalogDao {
     open suspend fun replaceSeries(categories: List<CategoryEntity>, rows: List<SeriesEntity>) {
         deleteCategories(CatalogKind.SERIES)
         insertCategories(categories)
-        deleteSeries()
-        rows.chunked(CHUNK).forEach { insertSeries(it) }
+        withoutIndexes("series") {
+            deleteSeries()
+            rows.chunked(CHUNK).forEach { insertSeries(it) }
+        }
     }
 
     // ------------------------------------------------------------ live
@@ -132,8 +152,10 @@ abstract class CatalogDao {
     open suspend fun replaceLive(categories: List<CategoryEntity>, rows: List<LiveStreamEntity>) {
         deleteCategories(CatalogKind.LIVE)
         insertCategories(categories)
-        deleteLive()
-        rows.chunked(CHUNK).forEach { insertLive(it) }
+        withoutIndexes("live_streams") {
+            deleteLive()
+            rows.chunked(CHUNK).forEach { insertLive(it) }
+        }
     }
 
     @Transaction

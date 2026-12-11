@@ -76,10 +76,12 @@ class CatalogRepository(
     // on a TV box this froze the UI long enough for an ANR.
     suspend fun refreshVod(): RefreshResult = withContext(Dispatchers.Default) { coroutineScope {
         val c = client()
+        val t = RefreshTimer("vod")
         val cats = async { c.getVodCategories() }
         val streams = async { c.getVodStreams() }
         val catRows = cats.await().toEntities(CatalogKind.VOD)
         val list = streams.await()
+        t.lap("download+parse", list.size)
         val v = catRows.associate { it.categoryId to it.categoryName }.let { names ->
             Versions.group(list.map { Versions.Input(it.streamId, it.name, it.year, names[it.categoryId], it.tmdbId) })
         }
@@ -93,16 +95,20 @@ class CatalogRepository(
                 isPrimary = o.primary,
             )
         }
+        t.lap("group+map", rows.size)
         dao.replaceVod(catRows, rows)
+        t.lap("db", rows.size)
         RefreshResult(catRows.size, rows.size)
     } }
 
     suspend fun refreshSeries(): RefreshResult = withContext(Dispatchers.Default) { coroutineScope {
         val c = client()
+        val t = RefreshTimer("series")
         val cats = async { c.getSeriesCategories() }
         val list = async { c.getSeries() }
         val catRows = cats.await().toEntities(CatalogKind.SERIES)
         val items = list.await()
+        t.lap("download+parse", items.size)
         val v = catRows.associate { it.categoryId to it.categoryName }.let { names ->
             Versions.group(items.map { Versions.Input(it.seriesId, it.name, it.year, names[it.categoryId], it.tmdbId) })
         }
@@ -116,7 +122,9 @@ class CatalogRepository(
                 isPrimary = o.primary,
             )
         }
+        t.lap("group+map", rows.size)
         dao.replaceSeries(catRows, rows)
+        t.lap("db", rows.size)
         RefreshResult(catRows.size, rows.size)
     } }
 
@@ -146,17 +154,22 @@ class CatalogRepository(
 
     suspend fun refreshLive(): RefreshResult = withContext(Dispatchers.Default) { coroutineScope {
         val c = client()
+        val t = RefreshTimer("live")
         val cats = async { c.getLiveCategories() }
         val list = async { c.getLiveStreams() }
         val catRows = cats.await().toEntities(CatalogKind.LIVE)
-        val rows = list.await().mapIndexed { i, it ->
+        val raw = list.await()
+        t.lap("download+parse", raw.size)
+        val rows = raw.mapIndexed { i, it ->
             LiveStreamEntity(
                 streamId = it.streamId, name = it.name, searchName = SearchText.normalize(it.name),
                 icon = it.icon, number = it.number, epgChannelId = it.epgChannelId,
                 categoryId = it.categoryId, hasArchive = it.hasArchive, position = i,
             )
         }
+        t.lap("map", rows.size)
         dao.replaceLive(catRows, rows)
+        t.lap("db", rows.size)
         RefreshResult(catRows.size, rows.size)
     } }
 
@@ -215,3 +228,13 @@ class CatalogRepository(
 
 private fun List<Category>.toEntities(kind: CatalogKind) =
     mapIndexed { i, c -> CategoryEntity(kind, c.categoryId, c.categoryName, c.parentId, i) }
+
+/** Per-stage refresh timings in logcat (tag TV2026Refresh): counts and milliseconds only. */
+private class RefreshTimer(private val what: String) {
+    private var last = android.os.SystemClock.elapsedRealtime()
+    fun lap(stage: String, count: Int) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        android.util.Log.i("TV2026Refresh", "$what $stage: ${now - last} ms ($count)")
+        last = now
+    }
+}
