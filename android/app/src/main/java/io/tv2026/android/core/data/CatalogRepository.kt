@@ -85,7 +85,8 @@ class CatalogRepository(
         val v = catRows.associate { it.categoryId to it.categoryName }.let { names ->
             Versions.group(list.map { Versions.Input(it.streamId, it.name, it.year, names[it.categoryId], it.tmdbId) })
         }
-        val rows = list.mapIndexed { i, it ->
+        val rows = parallelRows(list.size) { i ->
+            val it = list[i]
             val o = v[i]
             VodStreamEntity(
                 streamId = it.streamId, name = it.name, searchName = SearchText.normalize(it.name),
@@ -112,7 +113,8 @@ class CatalogRepository(
         val v = catRows.associate { it.categoryId to it.categoryName }.let { names ->
             Versions.group(items.map { Versions.Input(it.seriesId, it.name, it.year, names[it.categoryId], it.tmdbId) })
         }
-        val rows = items.mapIndexed { i, it ->
+        val rows = parallelRows(items.size) { i ->
+            val it = items[i]
             val o = v[i]
             SeriesEntity(
                 seriesId = it.seriesId, name = it.name, searchName = SearchText.normalize(it.name),
@@ -160,7 +162,8 @@ class CatalogRepository(
         val catRows = cats.await().toEntities(CatalogKind.LIVE)
         val raw = list.await()
         t.lap("download+parse", raw.size)
-        val rows = raw.mapIndexed { i, it ->
+        val rows = parallelRows(raw.size) { i ->
+            val it = raw[i]
             LiveStreamEntity(
                 streamId = it.streamId, name = it.name, searchName = SearchText.normalize(it.name),
                 icon = it.icon, number = it.number, epgChannelId = it.epgChannelId,
@@ -237,4 +240,12 @@ private class RefreshTimer(private val what: String) {
         android.util.Log.i("TV2026Refresh", "$what $stage: ${now - last} ms ($count)")
         last = now
     }
+}
+
+/** `List(n) { f(it) }` spread over all cores, in order: f must not share mutable state. */
+private fun <T> parallelRows(n: Int, f: (Int) -> T): List<T> {
+    val out = arrayOfNulls<Any?>(n)
+    java.util.stream.IntStream.range(0, n).parallel().forEach { out[it] = f(it) }
+    @Suppress("UNCHECKED_CAST")
+    return out.asList() as List<T>
 }

@@ -274,17 +274,20 @@ object Versions {
         val year = IntArray(n)
         val rankOf = IntArray(n)
         val labelOf = arrayOfNulls<String>(n)
-        val labels = HashMap<String, String>()
-        for (i in 0 until n) {
+        // Each title is parsed on its own: spread over all cores (each index writes only its own
+        // slots). parse/normalize keep no shared mutable state.
+        java.util.stream.IntStream.range(0, n).parallel().forEach { i ->
             val it = items[i]
             val p = parse(it.name, it.year, it.categoryName)
             base[i] = p.base
             title[i] = SearchText.normalize(p.base)
             year[i] = p.year ?: 0
             rankOf[i] = rank(p)
-            val l = label(p)
-            labelOf[i] = labels.getOrPut(l) { l }
+            labelOf[i] = label(p)
         }
+        // One shared String per distinct label (a few hundred), as before: HashMap isn't thread-safe.
+        val labels = HashMap<String, String>()
+        for (i in 0 until n) { val l = labelOf[i]!!; labelOf[i] = labels.getOrPut(l) { l } }
         val parent = IntArray(n) { it }
         val tmdb = LongArray(n) { items[it].tmdbId ?: 0L } // per root; 0 = none
         fun find(x: Int): Int { var r = x; while (parent[r] != r) { parent[r] = parent[parent[r]]; r = parent[r] }; return r }

@@ -30,6 +30,46 @@ abstract class CatalogDao(private val db: RoomDatabase) {
      * SQLite's fast truncate) made the write ~3.5x slower. Run inside the transaction, so a
      * failure restores the old rows and indexes. The SQL is Room's own, from sqlite_master.
      */
+    /** Binds one row's values in column order. */
+    protected class RowBinder(private val st: androidx.sqlite.db.SupportSQLiteStatement) {
+        private var i = 1
+        fun reset() { i = 1; st.clearBindings() }
+        fun long(v: Long?) { if (v == null) st.bindNull(i) else st.bindLong(i, v); i++ }
+        fun double(v: Double?) { if (v == null) st.bindNull(i) else st.bindDouble(i, v); i++ }
+        fun text(v: String?) { if (v == null) st.bindNull(i) else st.bindString(i, v); i++ }
+        fun bool(v: Boolean) = long(if (v) 1L else 0L)
+    }
+
+    /**
+     * INSERT OR REPLACE many rows per statement (as many as fit in 999 parameters). Same rows,
+     * same order, same conflict rule as Room's @Insert, but the Android framework's per-
+     * statement work (connection, statement cache, …) happens once per ~50 rows instead of
+     * once per row — that work, not SQLite, was most of a 200k-row insert on a TV box.
+     */
+    protected fun <T> insertMany(table: String, columns: List<String>, rows: List<T>, bind: RowBinder.(T) -> Unit) {
+        val w = db.openHelper.writableDatabase
+        val per = (999 / columns.size).coerceAtLeast(1)
+        val one = columns.joinToString(",", "(", ")") { "?" }
+        fun compile(k: Int) = w.compileStatement(
+            "INSERT OR REPLACE INTO `$table` (${columns.joinToString(",") { "`$it`" }}) VALUES " + List(k) { one }.joinToString(","),
+        )
+        var full: androidx.sqlite.db.SupportSQLiteStatement? = null
+        try {
+            var start = 0
+            while (start < rows.size) {
+                val k = minOf(per, rows.size - start)
+                val st = if (k == per) full ?: compile(per).also { full = it } else compile(k)
+                val b = RowBinder(st).apply { reset() }
+                for (r in start until start + k) b.bind(rows[r])
+                st.executeInsert()
+                if (st !== full) st.close()
+                start += k
+            }
+        } finally {
+            full?.close()
+        }
+    }
+
     protected suspend fun withoutIndexes(table: String, block: suspend () -> Unit) {
         val w = db.openHelper.writableDatabase
         val indexes = w.query("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL", arrayOf(table))
@@ -93,7 +133,12 @@ abstract class CatalogDao(private val db: RoomDatabase) {
         insertCategories(categories)
         withoutIndexes("vod_streams") {
             deleteVod()
-            rows.chunked(CHUNK).forEach { insertVod(it) }
+            insertMany("vod_streams", VOD_COLUMNS, rows) { r ->
+                long(r.streamId); text(r.name); text(r.searchName); text(r.streamIcon); double(r.rating)
+                text(r.containerExtension); text(r.categoryId); long(r.year?.toLong()); long(r.addedAt); long(r.tmdbId)
+                text(r.groupKey); text(r.displayName); text(r.versionLabel); long(r.versionRank.toLong())
+                long(r.versionCount.toLong()); bool(r.isPrimary)
+            }
         }
     }
 
@@ -132,7 +177,12 @@ abstract class CatalogDao(private val db: RoomDatabase) {
         insertCategories(categories)
         withoutIndexes("series") {
             deleteSeries()
-            rows.chunked(CHUNK).forEach { insertSeries(it) }
+            insertMany("series", SERIES_COLUMNS, rows) { r ->
+                long(r.seriesId); text(r.name); text(r.searchName); text(r.cover); double(r.rating); text(r.categoryId)
+                long(r.year?.toLong()); long(r.lastModified); text(r.plot); text(r.genre); long(r.tmdbId)
+                text(r.groupKey); text(r.displayName); text(r.versionLabel); long(r.versionRank.toLong())
+                long(r.versionCount.toLong()); bool(r.isPrimary)
+            }
         }
     }
 
@@ -159,7 +209,10 @@ abstract class CatalogDao(private val db: RoomDatabase) {
         insertCategories(categories)
         withoutIndexes("live_streams") {
             deleteLive()
-            rows.chunked(CHUNK).forEach { insertLive(it) }
+            insertMany("live_streams", LIVE_COLUMNS, rows) { r ->
+                long(r.streamId); text(r.name); text(r.searchName); text(r.icon); long(r.number?.toLong())
+                text(r.epgChannelId); text(r.categoryId); bool(r.hasArchive); long(r.position.toLong())
+            }
         }
     }
 
@@ -173,7 +226,18 @@ abstract class CatalogDao(private val db: RoomDatabase) {
         rows.forEach { setSeriesVersion(it.id, it.groupKey, it.displayName, it.label, it.rank, it.count, it.primary) }
     }
 
-    private companion object {
+    internal companion object {
         const val CHUNK = 500
+        internal val VOD_COLUMNS = listOf(
+            "stream_id", "name", "search_name", "stream_icon", "rating", "container_extension", "category_id", "year",
+            "added_at", "tmdb_id", "group_key", "display_name", "version_label", "version_rank", "version_count", "is_primary",
+        )
+        internal val SERIES_COLUMNS = listOf(
+            "series_id", "name", "search_name", "cover", "rating", "category_id", "year", "last_modified", "plot", "genre",
+            "tmdb_id", "group_key", "display_name", "version_label", "version_rank", "version_count", "is_primary",
+        )
+        internal val LIVE_COLUMNS = listOf(
+            "stream_id", "name", "search_name", "icon", "number", "epg_channel_id", "category_id", "has_archive", "position",
+        )
     }
 }
