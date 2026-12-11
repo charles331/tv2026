@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -26,6 +27,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import io.tv2026.android.ui.common.VoiceSearchButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -107,6 +109,14 @@ fun LiveScreen() {
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             singleLine = true, placeholder = { Text("Rechercher une chaîne") },
             leadingIcon = { Icon(Icons.Default.Search, null) },
+            trailingIcon = {
+                androidx.compose.foundation.layout.Row {
+                    if (search.isNotEmpty()) androidx.compose.material3.IconButton(onClick = { vm.search.value = "" }) {
+                        Icon(Icons.Default.Clear, "Effacer")
+                    }
+                    VoiceSearchButton("Quelle chaîne ?") { vm.search.value = it }
+                }
+            },
         )
         LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             item { FilterChip(selected == null, { vm.category.value = null }, { Text("Tout") }) }

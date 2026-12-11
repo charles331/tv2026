@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import io.tv2026.android.ui.common.VoiceSearchButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -122,7 +123,10 @@ fun CatalogScreen(kind: CatalogKind, onOpen: (Long) -> Unit) {
                 placeholder = { Text(if (kind == CatalogKind.VOD) "Rechercher un film" else "Rechercher une série") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
                 trailingIcon = {
-                    if (search.isNotEmpty()) IconButton(onClick = { vm.search.value = "" }) { Icon(Icons.Default.Clear, "Effacer") }
+                    Row {
+                        if (search.isNotEmpty()) IconButton(onClick = { vm.search.value = "" }) { Icon(Icons.Default.Clear, "Effacer") }
+                        VoiceSearchButton(if (kind == CatalogKind.VOD) "Quel film ?" else "Quelle série ?") { vm.search.value = it }
+                    }
                 },
             )
             SortMenu(sort) { vm.sort.value = it }
