@@ -28,7 +28,9 @@ import io.tv2026.android.core.player.Phase
 import io.tv2026.android.core.player.PlayKind
 import io.tv2026.android.core.player.PlayRequest
 import io.tv2026.android.core.player.PlaybackController
-import io.tv2026.android.core.player.PlayerEngine
+import io.tv2026.android.core.player.ExoPlayerEngine
+import io.tv2026.android.core.player.PlayerKind
+import io.tv2026.android.core.player.SwitchableEngine
 import io.tv2026.android.core.player.VlcPlayerEngine
 import io.tv2026.android.ui.common.factory
 import io.tv2026.android.ui.theme.Tv2026Theme
@@ -37,7 +39,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class PlayerViewModel(container: AppContainer, context: Context) : ViewModel() {
-    val engine: PlayerEngine = VlcPlayerEngine(context)
+    private val settings = container.settings
+    val engine = SwitchableEngine(settings.player.value, viewModelScope) { kind ->
+        when (kind) {
+            PlayerKind.VLC -> VlcPlayerEngine(context)
+            PlayerKind.EXO -> ExoPlayerEngine(context)
+        }
+    }
     val controller = PlaybackController(
         engine = engine,
         lock = container.connectionLock,
@@ -54,6 +62,12 @@ class PlayerViewModel(container: AppContainer, context: Context) : ViewModel() {
         scope = viewModelScope,
         persistScope = container.appScope,
     )
+
+    /** Switches VLC ↔ ExoPlayer now, resuming at the same position; remembered as the default. */
+    fun switchEngine(kind: PlayerKind) {
+        settings.setPlayer(kind)
+        if (engine.switchTo(kind)) controller.reload()
+    }
 
     override fun onCleared() {
         controller.close()
@@ -82,7 +96,7 @@ class PlayerActivity : ComponentActivity() {
         }
         setContent {
             Tv2026Theme {
-                PlayerScreen(vm.engine, vm.controller, inPip = inPip.value, onClose = ::finish)
+                PlayerScreen(vm.engine, vm.controller, inPip = inPip.value, onClose = ::finish, onSwitchEngine = vm::switchEngine)
             }
         }
         if (savedInstanceState == null) intent.toPlayRequest()?.let(vm.controller::open) ?: finish()

@@ -38,8 +38,10 @@ private class FakeEngine : PlayerEngine {
     override fun stop() { stops++; emit { it.copy(state = EngineState.IDLE) } }
     override fun selectAudio(trackId: Int) = Unit
     override fun selectSubtitle(trackId: Int) = Unit
-    override fun setScale(scale: VideoScale) = Unit
-    override fun release() = Unit
+    var lastScale: VideoScale? = null
+    var released = false
+    override fun setScale(scale: VideoScale) { lastScale = scale }
+    override fun release() { released = true }
 }
 
 private class MemProgress : ProgressStore {
@@ -187,5 +189,25 @@ class PlaybackControllerTest {
         c.open(movie); runCurrent()
         assertEquals(Phase.FAILED, c.state.value.phase)
         assertFalse(lock.isBusy())
+    }
+
+    @Test
+    fun switchingEngine_reopensSameStreamAtPosition_keepingTheConnection() = runTest {
+        val vlc = FakeEngine(); val exo = FakeEngine()
+        val sw = SwitchableEngine(PlayerKind.VLC, backgroundScope) { if (it == PlayerKind.VLC) vlc else exo }
+        val c = PlaybackController(sw, lock, progress, resolveUrl = { "http://p/m/${it.id}" }, scope = backgroundScope)
+        c.open(movie); runCurrent()
+        sw.setScale(VideoScale.RATIO_4_3)
+        vlc.emit { it.copy(state = EngineState.PLAYING, positionMs = 754_000, durationMs = 6_000_000, seekable = true) }; runCurrent()
+        assertTrue(sw.switchTo(PlayerKind.EXO))
+        c.reload(); runCurrent()
+        assertTrue(vlc.released)
+        assertEquals(VideoScale.RATIO_4_3, exo.lastScale)
+        assertEquals("http://p/m/42", exo.opens.single().first.uri)
+        assertEquals(754_000L, exo.opens.single().second)
+        assertEquals(LockHolder.PLAYBACK, lock.current())
+        assertFalse("same kind is a no-op", sw.switchTo(PlayerKind.EXO))
+        exo.emit { it.copy(state = EngineState.PLAYING, positionMs = 760_000) }; runCurrent()
+        assertEquals(760_000L, c.state.value.engine.positionMs)
     }
 }

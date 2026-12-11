@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -190,6 +191,7 @@ fun SettingsScreen() {
                     Button(onClick = vm::refreshAll, enabled = !busy) { Text("Tout mettre à jour") }
                 }
             }
+            PlayerSettingsCard()
             DownloadSettingsCard()
             TextButton(onClick = vm::signOut, enabled = !busy) {
                 Text("Supprimer les identifiants", color = MaterialTheme.colorScheme.error)
@@ -201,6 +203,31 @@ fun SettingsScreen() {
                 "Vous êtes responsable de disposer des droits sur les contenus auxquels vous accédez.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+@Composable
+private fun PlayerSettingsCard() {
+    val settings = appContainer().settings
+    val current by settings.player.collectAsStateWithLifecycle()
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Lecteur vidéo", style = MaterialTheme.typography.titleMedium)
+            io.tv2026.android.core.player.PlayerKind.entries.forEach { k ->
+                androidx.compose.foundation.layout.Row(
+                    Modifier.fillMaxWidth().selectable(k == current) { settings.setPlayer(k) },
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    androidx.compose.material3.RadioButton(k == current, onClick = { settings.setPlayer(k) })
+                    Text(io.tv2026.android.ui.player.engineLabel(k))
+                }
+            }
+            Text(
+                "Si une vidéo ne s'affiche pas ou n'a pas de son, essayez l'autre lecteur " +
+                    "(bouton en bas à droite pendant la lecture).",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

@@ -133,6 +133,19 @@ class PlaybackController(
         internal.update { it.copy(resumedFromMs = 0) }
     }
 
+    /**
+     * Reopens the current stream at the last position, keeping the provider
+     * connection: used after switching the player engine.
+     */
+    fun reload() {
+        val src = source ?: return
+        val req = internal.value.request ?: return
+        if (internal.value.phase == Phase.ENDED || internal.value.phase == Phase.FAILED) { retry(); return }
+        val pos = maxOf(lastPositionMs, engine.snapshot.value.positionMs)
+        engine.open(src, if (req.isLive) 0 else pos)
+        internal.update { it.copy(phase = Phase.STARTING, resumedFromMs = 0) }
+    }
+
     /** Retry after a final failure. */
     fun retry() {
         internal.value.request?.let(::open)

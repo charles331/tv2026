@@ -36,13 +36,26 @@ data class MediaSource(val uri: String, val isLive: Boolean, val isNetwork: Bool
 
 enum class EngineState { IDLE, OPENING, BUFFERING, PLAYING, PAUSED, ENDED, ERROR }
 
-enum class VideoScale(val label: String) {
+/** Picture format. [ratio] forces a display aspect (width / height) instead of the video's own. */
+enum class VideoScale(val label: String, val ratio: Pair<Int, Int>? = null) {
     FIT("Adapter"),
-    FILL("Remplir"),
+    FILL("Zoom"),
     STRETCH("Étirer"),
-    RATIO_16_9("16:9"),
-    RATIO_4_3("4:3"),
     ORIGINAL("Original"),
+    RATIO_16_9("16:9", 16 to 9),
+    RATIO_4_3("4:3", 4 to 3),
+    RATIO_16_10("16:10", 16 to 10),
+    RATIO_2_1("2:1", 2 to 1),
+    RATIO_221("2.21:1", 221 to 100),
+    RATIO_235("2.35:1", 235 to 100),
+    RATIO_239("2.39:1", 239 to 100),
+    RATIO_5_4("5:4", 5 to 4),
+}
+
+/** Which engine plays the video. */
+enum class PlayerKind(val label: String) {
+    VLC("VLC"),
+    EXO("ExoPlayer"),
 }
 
 data class Track(val id: Int, val name: String)

@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.AlertDialog
@@ -46,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,16 +72,24 @@ import io.tv2026.android.core.player.EngineState
 import io.tv2026.android.core.player.Phase
 import io.tv2026.android.core.player.PlaybackController
 import io.tv2026.android.core.player.PlaybackUi
-import io.tv2026.android.core.player.PlayerEngine
+import io.tv2026.android.core.player.PlayerKind
+import io.tv2026.android.core.player.SwitchableEngine
 import io.tv2026.android.core.player.Track
 import io.tv2026.android.core.player.VideoScale
 import kotlinx.coroutines.delay
 
-private enum class TrackDialog { AUDIO, SUBTITLES }
+private enum class TrackDialog { AUDIO, SUBTITLES, FORMAT, ENGINE }
 
 @Composable
-fun PlayerScreen(engine: PlayerEngine, controller: PlaybackController, inPip: Boolean, onClose: () -> Unit) {
+fun PlayerScreen(
+    engine: SwitchableEngine,
+    controller: PlaybackController,
+    inPip: Boolean,
+    onClose: () -> Unit,
+    onSwitchEngine: (PlayerKind) -> Unit,
+) {
     val ui by controller.state.collectAsStateWithLifecycle()
+    val engineKind by engine.kind.collectAsStateWithLifecycle()
     var controlsVisible by remember { mutableStateOf(true) }
     var interaction by remember { mutableIntStateOf(0) } // bump to restart the auto-hide timer
     var dialog by remember { mutableStateOf<TrackDialog?>(null) }
@@ -118,17 +129,23 @@ fun PlayerScreen(engine: PlayerEngine, controller: PlaybackController, inPip: Bo
                 }
             },
     ) {
-        AndroidView(
-            factory = { ctx ->
-                FrameLayout(ctx).also { frame ->
-                    val video = engine.createVideoView(frame)
-                    frame.addView(video)
-                    engine.attach(video)
-                }
-            },
-            onRelease = { engine.detach() },
-            modifier = Modifier.fillMaxSize(),
-        )
+        // A new engine needs its own video view.
+        key(engineKind) {
+            // Captured value, not the live state: when this view goes away after a
+            // switch, it must not detach the engine that replaced it.
+            val viewKind = engineKind
+            AndroidView(
+                factory = { ctx ->
+                    FrameLayout(ctx).also { frame ->
+                        val video = engine.createVideoView(frame)
+                        frame.addView(video)
+                        engine.attach(video)
+                    }
+                },
+                onRelease = { if (engine.kind.value == viewKind) engine.detach() },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         if (inPip) return@Box
 
@@ -149,10 +166,7 @@ fun PlayerScreen(engine: PlayerEngine, controller: PlaybackController, inPip: Bo
                 onClose = onClose,
                 onInteract = { interaction++ },
                 onTracks = { dialog = it },
-                onScale = {
-                    val all = VideoScale.entries
-                    engine.setScale(all[(ui.engine.scale.ordinal + 1) % all.size])
-                },
+                engineKind = engineKind,
             )
         }
 
@@ -164,8 +178,19 @@ fun PlayerScreen(engine: PlayerEngine, controller: PlaybackController, inPip: Bo
             onPick = { engine.selectAudio(it); dialog = null }, onDismiss = { dialog = null })
         TrackDialog.SUBTITLES -> TrackPicker("Sous-titres", ui.engine.subtitleTracks, ui.engine.subtitleTrack, allowOff = true,
             onPick = { engine.selectSubtitle(it); dialog = null }, onDismiss = { dialog = null })
+        TrackDialog.FORMAT -> TrackPicker("Format de l'image", VideoScale.entries.map { Track(it.ordinal, it.label) },
+            ui.engine.scale.ordinal, allowOff = false,
+            onPick = { engine.setScale(VideoScale.entries[it]); dialog = null }, onDismiss = { dialog = null })
+        TrackDialog.ENGINE -> TrackPicker("Lecteur vidéo", PlayerKind.entries.map { Track(it.ordinal, engineLabel(it)) },
+            engineKind.ordinal, allowOff = false,
+            onPick = { onSwitchEngine(PlayerKind.entries[it]); dialog = null }, onDismiss = { dialog = null })
         null -> Unit
     }
+}
+
+internal fun engineLabel(k: PlayerKind): String = when (k) {
+    PlayerKind.VLC -> "VLC — lit tous les formats (recommandé)"
+    PlayerKind.EXO -> "ExoPlayer — décodeurs du téléphone, HDR"
 }
 
 /** Spinner / reconnecting / error / ended, centred over the video. */
@@ -176,7 +201,8 @@ private fun StatusLayer(ui: PlaybackUi, controller: PlaybackController, onClose:
         ui.phase == Phase.WAITING_CONNECTION -> "Connexion au fournisseur…"
         ui.phase == Phase.RECONNECTING -> "Reconnexion (${ui.reconnectAttempt}/${PlaybackController.MAX_RECONNECTS})…"
         ui.phase == Phase.STARTING || e.state == EngineState.OPENING -> "Ouverture…"
-        e.state == EngineState.BUFFERING -> "Mise en mémoire tampon ${e.bufferingPercent.toInt()} %"
+        e.state == EngineState.BUFFERING ->
+            if (e.bufferingPercent > 0f) "Mise en mémoire tampon ${e.bufferingPercent.toInt()} %" else "Mise en mémoire tampon…"
         else -> null
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -220,7 +246,7 @@ private fun Controls(
     onClose: () -> Unit,
     onInteract: () -> Unit,
     onTracks: (TrackDialog) -> Unit,
-    onScale: () -> Unit,
+    engineKind: PlayerKind,
 ) {
     val e = ui.engine
     val req = ui.request
@@ -278,11 +304,16 @@ private fun Controls(
                 .safeDrawingPadding().padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             if (canSeek) SeekBar(e.positionMs, e.durationMs, onSeek = { controller.seekTo(it); onInteract() }, onDrag = onInteract)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.weight(1f))
+            // Scrolls when the screen is too narrow (portrait).
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 TextIconButton(Icons.Default.Audiotrack, "Audio", enabled = e.audioTracks.size > 1) { onTracks(TrackDialog.AUDIO) }
                 TextIconButton(Icons.Default.Subtitles, "Sous-titres", enabled = e.subtitleTracks.isNotEmpty()) { onTracks(TrackDialog.SUBTITLES) }
-                TextIconButton(Icons.Default.AspectRatio, e.scale.label) { onScale(); onInteract() }
+                TextIconButton(Icons.Default.AspectRatio, e.scale.label) { onTracks(TrackDialog.FORMAT) }
+                TextIconButton(Icons.Default.SmartDisplay, engineKind.label) { onTracks(TrackDialog.ENGINE) }
             }
         }
     }

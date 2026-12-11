@@ -120,9 +120,15 @@ class VlcPlayerEngine(context: Context) : PlayerEngine {
             VideoScale.FIT -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
             VideoScale.FILL -> MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
             VideoScale.STRETCH -> MediaPlayer.ScaleType.SURFACE_FILL
+            VideoScale.ORIGINAL -> MediaPlayer.ScaleType.SURFACE_ORIGINAL
             VideoScale.RATIO_16_9 -> MediaPlayer.ScaleType.SURFACE_16_9
             VideoScale.RATIO_4_3 -> MediaPlayer.ScaleType.SURFACE_4_3
-            VideoScale.ORIGINAL -> MediaPlayer.ScaleType.SURFACE_ORIGINAL
+            VideoScale.RATIO_16_10 -> MediaPlayer.ScaleType.SURFACE_16_10
+            VideoScale.RATIO_2_1 -> MediaPlayer.ScaleType.SURFACE_2_1
+            VideoScale.RATIO_221 -> MediaPlayer.ScaleType.SURFACE_221_1
+            VideoScale.RATIO_235 -> MediaPlayer.ScaleType.SURFACE_235_1
+            VideoScale.RATIO_239 -> MediaPlayer.ScaleType.SURFACE_239_1
+            VideoScale.RATIO_5_4 -> MediaPlayer.ScaleType.SURFACE_5_4
         }
     }
 

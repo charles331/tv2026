@@ -1,6 +1,7 @@
 package io.tv2026.android.core.settings
 
 import android.content.Context
+import io.tv2026.android.core.player.PlayerKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,7 +19,19 @@ class AppSettings(context: Context) {
         _wifiOnly.value = value
     }
 
+    private val _player = MutableStateFlow(
+        prefs.getString(K_PLAYER, null)?.let { runCatching { PlayerKind.valueOf(it) }.getOrNull() } ?: PlayerKind.VLC,
+    )
+    /** Video engine: VLC (every codec) or ExoPlayer (device decoders, HDR). */
+    val player: StateFlow<PlayerKind> = _player.asStateFlow()
+
+    fun setPlayer(value: PlayerKind) {
+        prefs.edit().putString(K_PLAYER, value.name).apply()
+        _player.value = value
+    }
+
     private companion object {
         const val K_WIFI_ONLY = "downloads.wifiOnly"
+        const val K_PLAYER = "player.engine"
     }
 }
