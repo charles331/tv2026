@@ -1,5 +1,6 @@
 package io.tv2026.android.ui.catalog
 
+import androidx.compose.ui.focus.focusProperties
 import io.tv2026.android.ui.common.tvSelectedChip
 import io.tv2026.android.ui.common.tvChipRow
 import androidx.compose.material.icons.filled.CheckCircle
@@ -399,8 +400,14 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
                 }
             }
             items(season?.episodes ?: emptyList(), key = { it.episodeId }) { ep ->
+                // The download button sits inside the (focusable) row, so no direction reaches
+                // it on its own: right from the episode goes to it, left comes back.
+                val rowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+                val downloadFocus = remember { androidx.compose.ui.focus.FocusRequester() }
                 Column(
-                    Modifier.fillMaxWidth().tvFocus(zoom = 1f).clickable {
+                    Modifier.fillMaxWidth().focusRequester(rowFocus)
+                        .focusProperties { right = downloadFocus }
+                        .tvFocus(zoom = 1f, selfOnly = true).clickable {
                         PlayerActivity.start(context, info.playRequest(ep))
                     },
                 ) {
@@ -411,7 +418,10 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
                         if (seen) Icon(Icons.Default.CheckCircle, "Vu", tint = MaterialTheme.colorScheme.primary)
                         else Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
                         Text("${ep.episodeNum}. ${ep.title}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                        DownloadIconButton(rememberDownload(DownloadKind.EPISODE, ep.episodeId)) {
+                        DownloadIconButton(
+                            rememberDownload(DownloadKind.EPISODE, ep.episodeId),
+                            Modifier.focusRequester(downloadFocus).focusProperties { left = rowFocus },
+                        ) {
                             episodeRequest(info, ep)
                         }
                     }

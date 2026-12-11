@@ -98,7 +98,7 @@ fun DownloadButton(row: DownloadEntity?, request: () -> DownloadRequest) {
 
 /** Compact variant for episode rows. */
 @Composable
-fun DownloadIconButton(row: DownloadEntity?, request: () -> DownloadRequest) {
+fun DownloadIconButton(row: DownloadEntity?, modifier: Modifier = Modifier, request: () -> DownloadRequest) {
     val enqueue = rememberEnqueue()
     val c = appContainer()
     IconButton(
@@ -108,7 +108,7 @@ fun DownloadIconButton(row: DownloadEntity?, request: () -> DownloadRequest) {
                 DownloadStatus.FAILED, DownloadStatus.PAUSED -> c.appScope.launch { c.downloads.resume(row.id) }
                 else -> Unit
             }
-        }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)
+        }, modifier = modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)
     ) { StateIcon(row) }
 }
 

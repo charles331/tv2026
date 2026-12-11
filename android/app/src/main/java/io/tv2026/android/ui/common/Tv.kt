@@ -98,12 +98,14 @@ fun Modifier.tvFocus(
     zoom: Float = 1.05f,
     /** Draw the outline inside the bounds, for elements whose parent clips (side menu). */
     inside: Boolean = false,
+    /** Outline only when this element itself is focused, not a button inside it. */
+    selfOnly: Boolean = false,
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     val color = MaterialTheme.colorScheme.primary
     this
         .pageFocusElement()
-        .onFocusChanged { focused = it.hasFocus }
+        .onFocusChanged { focused = if (selfOnly) it.isFocused else it.hasFocus }
         .then(
             if (!focused) Modifier
             else Modifier.scale(zoom).drawWithContent {
