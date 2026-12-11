@@ -138,32 +138,43 @@ export function renderMobileAppHtml(cspNonce?: string): string {
 <style>
   :root {
     color-scheme: dark;
+    /* TV2026 Design System tokens (aligned with tailwind.config.cjs) */
     --bg: #0b0d12;
-    --surface: #141720;
-    --surface-2: #1c202c;
-    --border: rgba(255,255,255,0.1);
-    --text: #f1f5f9;
-    --muted: #94a3b8;
+    --surface: #171a21;
+    --surface-2: #1f232c;
+    --glass: rgba(11,13,18,0.82);
+    --border: rgba(255,255,255,0.08);
+    --border-strong: rgba(255,255,255,0.14);
+    --text: #f8fafc;
+    --text-2: #cbd5e1;
+    --muted: #8b95a7;
     --accent: #6366f1;
-    --accent-soft: rgba(99,102,241,0.18);
+    --accent-hover: #818cf8;
+    --accent-soft: rgba(99,102,241,0.16);
     --phone: #10b981;
     --phone-soft: rgba(16,185,129,0.16);
     --vlc: #f97316;
     --vlc-soft: rgba(249,115,22,0.16);
     --danger: #ef4444;
-    --danger-soft: rgba(239,68,68,0.16);
+    --danger-soft: rgba(239,68,68,0.14);
     --ok: #22c55e;
+    --shadow-poster: 0 8px 24px -8px rgba(0,0,0,0.65);
     --app-h: 100dvh;
-    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.2L6 7.8l3.5-3.6' stroke='%2394a3b8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.2L6 7.8l3.5-3.6' stroke='%238b95a7' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
     margin: 0; padding: 0; height: var(--app-h); overflow: hidden;
     overscroll-behavior: none;
     background: var(--bg); color: var(--text);
-    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
+  .svg-ico { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; display: block; }
+  .svg-ico-sm { width: 15px; height: 15px; }
+  .svg-ico-lg { width: 21px; height: 21px; }
+  .time-row, .mini-s, .hls-seek-lbl, #pVolPct { font-variant-numeric: tabular-nums; }
   body {
     display: flex; flex-direction: column; max-width: 520px; margin: 0 auto;
     background-image:
@@ -190,52 +201,76 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     padding-right: 26px !important;
   }
 
-  /* Compact 1-row Header with integrated Target Switcher */
+  /* Airy iOS App Header (brand on left, Cast pill + quiet icon controls on right) */
   .header {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    padding: calc(env(safe-area-inset-top) + 6px) max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: calc(env(safe-area-inset-top) + 8px) max(14px, env(safe-area-inset-right)) 8px max(14px, env(safe-area-inset-left));
     flex-shrink: 0;
   }
   body.hls-open .header { visibility: hidden; }
   .brand {
-    display: flex; align-items: center; gap: 5px; font-weight: 800; font-size: 14.5px;
-    letter-spacing: -0.02em; min-width: 0; min-height: 44px; padding: 0 4px; border-radius: 10px;
+    display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 18px;
+    letter-spacing: -0.03em; min-width: 0; min-height: 40px; padding: 0 2px; border-radius: 10px;
     flex-shrink: 0;
   }
-  .brand:active { background: rgba(255,255,255,0.06); }
-  .dot { width: 8px; height: 8px; border-radius: 999px; background: var(--ok); box-shadow: 0 0 8px var(--ok); flex-shrink: 0; }
-  .dot.off { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
+  .brand:active { opacity: 0.72; }
+  .dot { width: 7px; height: 7px; border-radius: 999px; background: var(--ok); box-shadow: 0 0 8px rgba(34,197,94,0.65); flex-shrink: 0; }
+  .dot.off { background: #f59e0b; box-shadow: 0 0 8px rgba(245,158,11,0.7); }
   .status-txt { display: none; font-size: 11px; font-weight: 600; color: #fbbf24; white-space: nowrap; }
   .status-txt.show { display: inline; }
 
-  .target-seg {
-    display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px;
-    padding: 3px; border-radius: 11px; flex: 1; min-width: 0; max-width: 224px;
-    background: var(--surface); border: 1px solid var(--border);
+  .header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .cast-pill {
+    min-height: 38px; padding: 0 11px 0 10px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border-strong);
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 13px; font-weight: 600; color: var(--text); letter-spacing: -0.01em;
+    transition: background 0.15s, border-color 0.15s, transform 0.1s;
   }
-  .target-btn {
-    min-height: 38px; border-radius: 8px; font-size: 11.5px; font-weight: 600;
-    color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 4px;
-    padding: 0 3px; white-space: nowrap; transition: background 0.15s, color 0.15s;
-  }
-  .target-btn.active-samsung { background: var(--accent); color: #fff; }
-  .target-btn.active-pc { background: #334155; color: #fff; }
-  .target-btn.active-phone { background: var(--phone); color: #052e16; font-weight: 700; }
+  .cast-pill:active { transform: scale(0.96); }
+  .cast-pill.mode-samsung { background: var(--accent-soft); border-color: rgba(99,102,241,0.42); color: #e0e7ff; }
+  .cast-pill.mode-phone { background: var(--phone-soft); border-color: rgba(16,185,129,0.42); color: #a7f3d0; }
+  .cast-pill.mode-pc { background: var(--surface); border-color: var(--border-strong); color: var(--text); }
+
   .tv-dot {
     width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
     background: #64748b; transition: background 0.2s, box-shadow 0.2s;
   }
-  .tv-dot.online { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
-  .target-btn.active-samsung .tv-dot.online { background: #bbf7d0; box-shadow: 0 0 6px #bbf7d0; }
+  .tv-dot.online { background: var(--ok); box-shadow: 0 0 6px rgba(34,197,94,0.8); }
 
-  .header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
   .icon-btn {
-    width: 40px; height: 44px; flex-shrink: 0; border-radius: 11px;
+    width: 38px; height: 38px; flex-shrink: 0; border-radius: 999px;
     background: var(--surface); border: 1px solid var(--border);
-    display: grid; place-items: center; font-size: 17px; transition: transform 0.1s;
+    color: var(--text-2); display: grid; place-items: center; transition: transform 0.1s, background 0.15s;
   }
-  .icon-btn:active { transform: scale(0.92); }
-  .icon-btn.power { color: #fca5a5; background: rgba(239,68,68,0.1); border-color: rgba(239,68,68,0.28); }
+  .icon-btn:active { transform: scale(0.92); background: var(--surface-2); }
+  .icon-btn.power { color: #fca5a5; background: rgba(239,68,68,0.09); border-color: rgba(239,68,68,0.22); }
+
+  /* Apple-style Cast Target Picker rows inside #targetSheet */
+  .target-list { display: flex; flex-direction: column; gap: 8px; }
+  .target-opt {
+    width: 100%; min-height: 62px; padding: 12px 14px; border-radius: 14px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    display: flex; align-items: center; gap: 12px; text-align: left;
+    transition: border-color 0.15s, background 0.15s, transform 0.1s;
+  }
+  .target-opt:active { transform: scale(0.985); }
+  .target-opt.active-samsung { background: var(--accent-soft); border-color: rgba(99,102,241,0.55); }
+  .target-opt.active-pc { background: rgba(148,163,184,0.14); border-color: rgba(148,163,184,0.45); }
+  .target-opt.active-phone { background: var(--phone-soft); border-color: rgba(16,185,129,0.55); }
+  .target-opt-ico {
+    width: 40px; height: 40px; border-radius: 11px; flex-shrink: 0;
+    background: rgba(255,255,255,0.06); display: grid; place-items: center; color: var(--text);
+  }
+  .target-opt.active-samsung .target-opt-ico { background: var(--accent); color: #fff; }
+  .target-opt.active-phone .target-opt-ico { background: var(--phone); color: #052e16; }
+  .target-opt-meta { flex: 1; min-width: 0; }
+  .target-opt-title { font-size: 14.5px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 7px; }
+  .target-opt-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .target-opt-check { font-size: 16px; font-weight: 700; color: var(--accent-hover); opacity: 0; flex-shrink: 0; }
+  .target-opt.active-samsung .target-opt-check,
+  .target-opt.active-pc .target-opt-check { opacity: 1; }
+  .target-opt.active-phone .target-opt-check { opacity: 1; color: #34d399; }
   @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
   .spinning { display: inline-block; animation: spin 1s linear infinite; }
   @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.45; } }
@@ -290,19 +325,21 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   /* Sticky Search + Live Scope Chips */
   .search-sticky {
     position: sticky; top: 0; z-index: 12;
-    background: rgba(11,13,18,0.94); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
-    margin: 0 -12px 6px; padding: 4px 12px 6px;
+    background: var(--glass); backdrop-filter: saturate(180%) blur(20px); -webkit-backdrop-filter: saturate(180%) blur(20px);
+    margin: 0 -12px 8px; padding: 4px 12px 7px;
   }
   .search-wrap { position: relative; }
   .search-input {
     -webkit-appearance: none; appearance: none;
-    width: 100%; height: 44px; border-radius: 12px;
+    width: 100%; height: 44px; border-radius: 13px;
     background: var(--surface); border: 1px solid var(--border);
-    padding: 0 44px 0 38px; font-size: 16px; outline: none;
+    padding: 0 44px 0 40px; font-size: 16px; outline: none;
+    transition: border-color 0.15s, box-shadow 0.15s;
   }
+  .search-input::placeholder { color: var(--muted); }
   .search-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
-  .search-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(99,102,241,0.22); }
-  .search-ico { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; font-size: 16px; }
+  .search-input:focus { border-color: rgba(99,102,241,0.7); box-shadow: 0 0 0 3px rgba(99,102,241,0.18); }
+  .search-ico { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; display: grid; place-items: center; }
   .search-clear {
     position: absolute; right: 0; top: 0; width: 44px; height: 44px; border-radius: 12px;
     color: var(--muted); display: none; place-items: center; font-size: 15px;
@@ -413,10 +450,11 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   }
 
   /* 3-column poster grid */
-  .poster-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .poster-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; }
   .card {
-    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
     overflow: hidden; text-align: left; display: flex; flex-direction: column; padding: 0;
+    box-shadow: var(--shadow-poster); transition: transform 0.12s ease;
   }
   .card:active { transform: scale(0.97); }
   .poster-box { position: relative; aspect-ratio: 2/3; background: #191d29; overflow: hidden; }
@@ -669,14 +707,16 @@ export function renderMobileAppHtml(cspNonce?: string): string {
 
   .tabbar {
     display: grid; grid-template-columns: repeat(3, 1fr);
-    padding: 6px 8px calc(8px + env(safe-area-inset-bottom));
-    background: rgba(14,17,24,0.98); border-top: 1px solid var(--border); flex-shrink: 0;
+    padding: 6px max(8px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+    background: var(--glass); backdrop-filter: saturate(180%) blur(20px); -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-top: 1px solid var(--border); flex-shrink: 0;
   }
   .tab {
     min-height: 46px; display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 2px; font-size: 11.5px; color: var(--muted); padding: 2px;
+    gap: 3px; font-size: 11px; font-weight: 500; color: var(--muted); padding: 2px;
+    transition: color 0.15s;
   }
-  .tab.active { color: #a5b4fc; font-weight: 600; }
+  .tab.active { color: var(--accent-hover); font-weight: 600; }
 
   /* 3-zone sticky Bottom Sheets with smooth slide-up */
   .backdrop {
@@ -846,14 +886,19 @@ export function renderMobileAppHtml(cspNonce?: string): string {
       <span>TV2026</span>
       <span class="status-txt" id="connTxt">Hors ligne</span>
     </button>
-    <div class="target-seg" role="group" aria-label="Écran de lecture">
-      <button type="button" class="target-btn" id="targetSamsung" data-target="samsung"><span class="tv-dot" id="tizenDot"></span>📺 TV</button>
-      <button type="button" class="target-btn" id="targetPc" data-target="pc">🖥 PC</button>
-      <button type="button" class="target-btn" id="targetPhone" data-target="phone">📱 iPhone</button>
-    </div>
     <div class="header-actions">
-      <button class="icon-btn" id="openRefresh" aria-label="Mettre à jour les catalogues"><span id="refreshIco">↻</span></button>
-      <button class="icon-btn power" id="openPower" aria-label="Alimentation du PC">⏻</button>
+      <button type="button" class="cast-pill mode-pc" id="openTarget" aria-label="Choisir l’écran de lecture">
+        <svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a9 9 0 0 1 8 8"/><path d="M2 16a5 5 0 0 1 4 4"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg>
+        <span id="castPillLabel">PC</span>
+        <span class="tv-dot" id="tizenDot"></span>
+        <svg class="svg-ico svg-ico-sm" style="width:13px;height:13px;opacity:0.65" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+      </button>
+      <button type="button" class="icon-btn" id="openRefresh" aria-label="Mettre à jour les catalogues">
+        <span id="refreshIco"><svg class="svg-ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></span>
+      </button>
+      <button type="button" class="icon-btn power" id="openPower" aria-label="Alimentation du PC">
+        <svg class="svg-ico" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+      </button>
     </div>
   </header>
 
@@ -872,12 +917,12 @@ export function renderMobileAppHtml(cspNonce?: string): string {
           <button type="button" class="pill" data-sec="live">Direct</button>
           <button type="button" class="pill" data-sec="favorites">Favoris</button>
           <button type="button" class="pill active" data-sec="library">Bibliothèque</button>
-          <button type="button" class="pill" data-sec="guide">📅 Guide TV</button>
+          <button type="button" class="pill" data-sec="guide"><svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>Guide TV</button>
         </div>
       </div>
       <div class="search-sticky">
         <form class="search-wrap" id="searchForm" autocomplete="off">
-          <span class="search-ico">🔍</span>
+          <span class="search-ico"><svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
           <input class="search-input" id="searchInput" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Rechercher dans ma bibliothèque…" />
           <button type="button" class="search-clear" id="searchClear" aria-label="Effacer la recherche">✕</button>
         </form>
@@ -935,10 +980,58 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   </div>
 
   <nav class="tabbar" aria-label="Navigation">
-    <button type="button" class="tab active" data-tab="browse"><span style="font-size:18px">🎬</span><span>Catalogue</span></button>
-    <button type="button" class="tab" data-tab="remote"><span style="font-size:18px">🎛</span><span>Télécommande</span></button>
-    <button type="button" class="tab" data-tab="player"><span style="font-size:18px">▶</span><span>Lecture</span></button>
+    <button type="button" class="tab active" data-tab="browse">
+      <svg class="svg-ico svg-ico-lg" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+      <span>Catalogue</span>
+    </button>
+    <button type="button" class="tab" data-tab="remote">
+      <svg class="svg-ico svg-ico-lg" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="3"/><circle cx="12" cy="9" r="2.5"/><line x1="10" y1="16" x2="14" y2="16"/></svg>
+      <span>Télécommande</span>
+    </button>
+    <button type="button" class="tab" data-tab="player">
+      <svg class="svg-ico svg-ico-lg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="10 8.5 16 12 10 15.5 10 8.5" fill="currentColor" stroke="none"/></svg>
+      <span>Lecture</span>
+    </button>
   </nav>
+
+  <!-- Target Screen Picker Sheet (Apple TV / AirPlay style) -->
+  <div class="backdrop" id="targetSheet">
+    <div class="sheet">
+      <div class="sheet-head" data-swipe-close="targetSheet">
+        <div class="handle-bar"></div>
+        <div class="sheet-head-title">Écran de lecture</div>
+        <button type="button" class="sheet-close-x" data-close-sheet aria-label="Fermer">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div class="target-list" role="group" aria-label="Écran de lecture">
+          <button type="button" class="target-opt" id="targetSamsung" data-target="samsung">
+            <span class="target-opt-ico"><svg class="svg-ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg></span>
+            <span class="target-opt-meta">
+              <span class="target-opt-title">TV Samsung <span class="tv-dot" id="targetSheetTizenDot"></span></span>
+              <span class="target-opt-sub" id="targetSamsungSub">Hors ligne — ouvrez TV2026 sur la TV</span>
+            </span>
+            <span class="target-opt-check">✓</span>
+          </button>
+          <button type="button" class="target-opt" id="targetPc" data-target="pc">
+            <span class="target-opt-ico"><svg class="svg-ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg></span>
+            <span class="target-opt-meta">
+              <span class="target-opt-title">PC</span>
+              <span class="target-opt-sub">Application TV2026 sur l’ordinateur</span>
+            </span>
+            <span class="target-opt-check">✓</span>
+          </button>
+          <button type="button" class="target-opt" id="targetPhone" data-target="phone">
+            <span class="target-opt-ico"><svg class="svg-ico" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="11" y1="18" x2="13" y2="18"/></svg></span>
+            <span class="target-opt-meta">
+              <span class="target-opt-title">Cet iPhone</span>
+              <span class="target-opt-sub">Lecture directe ici (Safari ou VLC)</span>
+            </span>
+            <span class="target-opt-check">✓</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- Detail Sheet (Movies, Series, Library, Resume Episode) -->
   <div class="backdrop" id="detailSheet">
@@ -1484,17 +1577,32 @@ function modeTagLabel() {
 }
 
 function updateTargetUi() {
-  $('targetSamsung').className = 'target-btn' + (S.target === 'samsung' ? ' active-samsung' : '');
-  $('targetPc').className = 'target-btn' + (S.target === 'pc' ? ' active-pc' : '');
-  $('targetPhone').className = 'target-btn' + (S.target === 'phone' ? ' active-phone' : '');
+  $('targetSamsung').className = 'target-opt' + (S.target === 'samsung' ? ' active-samsung' : '');
+  $('targetPc').className = 'target-opt' + (S.target === 'pc' ? ' active-pc' : '');
+  $('targetPhone').className = 'target-opt' + (S.target === 'phone' ? ' active-phone' : '');
   const tOnline = Boolean(S.tizen && S.tizen.online);
-  if ($('tizenDot')) $('tizenDot').className = 'tv-dot' + (tOnline ? ' online' : '');
+  if ($('openTarget')) {
+    $('openTarget').className = 'cast-pill ' + (S.target === 'samsung' ? 'mode-samsung' : S.target === 'phone' ? 'mode-phone' : 'mode-pc');
+  }
+  if ($('castPillLabel')) {
+    $('castPillLabel').textContent = S.target === 'samsung' ? 'TV' : S.target === 'phone' ? 'iPhone' : 'PC';
+  }
+  if ($('tizenDot')) {
+    $('tizenDot').className = 'tv-dot' + (tOnline ? ' online' : '');
+    $('tizenDot').style.display = S.target === 'samsung' || tOnline ? 'inline-block' : 'none';
+  }
+  if ($('targetSheetTizenDot')) $('targetSheetTizenDot').className = 'tv-dot' + (tOnline ? ' online' : '');
+  if ($('targetSamsungSub')) {
+    $('targetSamsungSub').textContent = tOnline
+      ? 'En ligne • Lecture directe sur votre TV'
+      : 'Hors ligne — ouvrez TV2026 sur votre TV';
+  }
   if ($('remoteTizenDot')) $('remoteTizenDot').className = 'tv-dot' + (tOnline ? ' online' : '');
   const rScreen = getRemoteNavScreen();
   if ($('remoteTargetTxt')) {
     $('remoteTargetTxt').textContent = rScreen === 'samsung'
-      ? ('Pilotage : 📺 TV Samsung' + (tOnline ? '' : ' (hors ligne)'))
-      : 'Pilotage : 🖥 PC';
+      ? ('Pilotage : TV Samsung' + (tOnline ? '' : ' (hors ligne)'))
+      : 'Pilotage : PC';
   }
   if ($('remoteVolPill') && $('remoteVolHint')) {
     const showPcVol = rScreen !== 'samsung';
@@ -3362,7 +3470,7 @@ function switchTab(next) {
 }
 
 /* --- Bottom sheet open/close + swipe-down + History API back-swipe --- */
-const SHEET_IDS = ['detailSheet', 'hlsSheet', 'vlcSheet', 'refreshSheet', 'powerSheet'];
+const SHEET_IDS = ['targetSheet', 'detailSheet', 'hlsSheet', 'vlcSheet', 'refreshSheet', 'powerSheet'];
 let pushedSheetState = false;
 
 function hasOpenSheet() {
@@ -3643,9 +3751,10 @@ $('searchClear').onclick = () => {
   renderBrowseResults();
 };
 
-$('targetSamsung').onclick = () => setTarget('samsung');
-$('targetPc').onclick = () => setTarget('pc');
-$('targetPhone').onclick = () => setTarget('phone');
+$('openTarget').onclick = () => openSheet('targetSheet');
+$('targetSamsung').onclick = () => { setTarget('samsung'); closeSheets(); };
+$('targetPc').onclick = () => { setTarget('pc'); closeSheets(); };
+$('targetPhone').onclick = () => { setTarget('phone'); closeSheets(); };
 
 $('sectionPills').querySelectorAll('.pill').forEach((p) => {
   p.onclick = () => {
