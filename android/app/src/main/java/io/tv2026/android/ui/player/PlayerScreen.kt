@@ -1,5 +1,6 @@
 package io.tv2026.android.ui.player
 
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.SkipNext
 import io.tv2026.android.core.player.PlayRequest
 import io.tv2026.android.ui.common.tvFocus
@@ -81,7 +82,7 @@ import io.tv2026.android.core.player.Track
 import io.tv2026.android.core.player.VideoScale
 import kotlinx.coroutines.delay
 
-private enum class TrackDialog { AUDIO, SUBTITLES, FORMAT, ENGINE }
+private enum class TrackDialog { AUDIO, SUBTITLES, FORMAT, ENGINE, SYNC }
 
 @Composable
 fun PlayerScreen(
@@ -93,6 +94,10 @@ fun PlayerScreen(
     /** Episode after this one (series only): shows "Épisode suivant". */
     nextEpisode: PlayRequest? = null,
     onNext: () -> Unit = {},
+    /** Sound / picture sync, ms the sound is late; remembered per output ([bluetooth] or not). */
+    avOffsetMs: Long = 0,
+    bluetooth: Boolean = false,
+    onAvOffset: (Long) -> Unit = {},
 ) {
     val ui by controller.state.collectAsStateWithLifecycle()
     val engineKind by engine.kind.collectAsStateWithLifecycle()
@@ -175,6 +180,7 @@ fun PlayerScreen(
                 engineKind = engineKind,
                 nextEpisode = nextEpisode,
                 onNext = onNext,
+                avOffsetMs = avOffsetMs,
             )
         }
 
@@ -192,8 +198,22 @@ fun PlayerScreen(
         TrackDialog.ENGINE -> TrackPicker("Lecteur vidéo", PlayerKind.entries.map { Track(it.ordinal, engineLabel(it)) },
             engineKind.ordinal, allowOff = false,
             onPick = { onSwitchEngine(PlayerKind.entries[it]); dialog = null }, onDismiss = { dialog = null })
+        TrackDialog.SYNC -> TrackPicker(
+            if (bluetooth) "Synchro son / image (Bluetooth)" else "Synchro son / image",
+            AV_OFFSETS.mapIndexed { i, ms -> Track(i, avOffsetLabel(ms)) },
+            AV_OFFSETS.indexOf(avOffsetMs).coerceAtLeast(0), allowOff = false,
+            onPick = { onAvOffset(AV_OFFSETS[it]); dialog = null }, onDismiss = { dialog = null })
         null -> Unit
     }
+}
+
+/** Sync choices, in ms the sound is late (Bluetooth adds ~100–300 ms). */
+private val AV_OFFSETS: List<Long> = (-200L..800L step 50).toList()
+
+private fun avOffsetLabel(ms: Long): String = when {
+    ms == 0L -> "Aucun décalage"
+    ms > 0 -> "Son en retard de $ms ms (image retardée)"
+    else -> "Son en avance de ${-ms} ms"
 }
 
 internal fun engineLabel(k: PlayerKind): String = when (k) {
@@ -267,6 +287,7 @@ private fun Controls(
     engineKind: PlayerKind,
     nextEpisode: PlayRequest?,
     onNext: () -> Unit,
+    avOffsetMs: Long,
 ) {
     val e = ui.engine
     val req = ui.request
@@ -333,6 +354,7 @@ private fun Controls(
                 if (nextEpisode != null) TextIconButton(Icons.Default.SkipNext, "Épisode suivant") { onNext() }
                 TextIconButton(Icons.Default.Audiotrack, "Audio", enabled = e.audioTracks.size > 1) { onTracks(TrackDialog.AUDIO) }
                 TextIconButton(Icons.Default.Subtitles, "Sous-titres", enabled = e.subtitleTracks.isNotEmpty()) { onTracks(TrackDialog.SUBTITLES) }
+                TextIconButton(Icons.Default.GraphicEq, if (avOffsetMs == 0L) "Synchro" else "Synchro ${if (avOffsetMs > 0) "+" else ""}$avOffsetMs ms") { onTracks(TrackDialog.SYNC) }
                 TextIconButton(Icons.Default.AspectRatio, e.scale.label) { onTracks(TrackDialog.FORMAT) }
                 TextIconButton(Icons.Default.SmartDisplay, engineKind.label) { onTracks(TrackDialog.ENGINE) }
             }

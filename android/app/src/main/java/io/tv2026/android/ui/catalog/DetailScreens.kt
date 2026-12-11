@@ -404,7 +404,8 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
                         PlayerActivity.start(context, info.playRequest(ep))
                     },
                 ) {
-                    val seen = ep.episodeId in watchedIds
+                    // Being watched again: its progress (bar) rather than the ✓.
+                    val seen = ep.episodeId in watchedIds && ep.episodeId !in resumeById
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // ✓ = watched to the end; ▶ otherwise.
                         if (seen) Icon(Icons.Default.CheckCircle, "Vu", tint = MaterialTheme.colorScheme.primary)
@@ -420,6 +421,15 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
                         resumeById[ep.episodeId]?.let { "reprise à ${formatTime(it.positionMs)}" },
                         if (seen) "vu" else null,
                     ))
+                    // How far into the episode: a short bar under "reprise à …".
+                    resumeById[ep.episodeId]?.takeIf { it.durationMs > 0 }?.let { p ->
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { (p.positionMs.toFloat() / p.durationMs).coerceIn(0f, 1f) },
+                            modifier = Modifier.padding(top = 2.dp).width(220.dp).height(4.dp),
+                            drawStopIndicator = {},
+                            gapSize = 0.dp,
+                        )
+                    }
                     ep.plot?.let { Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis) }
                     HorizontalDivider(Modifier.padding(top = 8.dp))
                 }

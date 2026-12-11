@@ -41,6 +41,7 @@ private class FakeEngine : PlayerEngine {
     var lastScale: VideoScale? = null
     var released = false
     override fun setScale(scale: VideoScale) { lastScale = scale }
+    override fun setAvOffset(soundLateMs: Long) {}
     override fun release() { released = true }
 }
 

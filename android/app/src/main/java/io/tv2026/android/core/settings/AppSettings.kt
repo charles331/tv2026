@@ -48,7 +48,19 @@ class AppSettings(context: Context) {
         _uiMode.value = value
     }
 
+    /**
+     * Sound / picture sync (ms the sound is late), kept apart for Bluetooth (sound bar,
+     * headphones: late) and the device's own output (TV, HDMI: in sync).
+     */
+    fun avOffsetMs(bluetooth: Boolean): Long = prefs.getLong(if (bluetooth) K_AV_BT else K_AV_OTHER, 0)
+
+    fun setAvOffsetMs(bluetooth: Boolean, value: Long) {
+        prefs.edit().putLong(if (bluetooth) K_AV_BT else K_AV_OTHER, value).apply()
+    }
+
     private companion object {
+        const val K_AV_BT = "player.avOffset.bluetooth"
+        const val K_AV_OTHER = "player.avOffset.other"
         const val K_WIFI_ONLY = "downloads.wifiOnly"
         const val K_PLAYER = "player.engine"
         const val K_UI_MODE = "ui.mode"

@@ -1,5 +1,6 @@
 package io.tv2026.android.ui.player
 
+import io.tv2026.android.core.player.isBluetoothOutput
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
 import io.tv2026.android.core.data.playRequest
@@ -88,6 +89,36 @@ class PlayerViewModel(private val container: AppContainer, context: Context) : V
 
     fun playNext() { nextEpisode.value?.let(controller::openNext) }
 
+    /** Sound / picture sync for the current output (Bluetooth or not), in ms the sound is late. */
+    val avOffsetMs = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val bluetooth = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val appContext = context.applicationContext
+
+    private fun applyRoute() {
+        val bt = isBluetoothOutput(appContext)
+        bluetooth.value = bt
+        avOffsetMs.value = settings.avOffsetMs(bt)
+        engine.setAvOffset(avOffsetMs.value)
+    }
+
+    fun setAvOffset(ms: Long) {
+        settings.setAvOffsetMs(bluetooth.value, ms)
+        avOffsetMs.value = ms
+        engine.setAvOffset(ms)
+    }
+
+    // The sound bar connected / disconnected while playing: switch to that output's setting.
+    private val routeCallback = object : android.media.AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out android.media.AudioDeviceInfo>) = applyRoute()
+        override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) = applyRoute()
+    }
+
+    init {
+        applyRoute()
+        appContext.getSystemService(android.media.AudioManager::class.java)
+            ?.registerAudioDeviceCallback(routeCallback, android.os.Handler(android.os.Looper.getMainLooper()))
+    }
+
     /** Switches VLC ↔ ExoPlayer now, resuming at the same position; remembered as the default. */
     fun switchEngine(kind: PlayerKind) {
         settings.setPlayer(kind)
@@ -95,6 +126,7 @@ class PlayerViewModel(private val container: AppContainer, context: Context) : V
     }
 
     override fun onCleared() {
+        appContext.getSystemService(android.media.AudioManager::class.java)?.unregisterAudioDeviceCallback(routeCallback)
         controller.close()
         engine.release()
     }
@@ -125,6 +157,8 @@ class PlayerActivity : ComponentActivity() {
                 PlayerScreen(
                     vm.engine, vm.controller, inPip = inPip.value, onClose = ::finish, onSwitchEngine = vm::switchEngine,
                     nextEpisode = next, onNext = vm::playNext,
+                    avOffsetMs = vm.avOffsetMs.collectAsState().value, bluetooth = vm.bluetooth.collectAsState().value,
+                    onAvOffset = vm::setAvOffset,
                 )
             }
         }

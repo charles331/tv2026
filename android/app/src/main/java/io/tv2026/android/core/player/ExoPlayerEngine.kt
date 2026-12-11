@@ -44,6 +44,9 @@ import java.util.Locale
  */
 @OptIn(UnstableApi::class)
 class ExoPlayerEngine(context: Context) : PlayerEngine {
+    /** Read by the audio clock on the playback thread. */
+    private val avOffsetUs = java.util.concurrent.atomic.AtomicLong(0)
+
     private val ctx = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
 
@@ -61,7 +64,7 @@ class ExoPlayerEngine(context: Context) : PlayerEngine {
             )
             // Seeking in files without an index (some MKV / TS).
             .setConstantBitrateSeekingEnabled(true)
-        ExoPlayer.Builder(ctx, DefaultRenderersFactory(ctx).setEnableDecoderFallback(true))
+        ExoPlayer.Builder(ctx, OffsetRenderersFactory(ctx, avOffsetUs).setEnableDecoderFallback(true))
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx, http), extractors))
             .build()
             .apply {
@@ -70,6 +73,8 @@ class ExoPlayerEngine(context: Context) : PlayerEngine {
                     .build()
             }
     }
+
+    override fun setAvOffset(soundLateMs: Long) { avOffsetUs.set(soundLateMs * 1000) }
 
     private val _snapshot = MutableStateFlow(EngineSnapshot())
     override val snapshot: StateFlow<EngineSnapshot> = _snapshot.asStateFlow()
@@ -321,5 +326,30 @@ class ExoPlayerEngine(context: Context) : PlayerEngine {
     private companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         const val TICK_MS = 500L
+    }
+}
+
+/**
+ * Sound / picture sync for ExoPlayer, which has no audio-delay setting: the audio renderer is
+ * the playback clock the video follows, so reporting its position [offsetUs] earlier holds the
+ * picture back by that much (sound late on a Bluetooth sound bar), while the sound itself
+ * plays on untouched.
+ */
+@UnstableApi
+private class OffsetRenderersFactory(context: Context, private val offsetUs: java.util.concurrent.atomic.AtomicLong) :
+    DefaultRenderersFactory(context) {
+    override fun buildAudioRenderers(
+        context: Context, extensionRendererMode: Int, mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+        enableDecoderFallback: Boolean, audioSink: androidx.media3.exoplayer.audio.AudioSink, eventHandler: android.os.Handler,
+        eventListener: androidx.media3.exoplayer.audio.AudioRendererEventListener, out: ArrayList<androidx.media3.exoplayer.Renderer>,
+    ) {
+        super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback, audioSink, eventHandler, eventListener, out)
+        val i = out.indexOfFirst { it.javaClass == androidx.media3.exoplayer.audio.MediaCodecAudioRenderer::class.java }
+        if (i < 0) return
+        out[i] = object : androidx.media3.exoplayer.audio.MediaCodecAudioRenderer(
+            context, codecAdapterFactory, mediaCodecSelector, enableDecoderFallback, eventHandler, eventListener, audioSink,
+        ) {
+            override fun getPositionUs(): Long = super.getPositionUs() - offsetUs.get()
+        }
     }
 }

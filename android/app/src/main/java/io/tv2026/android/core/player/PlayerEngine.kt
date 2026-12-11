@@ -28,6 +28,12 @@ interface PlayerEngine {
     /** -1 disables subtitles. */
     fun selectSubtitle(trackId: Int)
     fun setScale(scale: VideoScale)
+    /**
+     * Sound / picture sync: the sound reaches the speakers [soundLateMs] after the picture
+     * (Bluetooth sound bars, ~100–300 ms), so the picture is held back by as much. Negative:
+     * the sound is early. Applies immediately, also during playback.
+     */
+    fun setAvOffset(soundLateMs: Long)
     fun release()
 }
 

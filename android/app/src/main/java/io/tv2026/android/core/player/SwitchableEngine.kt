@@ -29,6 +29,7 @@ class SwitchableEngine(
     private var relay: Job = relay()
     /** The chosen picture format, carried over to the next engine. */
     private var scale = VideoScale.FIT
+    private var avOffsetMs = 0L
 
     private fun relay(): Job = scope.launch { current.snapshot.collect { _snapshot.value = it } }
 
@@ -39,6 +40,7 @@ class SwitchableEngine(
         current.release()
         current = create(k)
         current.setScale(scale)
+        current.setAvOffset(avOffsetMs)
         _snapshot.value = EngineSnapshot(scale = scale)
         relay = relay()
         _kind.value = k
@@ -55,6 +57,10 @@ class SwitchableEngine(
     override fun stop() = current.stop()
     override fun selectAudio(trackId: Int) = current.selectAudio(trackId)
     override fun selectSubtitle(trackId: Int) = current.selectSubtitle(trackId)
+    override fun setAvOffset(soundLateMs: Long) {
+        avOffsetMs = soundLateMs
+        current.setAvOffset(soundLateMs)
+    }
     override fun setScale(scale: VideoScale) {
         this.scale = scale
         current.setScale(scale)

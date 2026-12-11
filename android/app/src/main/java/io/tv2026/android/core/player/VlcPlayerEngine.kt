@@ -70,6 +70,7 @@ class VlcPlayerEngine(context: Context) : PlayerEngine {
         _snapshot.update { EngineSnapshot(state = EngineState.OPENING, scale = it.scale) }
         player.media = media
         media.release() // the player keeps its own reference
+        player.setAudioDelay(avOffsetUs)
         if (attached) player.play() else playWhenAttached = true
     }
 
@@ -104,6 +105,13 @@ class VlcPlayerEngine(context: Context) : PlayerEngine {
         applyScale(scale)
         _snapshot.update { it.copy(scale = scale) }
     }
+
+    // libVLC's audio delay: negative plays the sound earlier, i.e. ahead of a late output.
+    override fun setAvOffset(soundLateMs: Long) {
+        avOffsetUs = -soundLateMs * 1000
+        if (!released) player.setAudioDelay(avOffsetUs)
+    }
+    private var avOffsetUs = 0L
 
     override fun release() {
         if (released) return
