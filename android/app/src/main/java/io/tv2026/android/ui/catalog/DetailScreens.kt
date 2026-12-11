@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -24,8 +25,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -167,28 +168,48 @@ fun VersionPicker(options: List<VersionOption>, selected: Long, onSelect: (Long)
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text("Version :", style = MaterialTheme.typography.bodyMedium)
-        Box {
-            OutlinedButton(onClick = { open = true }) {
-                Text(text(current, options[current]))
-                Icon(Icons.Default.ArrowDropDown, null)
-            }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                options.forEachIndexed { i, o ->
-                    DropdownMenuItem(
-                        text = {
-                            Column {
-                                Text(text(i, o), style = MaterialTheme.typography.bodyMedium)
-                                Text(o.providerName, style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        },
-                        leadingIcon = if (o.id == selected) ({ Icon(Icons.Default.Check, null) }) else null,
-                        onClick = { open = false; onSelect(o.id) },
-                    )
-                }
-            }
+        // Takes the remaining width and truncates, so the count always stays visible.
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.weight(1f, fill = false)) {
+            Text(text(current, options[current]), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false))
+            Icon(Icons.Default.ArrowDropDown, null)
         }
-        Text("${options.size} disponibles", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("${options.size} disponibles", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+    }
+    if (open) {
+        // A full-width dialog rather than a dropdown: long provider titles get room
+        // to wrap, and 20+ copies scroll.
+        AlertDialog(
+            onDismissRequest = { open = false },
+            confirmButton = { TextButton(onClick = { open = false }) { Text("Fermer") } },
+            title = { Text("Choisir la version") },
+            text = {
+                LazyColumn {
+                    itemsIndexed(options, key = { _, o -> o.id }) { i, o ->
+                        val isCurrent = o.id == selected
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { open = false; onSelect(o.id) }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(Modifier.width(24.dp)) {
+                                if (isCurrent) Icon(Icons.Default.Check, "Version actuelle", tint = MaterialTheme.colorScheme.primary)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(text(i, o), style = MaterialTheme.typography.titleSmall,
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                Text(o.providerName, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (i < options.lastIndex) HorizontalDivider()
+                    }
+                }
+            },
+        )
     }
 }
 
