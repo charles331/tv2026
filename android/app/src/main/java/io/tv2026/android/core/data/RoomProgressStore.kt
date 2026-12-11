@@ -13,11 +13,23 @@ class RoomProgressStore(private val dao: ProgressDao) : ProgressStore {
 
     override suspend fun save(req: PlayRequest, positionMs: Long, durationMs: Long) {
         val kind = req.mediaKind() ?: return
-        dao.upsert(ProgressEntity(kind, req.id, positionMs, durationMs, req.title, System.currentTimeMillis()))
+        dao.upsert(
+            ProgressEntity(
+                kind, req.id, positionMs, durationMs, req.title, System.currentTimeMillis(),
+                ext = req.ext, subtitle = req.subtitle, parentId = req.parentId, image = req.image,
+            ),
+        )
     }
 
     override suspend fun clear(req: PlayRequest) {
-        req.mediaKind()?.let { dao.delete(it, req.id) }
+        val kind = req.mediaKind() ?: return
+        val finished = dao.get(kind, req.id)
+        dao.delete(kind, req.id)
+        // Watched to the end: earlier half-watched episodes of the series must not
+        // come back in "Continuer à regarder".
+        if (kind == MediaKind.EPISODE && req.parentId != null) {
+            dao.deleteOlderEpisodes(req.parentId, finished?.updatedAt ?: System.currentTimeMillis())
+        }
     }
 }
 

@@ -236,7 +236,7 @@ private fun MovieBody(info: VodInfo, modifier: Modifier) {
             val dl = rememberDownload(DownloadKind.MOVIE, info.streamId)
             PlayButtons(
                 resume?.positionMs,
-                onPlay = { PlayerActivity.start(context, PlayRequest(PlayKind.MOVIE, info.streamId, info.containerExtension, info.name)) },
+                onPlay = { PlayerActivity.start(context, PlayRequest(PlayKind.MOVIE, info.streamId, info.containerExtension, info.name, image = info.posterUrl)) },
             ) {
                 DownloadButton(dl) {
                     DownloadRequest(DownloadKind.MOVIE, info.streamId, info.name, info.containerExtension, image = info.posterUrl)
@@ -325,7 +325,7 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
                         PlayerActivity.start(
                             context,
                             PlayRequest(PlayKind.EPISODE, ep.episodeId, ep.containerExtension, info.name,
-                                "S${ep.season} É${ep.episodeNum} · ${ep.title}"),
+                                "S${ep.season} É${ep.episodeNum} · ${ep.title}", parentId = info.seriesId, image = info.cover),
                         )
                     },
                 ) {

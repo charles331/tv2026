@@ -175,6 +175,8 @@ class PlayerActivity : ComponentActivity() {
         private const val X_EXT = "ext"
         private const val X_TITLE = "title"
         private const val X_SUBTITLE = "subtitle"
+        private const val X_PARENT = "parent"
+        private const val X_IMAGE = "image"
 
         fun start(context: Context, req: PlayRequest) {
             context.startActivity(
@@ -183,14 +185,20 @@ class PlayerActivity : ComponentActivity() {
                     .putExtra(X_ID, req.id)
                     .putExtra(X_EXT, req.ext)
                     .putExtra(X_TITLE, req.title)
-                    .putExtra(X_SUBTITLE, req.subtitle),
+                    .putExtra(X_SUBTITLE, req.subtitle)
+                    .putExtra(X_PARENT, req.parentId ?: -1L)
+                    .putExtra(X_IMAGE, req.image),
             )
         }
 
         private fun Intent.toPlayRequest(): PlayRequest? {
             val kind = getStringExtra(X_KIND)?.let { runCatching { PlayKind.valueOf(it) }.getOrNull() } ?: return null
             val id = getLongExtra(X_ID, -1).takeIf { it >= 0 } ?: return null
-            return PlayRequest(kind, id, getStringExtra(X_EXT) ?: "", getStringExtra(X_TITLE) ?: "", getStringExtra(X_SUBTITLE))
+            return PlayRequest(
+                kind, id, getStringExtra(X_EXT) ?: "", getStringExtra(X_TITLE) ?: "", getStringExtra(X_SUBTITLE),
+                parentId = getLongExtra(X_PARENT, -1).takeIf { it >= 0 },
+                image = getStringExtra(X_IMAGE),
+            )
         }
     }
 }

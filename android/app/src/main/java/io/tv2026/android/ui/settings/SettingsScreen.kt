@@ -192,6 +192,7 @@ fun SettingsScreen() {
                 }
             }
             PlayerSettingsCard()
+            TmdbSettingsCard()
             DownloadSettingsCard()
             TextButton(onClick = vm::signOut, enabled = !busy) {
                 Text("Supprimer les identifiants", color = MaterialTheme.colorScheme.error)
@@ -203,6 +204,60 @@ fun SettingsScreen() {
                 "Vous êtes responsable de disposer des droits sur les contenus auxquels vous accédez.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+@Composable
+private fun TmdbSettingsCard() {
+    val home = appContainer().home
+    val hasKey by home.hasTmdbKey.collectAsStateWithLifecycle()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var key by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("") }
+    var busy by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var message by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Tendances (TMDB)", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Affiche dans l'Accueil les films et séries tendance de la semaine présents dans votre catalogue. " +
+                    "Créez une clé gratuite sur themoviedb.org (Paramètres › API). Seule la liste publique des " +
+                    "tendances est téléchargée ; rien de votre catalogue ni de vos identifiants n'est envoyé.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (hasKey) {
+                Text("Clé enregistrée (chiffrée sur l'appareil).")
+                androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = !busy, onClick = {
+                        busy = true; message = null
+                        scope.launch {
+                            message = home.refreshTrending(force = true).fold({ "Tendances mises à jour." }, { it.message })
+                            busy = false
+                        }
+                    }) { Text("Actualiser") }
+                    TextButton(enabled = !busy, onClick = { scope.launch { home.clearTmdbKey(); message = null } }) {
+                        Text("Supprimer la clé", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            } else {
+                OutlinedTextField(
+                    value = key, onValueChange = { key = it }, singleLine = true,
+                    label = { Text("Clé API TMDB") },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(enabled = !busy && key.isNotBlank(), onClick = {
+                    busy = true; message = null
+                    scope.launch {
+                        home.saveTmdbKey(key).fold(
+                            { key = ""; message = "Clé valide. Les tendances sont dans l'Accueil." },
+                            { message = it.message ?: "Vérification impossible." },
+                        )
+                        busy = false
+                    }
+                }) { Text(if (busy) "Vérification…" else "Enregistrer") }
+            }
+            message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
     }
 }
 

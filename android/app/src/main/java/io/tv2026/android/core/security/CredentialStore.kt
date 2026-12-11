@@ -1,16 +1,8 @@
 package io.tv2026.android.core.security
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
 import io.tv2026.android.core.model.CredentialsStatus
 import io.tv2026.android.core.model.XtreamCredentials
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Xtream credentials store — Android counterpart of the desktop
@@ -54,43 +46,15 @@ class CredentialStore(context: Context) {
         )
     }
 
-    private fun key(): SecretKey {
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (ks.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        gen.init(
-            KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build(),
-        )
-        return gen.generateKey()
-    }
-
-    private fun encrypt(plain: String): String {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        val out = cipher.iv + cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(out, Base64.NO_WRAP)
-    }
-
-    private fun decrypt(blob: String): String {
-        val bytes = Base64.decode(blob, Base64.NO_WRAP)
-        val iv = bytes.copyOfRange(0, IV_LEN)
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
-        return String(cipher.doFinal(bytes, IV_LEN, bytes.size - IV_LEN), Charsets.UTF_8)
-    }
+    private val crypto = KeystoreCrypto(KEY_ALIAS)
+    private fun encrypt(plain: String) = crypto.encrypt(plain)
+    private fun decrypt(blob: String) = crypto.decrypt(blob)
 
     private companion object {
         const val PREFS = "credentials"
         const val K_BASE_URL = "baseUrl"
         const val K_USERNAME = "username"
         const val K_PASSWORD = "passwordEnc"
-        const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val KEY_ALIAS = "tv2026.credentials"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
-        const val IV_LEN = 12
     }
 }

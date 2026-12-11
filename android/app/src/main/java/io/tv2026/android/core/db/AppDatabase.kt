@@ -16,16 +16,17 @@ import io.tv2026.android.core.download.DownloadEntity
 @Database(
     entities = [
         CategoryEntity::class, VodStreamEntity::class, SeriesEntity::class, LiveStreamEntity::class,
-        ProgressEntity::class, DownloadEntity::class,
+        ProgressEntity::class, DownloadEntity::class, TrendingEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)],
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5)],
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun catalogDao(): CatalogDao
     abstract fun progressDao(): ProgressDao
     abstract fun downloadDao(): DownloadDao
+    abstract fun trendingDao(): TrendingDao
 
     companion object {
         fun build(context: Context): AppDatabase =

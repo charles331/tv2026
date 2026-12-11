@@ -146,7 +146,7 @@ private fun banner(st: EngineStatus, wifiOnly: Boolean, pending: Boolean): Strin
 private fun play(context: android.content.Context, row: DownloadEntity) {
     val kind = if (row.kind == DownloadKind.MOVIE) PlayKind.MOVIE else PlayKind.EPISODE
     val subtitle = if (row.kind == DownloadKind.EPISODE) row.fileName.substringBeforeLast('.') else null
-    PlayerActivity.start(context, PlayRequest(kind, row.streamId, row.containerExtension, row.seriesName ?: row.name, subtitle))
+    PlayerActivity.start(context, PlayRequest(kind, row.streamId, row.containerExtension, row.seriesName ?: row.name, subtitle, parentId = row.seriesId, image = row.image))
 }
 
 @Composable

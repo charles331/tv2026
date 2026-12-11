@@ -20,7 +20,7 @@ data class CategoryEntity(
 @Entity(
     tableName = "vod_streams",
     primaryKeys = ["stream_id"],
-    indices = [Index("category_id"), Index("added_at"), Index("search_name"), Index("group_key")],
+    indices = [Index("category_id"), Index("added_at"), Index("search_name"), Index("group_key"), Index("tmdb_id")],
 )
 data class VodStreamEntity(
     @ColumnInfo(name = "stream_id") val streamId: Long,
@@ -48,7 +48,7 @@ data class VodStreamEntity(
 @Entity(
     tableName = "series",
     primaryKeys = ["series_id"],
-    indices = [Index("category_id"), Index("last_modified"), Index("search_name"), Index("group_key")],
+    indices = [Index("category_id"), Index("last_modified"), Index("search_name"), Index("group_key"), Index("tmdb_id")],
 )
 data class SeriesEntity(
     @ColumnInfo(name = "series_id") val seriesId: Long,

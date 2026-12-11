@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Settings
@@ -43,6 +44,7 @@ import io.tv2026.android.ui.catalog.CatalogScreen
 import io.tv2026.android.ui.catalog.MovieDetailScreen
 import io.tv2026.android.ui.catalog.SeriesDetailScreen
 import io.tv2026.android.ui.common.appContainer
+import io.tv2026.android.ui.home.HomeScreen
 import io.tv2026.android.ui.live.LiveScreen
 import io.tv2026.android.ui.settings.SettingsScreen
 import io.tv2026.android.ui.theme.Tv2026Theme
@@ -79,6 +81,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Tab(val route: String, val label: String, val icon: ImageVector) {
+    HOME("home", "Accueil", Icons.Default.Home),
     MOVIES("movies", "Films", Icons.Default.Movie),
     SERIES("series", "Séries", Icons.Default.VideoLibrary),
     LIVE("live", "Direct", Icons.Default.LiveTv),
@@ -97,7 +100,7 @@ private fun AppRoot(openRequest: MutableState<String?>) {
         }
     }
     val creds by appContainer().catalog.credentials.collectAsStateWithLifecycle()
-    val start = remember0(if (creds.configured) Tab.MOVIES.route else Tab.SETTINGS.route)
+    val start = remember0(if (creds.configured) Tab.HOME.route else Tab.SETTINGS.route)
     val backStack by nav.currentBackStackEntryAsState()
     val dest = backStack?.destination
     val onTab = Tab.entries.any { t -> dest?.hierarchy?.any { it.route == t.route } == true }
@@ -125,6 +128,19 @@ private fun AppRoot(openRequest: MutableState<String?>) {
         },
     ) { padding ->
         NavHost(nav, startDestination = start, modifier = Modifier.padding(padding)) {
+            composable(Tab.HOME.route) {
+                HomeScreen(
+                    onOpenMovie = { id -> nav.navigate("movie/$id") },
+                    onOpenSeries = { id -> nav.navigate("show/$id") },
+                    onOpenSettings = {
+                        nav.navigate(Tab.SETTINGS.route) {
+                            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
+                )
+            }
             composable(Tab.MOVIES.route) { CatalogScreen(CatalogKind.VOD) { id -> nav.navigate("movie/$id") } }
             composable(Tab.SERIES.route) { CatalogScreen(CatalogKind.SERIES) { id -> nav.navigate("show/$id") } }
             composable(Tab.LIVE.route) { LiveScreen() }

@@ -25,6 +25,10 @@ data class PlayRequest(
     val ext: String,
     val title: String,
     val subtitle: String? = null,
+    /** Series id of an episode (for "Continuer à regarder"). */
+    val parentId: Long? = null,
+    /** Poster / cover for "Continuer à regarder". */
+    val image: String? = null,
 ) {
     val isLive: Boolean get() = kind == PlayKind.LIVE
 }

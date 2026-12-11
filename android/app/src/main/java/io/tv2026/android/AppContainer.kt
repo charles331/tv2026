@@ -12,7 +12,9 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import io.tv2026.android.core.connection.ConnectionLock
 import io.tv2026.android.core.data.CatalogRepository
+import io.tv2026.android.core.data.HomeRepository
 import io.tv2026.android.core.data.RoomProgressStore
+import io.tv2026.android.core.security.TmdbKeyStore
 import io.tv2026.android.core.db.AppDatabase
 import io.tv2026.android.core.security.CredentialStore
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +34,11 @@ class AppContainer(context: Context) {
     val connectionLock = ConnectionLock()
     val catalog = CatalogRepository(database.catalogDao(), credentialStore)
     val progress = RoomProgressStore(database.progressDao())
+    val tmdbKey = TmdbKeyStore(context)
+    val home = HomeRepository(
+        database.progressDao(), database.catalogDao(), database.trendingDao(), tmdbKey,
+        context.getSharedPreferences("tmdb_cache", Context.MODE_PRIVATE),
+    )
     val settings = AppSettings(context)
     val network = NetworkMonitor(context, settings.wifiOnly, appScope)
 

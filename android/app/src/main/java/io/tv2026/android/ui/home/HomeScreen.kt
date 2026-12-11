@@ -1,0 +1,183 @@
+package io.tv2026.android.ui.home
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import io.tv2026.android.core.data.ContinueItem
+import io.tv2026.android.ui.catalog.PosterCard
+import io.tv2026.android.ui.catalog.PosterItem
+import io.tv2026.android.ui.common.appContainer
+import io.tv2026.android.ui.player.PlayerActivity
+import io.tv2026.android.ui.player.formatTime
+import kotlinx.coroutines.launch
+
+/** Accueil: "Continuer à regarder", then (with a TMDB key) this week's trending titles. */
+@Composable
+fun HomeScreen(onOpenMovie: (Long) -> Unit, onOpenSeries: (Long) -> Unit, onOpenSettings: () -> Unit) {
+    val home = appContainer().home
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val resume by home.continueWatching.collectAsStateWithLifecycle(emptyList())
+    val hasKey by home.hasTmdbKey.collectAsStateWithLifecycle()
+    val movies by home.trendingMovies.collectAsStateWithLifecycle(emptyList())
+    val shows by home.trendingSeries.collectAsStateWithLifecycle(emptyList())
+
+    // At most every 12 h (the repository decides); quiet on failure, Réglages shows errors.
+    LaunchedEffect(hasKey) { if (hasKey) home.refreshTrending() }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        item { Text("Accueil", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 16.dp)) }
+
+        if (resume.isNotEmpty()) {
+            item {
+                Row("Continuer à regarder") {
+                    items(resume, key = { "${it.kind}:${it.id}" }) { item ->
+                        ContinueCard(
+                            item,
+                            onPlay = { PlayerActivity.start(context, item.request()) },
+                            onRemove = { scope.launch { home.removeContinue(item) } },
+                        )
+                    }
+                }
+            }
+        }
+        if (hasKey && movies.isNotEmpty()) {
+            item {
+                Row("Tendances films") {
+                    items(movies, key = { it.streamId }) { v ->
+                        Box(Modifier.width(POSTER_WIDTH)) {
+                            PosterCard(PosterItem(v.streamId, v.displayName.ifEmpty { v.name }, v.streamIcon, v.rating, v.year, v.versionCount)) {
+                                onOpenMovie(v.streamId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (hasKey && shows.isNotEmpty()) {
+            item {
+                Row("Tendances séries") {
+                    items(shows, key = { it.seriesId }) { s ->
+                        Box(Modifier.width(POSTER_WIDTH)) {
+                            PosterCard(PosterItem(s.seriesId, s.displayName.ifEmpty { s.name }, s.cover, s.rating, s.year, s.versionCount)) {
+                                onOpenSeries(s.seriesId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Explanations for empty rows.
+        item {
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (resume.isEmpty()) Hint("Les films et épisodes commencés apparaîtront ici, pour reprendre où vous en étiez.")
+                if (!hasKey) {
+                    Hint("Pour voir les films et séries tendance de la semaine, ajoutez une clé TMDB (gratuite) dans les Réglages.")
+                    TextButton(onClick = onOpenSettings) { Text("Ouvrir les Réglages") }
+                } else if (movies.isEmpty() && shows.isEmpty()) {
+                    Hint("Aucune tendance de la semaine trouvée dans votre catalogue. Lancez « Tout mettre à jour » dans les Réglages si ce n'est pas fait.")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Row(title: String, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun Hint(text: String) {
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** Poster with the progress bar; tap resumes, long press offers to remove it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Column(Modifier.width(POSTER_WIDTH).combinedClickable(onClick = onPlay, onLongClick = { menu = true })) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            if (item.image != null) {
+                AsyncImage(item.image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } else {
+                Text(item.title, Modifier.align(Alignment.TopCenter).padding(8.dp), style = MaterialTheme.typography.labelMedium)
+            }
+            Icon(
+                Icons.Default.PlayArrow, "Reprendre", tint = Color.White,
+                modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(50)).background(Color(0x99000000)).padding(6.dp),
+            )
+            LinearProgressIndicator(
+                progress = { item.progress },
+                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
+            )
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("Retirer de la liste") }, onClick = { menu = false; onRemove() })
+            }
+        }
+        Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 4.dp))
+        Text(
+            item.subtitle ?: "Reprise à ${formatTime(item.positionMs)}",
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+private val POSTER_WIDTH = 120.dp
