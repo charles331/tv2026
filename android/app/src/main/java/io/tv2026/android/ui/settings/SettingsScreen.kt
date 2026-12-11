@@ -1,5 +1,6 @@
 package io.tv2026.android.ui.settings
 
+import kotlinx.coroutines.async
 import io.tv2026.android.ui.common.rememberTvField
 import io.tv2026.android.ui.common.tvTextField
 import io.tv2026.android.ui.common.tvKeyboard
@@ -92,12 +93,15 @@ class SettingsViewModel(private val repo: CatalogRepository) : ViewModel() {
     }
 
     fun refreshAll() = run("Mise à jour…") {
-        _state.update { it.copy(busy = "Films…") }
-        val vod = repo.refreshVod()
-        _state.update { it.copy(busy = "Séries…") }
-        val series = repo.refreshSeries()
-        _state.update { it.copy(busy = "Direct…") }
-        val live = repo.refreshLive()
+        _state.update { it.copy(busy = "Films, séries et chaînes…") }
+        // Films (the big one) alongside séries then Direct: their downloads overlap the film
+        // grouping instead of waiting for it. Two lists at most in memory at once.
+        val (vod, rest) = kotlinx.coroutines.coroutineScope {
+            val vod = async { repo.refreshVod() }
+            val rest = async { repo.refreshSeries() to repo.refreshLive() }
+            vod.await() to rest.await()
+        }
+        val (series, live) = rest
         _state.update {
             it.copy(message = "${vod.items} films, ${series.items} séries, ${live.items} chaînes mis à jour.")
         }

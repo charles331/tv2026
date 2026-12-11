@@ -70,11 +70,30 @@ object Versions {
         }
     }
 
-    private val SPLIT = Regex("""[\s\-+/,.|]+""")
+    // Hand-written scanners instead of regexes: parse() runs for every one of 200k+ titles,
+    // and on Android each regex call goes through native ICU — about 10 calls per title
+    // took a minute on a TV box. Same results, checked on a real 250k-title catalogue.
+
+    private fun isWs(c: Char) = c.isWhitespace()
+    private fun isTokenChar(c: Char) = c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '+'
+
+    /** Split on runs of [\s-+/,.|], dropping empty parts (was `split(Regex(...)).filter { isNotBlank }`). */
+    private fun splitTags(s: String): List<String> {
+        val out = ArrayList<String>(4)
+        var start = -1
+        for (i in s.indices) {
+            val c = s[i]
+            val sep = isWs(c) || c == '-' || c == '+' || c == '/' || c == ',' || c == '.' || c == '|'
+            if (sep) { if (start >= 0) { out += s.substring(start, i); start = -1 } }
+            else if (start < 0) start = i
+        }
+        if (start >= 0) out += s.substring(start)
+        return out
+    }
 
     /** Tokens of a tag group, or null if any token is not a known tag. */
     private fun tagTokens(group: String, allowSource: Boolean): List<String>? {
-        val toks = group.split(SPLIT).filter { it.isNotBlank() }
+        val toks = splitTags(group)
         if (toks.isEmpty()) return null
         return toks.takeIf { all -> all.all { tagOf(it, allowSource) != null } }
     }
@@ -83,11 +102,70 @@ object Versions {
 
     private val PREFIX = Regex("""^\s*(?:[\[(|]\s*([^\])|]{1,24}?)\s*[\])|]|([A-Za-z0-9+]{1,10}(?:[\s\-+/][A-Za-z0-9+]{1,10}){0,2}))\s*[-:|•►»]+\s*""")
     private val BRACKETED_PREFIX = Regex("""^\s*[\[(|]\s*([^\])|]{1,24}?)\s*[\])|]\s*""")
-    private val GROUP = Regex("""[\[(]([^\[\]()]{1,40})[\])]""")
-    private val YEAR = Regex("""^(19\d{2}|20\d{2})$""")
-    private val TRAILING_TOKEN = Regex("""[\s\-|:]+([A-Za-z0-9+]{1,12})\s*$""")
-    private val TRAILING_YEAR_SEP = Regex("""\s*[-–(]\s*(19\d{2}|20\d{2})\s*\)?\s*$""")
-    private val SPACES = Regex("""\s+""")
+    private const val PREFIX_SEPS = "-:|•►»"
+
+    /** `Regex("""[\[(]([^\[\]()]{1,40})[\])]""").replace(s) { … }`, without the regex. */
+    private inline fun replaceGroups(s: String, f: (whole: String, inner: String) -> String): String {
+        val b = StringBuilder(s.length)
+        var i = 0
+        var copied = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '[' || c == '(') {
+                var j = i + 1
+                while (j < s.length && j - i - 1 < 40 && s[j] !in "[]()") j++
+                if (j < s.length && j > i + 1 && (s[j] == ']' || s[j] == ')')) {
+                    b.append(s, copied, i).append(f(s.substring(i, j + 1), s.substring(i + 1, j)))
+                    i = j + 1; copied = i
+                    continue
+                }
+            }
+            i++
+        }
+        if (copied == 0) return s
+        return b.append(s, copied, s.length).toString()
+    }
+
+    /** "19xx" / "20xx" exactly. */
+    private fun isYear(s: String, from: Int = 0, to: Int = s.length): Boolean =
+        to - from == 4 && ((s[from] == '1' && s[from + 1] == '9') || (s[from] == '2' && s[from + 1] == '0')) &&
+            s[from + 2] in '0'..'9' && s[from + 3] in '0'..'9'
+
+    private fun skipWsBack(s: String, end: Int): Int { var i = end; while (i > 0 && isWs(s[i - 1])) i--; return i }
+
+    /**
+     * `[\s\-|:]+([A-Za-z0-9+]{1,12})\s*$`: the last token and where its separator run starts,
+     * or null.
+     */
+    private fun trailingToken(s: String): Pair<String, Int>? {
+        val end = skipWsBack(s, s.length)
+        var i = end
+        while (i > 0 && isTokenChar(s[i - 1])) i--
+        if (i == end || end - i > 12 || i == 0) return null
+        var j = i
+        while (j > 0 && s[j - 1].let { isWs(it) || it == '-' || it == '|' || it == ':' }) j--
+        if (j == i) return null
+        return s.substring(i, end) to j
+    }
+
+    /** `\s*[-–(]\s*(19\d{2}|20\d{2})\s*\)?\s*$`: the year and where the match starts, or null. */
+    private fun trailingYear(s: String): Pair<Int, Int>? {
+        var end = skipWsBack(s, s.length)
+        if (end > 0 && s[end - 1] == ')') end = skipWsBack(s, end - 1)
+        if (end < 4 || !isYear(s, end - 4, end)) return null
+        val k = skipWsBack(s, end - 4)
+        if (k == 0 || s[k - 1] !in "-–(") return null
+        return s.substring(end - 4, end).toInt() to skipWsBack(s, k - 1)
+    }
+
+    /** `replace(Regex("\\s+"), " ")`. */
+    private fun collapseSpaces(s: String): String {
+        if (s.none { isWs(it) && it != ' ' } && !s.contains("  ")) return s
+        val b = StringBuilder(s.length)
+        var ws = false
+        for (c in s) { if (isWs(c)) { if (!ws) b.append(' '); ws = true } else { b.append(c); ws = false } }
+        return b.toString()
+    }
 
     fun parse(name: String, providerYear: Int? = null, categoryName: String? = null): Parsed {
         var s = name.trim()
@@ -96,7 +174,12 @@ object Versions {
 
         // 1. Leading tag groups: "FR - ", "|FR| ", "[4K] ", "4K-FR : ", "NF - FR - "…
         while (true) {
-            val m = PREFIX.find(s) ?: BRACKETED_PREFIX.find(s) ?: break
+            // Cheap pre-checks: PREFIX needs one of its separators somewhere, BRACKETED_PREFIX
+            // a bracket first. Usually the second round has neither and no regex runs.
+            val first = s.firstOrNull { !isWs(it) }
+            val m = (if (s.any { it in PREFIX_SEPS }) PREFIX.find(s) else null)
+                ?: (if (first == '[' || first == '(' || first == '|') BRACKETED_PREFIX.find(s) else null)
+                ?: break
             val group = m.groupValues[1].ifEmpty { m.groupValues.getOrElse(2) { "" } }
             val toks = tagTokens(group, allowSource = true) ?: break
             if (s.length - m.value.length < 1) break
@@ -105,32 +188,28 @@ object Versions {
         }
         val prefixLangs = tags.mapNotNull { LANG[it.uppercase()] }
         // 2. Bracketed groups anywhere: years and tag lists go, the rest stays ("(Director's Cut)").
-        s = GROUP.replace(s) { m ->
-            val inner = m.groupValues[1].trim()
+        if (s.indexOf('[') >= 0 || s.indexOf('(') >= 0) s = replaceGroups(s) { whole, inner0 ->
+            val inner = inner0.trim()
             when {
-                YEAR.matches(inner) -> { if (year == null) year = inner.toInt(); " " }
-                else -> tagTokens(inner, allowSource = false)?.let { tags += it; " " } ?: m.value
+                isYear(inner) -> { if (year == null) year = inner.toInt(); " " }
+                else -> tagTokens(inner, allowSource = false)?.let { tags += it; " " } ?: whole
             }
         }
         // 3. Trailing tags: "Dune 4K", "Dune - MULTI", "Dune VOSTFR HDR".
         while (true) {
-            val m = TRAILING_TOKEN.find(s) ?: break
-            val tok = m.groupValues[1]
+            val (tok, at) = trailingToken(s) ?: break
             if (tagOf(tok, allowSource = false) == null) break
-            if (s.length - m.value.length < 1) break
+            if (at < 1) break
             tags += tok
-            s = s.substring(0, m.range.first)
+            s = s.substring(0, at)
         }
         // 4. "Dune - 2021" / "Dune 2021" when it is the known year (never "Blade Runner 2049").
-        TRAILING_YEAR_SEP.find(s)?.let { m ->
-            val y = m.groupValues[1].toInt()
-            if (year == null && (m.value.contains('-') || m.value.contains('–') || m.value.contains('('))) { year = y; s = s.substring(0, m.range.first) }
-        }
+        trailingYear(s)?.let { (y, at) -> if (year == null) { year = y; s = s.substring(0, at) } }
         if (year == null && providerYear != null) {
             val suffix = " $providerYear"
             if (s.trimEnd().endsWith(suffix) && s.trimEnd().length > suffix.length) s = s.trimEnd().removeSuffix(suffix)
         }
-        val base = s.replace(SPACES, " ").trim().trim('-', ':', '|', '•').trim().ifEmpty { name.trim() }
+        val base = collapseSpaces(s).trim().trim('-', ':', '|', '•').trim().ifEmpty { name.trim() }
 
         // Category language when the title carries none ("FILMS | FRENCH", "VOD EN").
         // A leading language is the audio; a later "(FR)" then is the country of origin
@@ -138,12 +217,12 @@ object Versions {
         val langTags = tags.mapNotNull { LANG[it.uppercase()] }
             .filter { prefixLangs.isEmpty() || it in prefixLangs || it in AUDIO_KINDS }.toMutableList()
         if (langTags.isEmpty() && categoryName != null) {
-            categoryName.split(SPLIT).firstNotNullOfOrNull { LANG[it.uppercase()]?.takeIf { _ -> it.length >= 2 } }
+            splitTags(categoryName).firstNotNullOfOrNull { LANG[it.uppercase()]?.takeIf { _ -> it.length >= 2 } }
                 ?.let { langTags += it }
         }
         // Category quality likewise ("|FR| FILMS UHD", "|DE| FILME 4K").
         val quality = tags.mapNotNull { QUALITY[it.uppercase()] }.maxByOrNull { QUALITY_SCORE[it] ?: 0 }
-            ?: categoryName?.split(SPLIT)?.mapNotNull { QUALITY[it.uppercase()] }?.maxByOrNull { QUALITY_SCORE[it] ?: 0 }
+            ?: categoryName?.let(::splitTags)?.mapNotNull { QUALITY[it.uppercase()] }?.maxByOrNull { QUALITY_SCORE[it] ?: 0 }
         val extras = tags.mapNotNull { EXTRA[it.uppercase()] }.distinct()
         return Parsed(base, year ?: providerYear, langTags.distinct(), quality, extras)
     }

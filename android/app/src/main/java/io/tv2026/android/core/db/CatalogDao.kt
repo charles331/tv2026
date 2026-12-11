@@ -34,9 +34,14 @@ abstract class CatalogDao(private val db: RoomDatabase) {
         val w = db.openHelper.writableDatabase
         val indexes = w.query("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL", arrayOf(table))
             .use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
+        val t0 = android.os.SystemClock.elapsedRealtime()
         indexes.forEach { (name, _) -> w.execSQL("DROP INDEX `$name`") }
+        val t1 = android.os.SystemClock.elapsedRealtime()
         block()
+        val t2 = android.os.SystemClock.elapsedRealtime()
         indexes.forEach { (_, sql) -> w.execSQL(sql) }
+        val t3 = android.os.SystemClock.elapsedRealtime()
+        android.util.Log.i("TV2026Refresh", "$table db detail: drop ${t1 - t0} ms, delete+insert ${t2 - t1} ms, indexes ${t3 - t2} ms")
     }
 
     // ------------------------------------------------------------ categories
