@@ -1,5 +1,7 @@
 package io.tv2026.android.ui
 
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.runtime.mutableIntStateOf
 import io.tv2026.android.ui.common.LocalPageFocus
 import io.tv2026.android.ui.common.PageFocus
 import androidx.compose.ui.focus.onFocusChanged
@@ -147,17 +149,31 @@ private fun AppRoot(openRequest: MutableState<String?>) {
     val pageFocus = remember { Tab.entries.associateWith { PageFocus() } }
     val tabFocus = remember { Tab.entries.associateWith { FocusRequester() } }
     var lastTab by remember { mutableStateOf<Tab?>(null) }
-    LaunchedEffect(currentTab, onTab) {
+    /** Menu item holding the focus, if any. */
+    var railFocused by remember { mutableStateOf<Tab?>(null) }
+    /** Bumped by OK on the tab already shown: go into its page. */
+    var enterCurrent by remember { mutableIntStateOf(0) }
+    /** Remote keys pressed so far (not state: read by the loop below only). */
+    val keys = remember { intArrayOf(0) }
+    LaunchedEffect(currentTab, onTab, enterCurrent) {
         val previous = lastTab
         if (onTab) lastTab = currentTab
-        if (tv && onTab && previous != null && previous != currentTab && currentTab != null) {
-            // The new page composes over the next frames: wait (≤ ~0.5 s) for its first element.
+        val changed = previous != null && previous != currentTab
+        if (tv && onTab && currentTab != null && (changed || enterCurrent > 0)) {
+            // The page composes, then loads its rows (Accueil: several queries, slow on the
+            // box): wait up to 3 s for its first element, as long as the focus is still on
+            // this tab in the menu (moving in the menu meanwhile cancels it).
             val page = pageFocus.getValue(currentTab)
-            repeat(30) {
-                page.target()?.let { if (runCatching { it.requestFocus() }.isSuccess) return@LaunchedEffect }
+            val deadline = System.nanoTime() + 3_000_000_000L
+            // A request can go out before the element is placed and do nothing, and the first
+            // element can vanish as the rows arrive (Accueil), sending the focus back to the
+            // menu: put it back into the page each time — until a key is pressed, so it never
+            // fights the user.
+            val keysAtStart = keys[0]
+            while (System.nanoTime() < deadline && keys[0] == keysAtStart) {
+                if (railFocused == currentTab) page.target()?.let { runCatching { it.requestFocus() } }
                 androidx.compose.runtime.withFrameNanos { }
             }
-            runCatching { tabFocus.getValue(currentTab).requestFocus() }
         }
     }
     fun goTo(tab: Tab) = nav.navigate(tab.route) {
@@ -201,7 +217,11 @@ private fun AppRoot(openRequest: MutableState<String?>) {
         if (tv) {
             // TV: side menu, and margins so the TV's overscan doesn't crop anything.
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                Row(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 18.dp)) {
+                Row(
+                    Modifier.fillMaxSize()
+                        .onPreviewKeyEvent { if (it.nativeKeyEvent.action == android.view.KeyEvent.ACTION_DOWN) keys[0]++; false }
+                        .padding(horizontal = 32.dp, vertical = 18.dp),
+                ) {
                     if (onTab) {
                         NavigationRail(
                             containerColor = MaterialTheme.colorScheme.background,
@@ -216,10 +236,12 @@ private fun AppRoot(openRequest: MutableState<String?>) {
                             Tab.entries.forEach { tab ->
                                 NavigationRailItem(
                                     selected = isCurrent(tab),
-                                    onClick = { goTo(tab) },
+                                    onClick = { if (tab == currentTab) enterCurrent++ else goTo(tab) },
                                     icon = { Icon(tab.icon, null) },
                                     label = { Text(tab.label, maxLines = 1, softWrap = false) },
-                                    modifier = Modifier.focusRequester(tabFocus.getValue(tab)).tvFocus(RoundedCornerShape(16.dp), inside = true),
+                                    modifier = Modifier.focusRequester(tabFocus.getValue(tab))
+                                        .onFocusChanged { if (it.isFocused) railFocused = tab else if (railFocused == tab) railFocused = null }
+                                        .tvFocus(RoundedCornerShape(16.dp), inside = true),
                                 )
                             }
                             Spacer(Modifier.weight(1f))
@@ -256,7 +278,7 @@ private fun AppRoot(openRequest: MutableState<String?>) {
                             Tab.entries.forEach { tab ->
                                 NavigationBarItem(
                                     selected = isCurrent(tab),
-                                    onClick = { goTo(tab) },
+                                    onClick = { if (tab == currentTab) enterCurrent++ else goTo(tab) },
                                     icon = { Icon(tab.icon, null) },
                                     label = { Text(tab.label, maxLines = 1, softWrap = false) },
                                 )

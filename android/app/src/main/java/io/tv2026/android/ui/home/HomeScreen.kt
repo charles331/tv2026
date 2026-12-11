@@ -147,7 +147,9 @@ fun HomeScreen(onOpenMovie: (Long) -> Unit, onOpenSeries: (Long) -> Unit, onOpen
 
         // Explanations for empty rows.
         item {
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // TV: not left of the cards above, or "left" from a card would land on the button
+            // below instead of the side menu.
+            Column(Modifier.padding(horizontal = if (LocalTvMode.current) 24.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (resume.isEmpty()) Hint("Les films et séries commencés apparaîtront ici, pour reprendre où vous en étiez.")
                 if (!hasKey) {
                     Hint("Pour voir les films et séries tendance de la semaine, ajoutez une clé TMDB (gratuite) dans les Réglages.")
