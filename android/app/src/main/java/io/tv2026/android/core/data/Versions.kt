@@ -174,6 +174,8 @@ object Versions {
         val label: String,
         val rank: Int,
         val count: Int,
+        /** The one copy listed when nothing filters the catalogue: highest rank, ties → lowest id. */
+        val primary: Boolean = true,
     )
 
     /**
@@ -240,10 +242,13 @@ object Versions {
         }
         // Per group: size, preferred copy (highest rank), first known year.
         val size = IntArray(n); val best = IntArray(n) { -1 }; val firstYear = IntArray(n)
+        val prim = IntArray(n) { -1 }
         for (i in 0 until n) {
             val r = find(i)
             size[r]++
             if (best[r] < 0 || rankOf[i] > rankOf[best[r]]) best[r] = i
+            val p = prim[r]
+            if (p < 0 || rankOf[i] > rankOf[p] || (rankOf[i] == rankOf[p] && items[i].id < items[p].id)) prim[r] = i
             if (firstYear[r] == 0) firstYear[r] = year[i]
         }
         val keyOf = arrayOfNulls<String>(n)
@@ -257,7 +262,7 @@ object Versions {
                 else "id:${items[i].id}"
             ).also { keyOf[r] = it }
             // Display name: the preferred copy's clean title (French first → the French title).
-            out += Output(items[i].id, key, base[b]!!, labelOf[i]!!, rankOf[i], size[r])
+            out += Output(items[i].id, key, base[b]!!, labelOf[i]!!, rankOf[i], size[r], primary = prim[r] == i)
         }
         return out
     }

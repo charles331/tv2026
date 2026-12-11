@@ -323,9 +323,28 @@ private fun Controls(
 @Composable
 private fun SeekBar(positionMs: Long, durationMs: Long, onSeek: (Long) -> Unit, onDrag: () -> Unit) {
     var dragging by remember { mutableStateOf<Float?>(null) }
-    val shown = dragging ?: (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+    // Remote: left/right move a target time (shown live); the seek happens once, on release.
+    var keyTarget by remember { mutableStateOf<Long?>(null) }
+    val shown = dragging ?: keyTarget?.let { it.toFloat() / durationMs } ?: (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
     Column {
         Slider(
+            modifier = Modifier
+                .tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(12.dp), 1f)
+                .onPreviewKeyEvent { e ->
+                    val dir = when (e.key) { Key.DirectionLeft -> -1; Key.DirectionRight -> 1; else -> 0 }
+                    if (dir == 0) return@onPreviewKeyEvent false
+                    if (e.type == KeyEventType.KeyDown) {
+                        // Held key: 10 s, then 30 s, then 2 min per step.
+                        val repeat = e.nativeKeyEvent.repeatCount
+                        val step = when { repeat < 3 -> 10_000L; repeat < 15 -> 30_000L; else -> 120_000L }
+                        keyTarget = ((keyTarget ?: positionMs) + dir * step).coerceIn(0L, durationMs)
+                        onDrag()
+                    } else if (e.type == KeyEventType.KeyUp) {
+                        keyTarget?.let(onSeek)
+                        keyTarget = null
+                    }
+                    true
+                },
             value = shown,
             onValueChange = { dragging = it; onDrag() },
             onValueChangeFinished = { dragging?.let { onSeek((it * durationMs).toLong()) }; dragging = null },

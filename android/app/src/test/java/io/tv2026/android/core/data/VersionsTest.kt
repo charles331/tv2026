@@ -123,4 +123,18 @@ class VersionsTest {
         assertEquals("FR · 4K", Versions.label(Versions.parse("4K - Lupin (2021) (FR)")))
         assertEquals(listOf("FR", "MULTI"), Versions.parse("FR - Dune [MULTI]").langs)
     }
+
+    @Test
+    fun exactlyOnePrimaryPerGroupTiesToLowestId() {
+        val out = Versions.group(listOf(
+            Versions.Input(30, "FR - Lupin (2021)", 2021, null, 7L),
+            Versions.Input(10, "FR - Lupin (2021)", 2021, null, 7L),
+            Versions.Input(20, "EN - Lupin (2021)", 2021, null, 7L),
+            Versions.Input(40, "Solo", 2020, null),
+        ))
+        val byId = out.associateBy { it.id }
+        assertEquals(1, out.filter { it.groupKey == byId.getValue(10).groupKey }.count { it.primary })
+        assertTrue(byId.getValue(10).primary) // French ranks first; tie between 10 and 30 → lowest id
+        assertTrue(byId.getValue(40).primary)
+    }
 }

@@ -1,5 +1,7 @@
 package io.tv2026.android.ui
 
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.focusRequester
 import android.content.Intent
@@ -189,7 +191,7 @@ private fun AppRoot(openRequest: MutableState<String?>) {
                             containerColor = MaterialTheme.colorScheme.background,
                             // The menu is left only towards the page.
                             modifier = Modifier.focusProperties {
-                                exit = { if (it == FocusDirection.Right) FocusRequester.Default else FocusRequester.Cancel }
+                                exit = { if (it == FocusDirection.Up || it == FocusDirection.Down || it == FocusDirection.Left) FocusRequester.Cancel else FocusRequester.Default }
                                 // Coming from the page, land on the current tab.
                                 enter = { currentTab?.let(tabFocus::getValue) ?: FocusRequester.Default }
                             }.focusGroup(),
@@ -208,11 +210,21 @@ private fun AppRoot(openRequest: MutableState<String?>) {
                         }
                     }
                     // From the page, only "left" goes to the menu (not the ends of a list).
+                    var pageHasFocus by remember { mutableStateOf(false) }
                     host(
-                        Modifier.weight(1f).fillMaxHeight().focusProperties {
-                            exit = { if (it == FocusDirection.Left) FocusRequester.Default else FocusRequester.Cancel }
-                        }.focusGroup(),
+                        Modifier.weight(1f).fillMaxHeight()
+                            .onFocusChanged { pageHasFocus = it.hasFocus }
+                            .focusProperties {
+                                // Block only the arrows: programmatic moves (Back → menu) must still get out.
+                                exit = { if (it == FocusDirection.Up || it == FocusDirection.Down || it == FocusDirection.Right) FocusRequester.Cancel else FocusRequester.Default }
+                            }.focusGroup(),
                     )
+                    // Back from anywhere in a tab's page (deep in a long grid…) jumps to the
+                    // menu; from the menu, Back behaves as usual. Declared after the NavHost so
+                    // it takes precedence over its own back handling.
+                    BackHandler(enabled = onTab && pageHasFocus && currentTab != null) {
+                        runCatching { tabFocus.getValue(currentTab!!).requestFocus() }
+                    }
                 }
             }
         } else {

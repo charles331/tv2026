@@ -51,8 +51,8 @@ abstract class CatalogDao {
     @Query("SELECT stream_id AS id, name, year, category_id, tmdb_id FROM vod_streams")
     abstract suspend fun vodGroupingRows(): List<GroupingRow>
 
-    @Query("UPDATE vod_streams SET group_key = :key, display_name = :display, version_label = :label, version_rank = :rank, version_count = :count WHERE stream_id = :id")
-    protected abstract suspend fun setVodVersion(id: Long, key: String, display: String, label: String, rank: Int, count: Int)
+    @Query("UPDATE vod_streams SET group_key = :key, display_name = :display, version_label = :label, version_rank = :rank, version_count = :count, is_primary = :primary WHERE stream_id = :id")
+    protected abstract suspend fun setVodVersion(id: Long, key: String, display: String, label: String, rank: Int, count: Int, primary: Boolean)
 
     @Query("SELECT EXISTS(SELECT 1 FROM vod_streams WHERE group_key = '')")
     abstract suspend fun vodNeedsGrouping(): Boolean
@@ -88,8 +88,8 @@ abstract class CatalogDao {
     @Query("SELECT series_id AS id, name, year, category_id, tmdb_id FROM series")
     abstract suspend fun seriesGroupingRows(): List<GroupingRow>
 
-    @Query("UPDATE series SET group_key = :key, display_name = :display, version_label = :label, version_rank = :rank, version_count = :count WHERE series_id = :id")
-    protected abstract suspend fun setSeriesVersion(id: Long, key: String, display: String, label: String, rank: Int, count: Int)
+    @Query("UPDATE series SET group_key = :key, display_name = :display, version_label = :label, version_rank = :rank, version_count = :count, is_primary = :primary WHERE series_id = :id")
+    protected abstract suspend fun setSeriesVersion(id: Long, key: String, display: String, label: String, rank: Int, count: Int, primary: Boolean)
 
     @Query("SELECT EXISTS(SELECT 1 FROM series WHERE group_key = '')")
     abstract suspend fun seriesNeedsGrouping(): Boolean
@@ -138,12 +138,12 @@ abstract class CatalogDao {
 
     @Transaction
     open suspend fun setVodVersions(rows: List<Versions.Output>) {
-        rows.forEach { setVodVersion(it.id, it.groupKey, it.displayName, it.label, it.rank, it.count) }
+        rows.forEach { setVodVersion(it.id, it.groupKey, it.displayName, it.label, it.rank, it.count, it.primary) }
     }
 
     @Transaction
     open suspend fun setSeriesVersions(rows: List<Versions.Output>) {
-        rows.forEach { setSeriesVersion(it.id, it.groupKey, it.displayName, it.label, it.rank, it.count) }
+        rows.forEach { setSeriesVersion(it.id, it.groupKey, it.displayName, it.label, it.rank, it.count, it.primary) }
     }
 
     private companion object {

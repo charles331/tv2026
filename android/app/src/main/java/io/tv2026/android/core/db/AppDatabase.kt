@@ -18,7 +18,7 @@ import io.tv2026.android.core.download.DownloadEntity
         CategoryEntity::class, VodStreamEntity::class, SeriesEntity::class, LiveStreamEntity::class,
         ProgressEntity::class, DownloadEntity::class, TrendingEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
     autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5)],
 )
@@ -30,6 +30,6 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         fun build(context: Context): AppDatabase =
-            Room.databaseBuilder(context, AppDatabase::class.java, "tv2026.db").build()
+            Room.databaseBuilder(context, AppDatabase::class.java, "tv2026.db").addMigrations(MIGRATION_5_6).build()
     }
 }

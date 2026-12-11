@@ -30,11 +30,18 @@ object CatalogQuery {
             where += "search_name LIKE ?"
             args += p
         }
+        // SQLite sorts NULLs first ascending, so last descending: no "IS NULL" term needed,
+        // which lets the (is_primary, recent) index deliver the default order.
         val order = when (sort) {
-            SortOrder.RECENT -> "$recentColumn IS NULL, $recentColumn DESC, name COLLATE NOCASE"
+            SortOrder.RECENT -> "$recentColumn DESC, name COLLATE NOCASE"
             SortOrder.NAME -> if (groupIdColumn != null) "display_name COLLATE NOCASE, name COLLATE NOCASE" else "name COLLATE NOCASE"
-            SortOrder.RATING -> "rating IS NULL, rating DESC, name COLLATE NOCASE"
+            SortOrder.RATING -> "rating DESC, name COLLATE NOCASE"
             SortOrder.PROVIDER -> "position"
+        }
+        // Unfiltered films/series: read the precomputed preferred copies. GROUP BY over the
+        // whole table (200k rows) per page made opening a tab take seconds on a TV box.
+        if (groupIdColumn != null && where.isEmpty()) {
+            return SimpleSQLiteQuery("SELECT * FROM $table WHERE is_primary = 1 ORDER BY $order", args.toTypedArray())
         }
         val sql = buildString {
             // SQLite: with MAX(), the bare columns come from the row holding the maximum,

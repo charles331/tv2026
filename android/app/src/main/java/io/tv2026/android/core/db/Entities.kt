@@ -20,7 +20,7 @@ data class CategoryEntity(
 @Entity(
     tableName = "vod_streams",
     primaryKeys = ["stream_id"],
-    indices = [Index("category_id"), Index("added_at"), Index("search_name"), Index("group_key"), Index("tmdb_id")],
+    indices = [Index("category_id"), Index("added_at"), Index("search_name"), Index("group_key"), Index("tmdb_id"), Index("is_primary", "added_at")],
 )
 data class VodStreamEntity(
     @ColumnInfo(name = "stream_id") val streamId: Long,
@@ -43,12 +43,14 @@ data class VodStreamEntity(
     /** Higher = preferred (French first, then quality). */
     @ColumnInfo(name = "version_rank", defaultValue = "0") val versionRank: Int = 0,
     @ColumnInfo(name = "version_count", defaultValue = "1") val versionCount: Int = 1,
+    /** Preferred copy of its group: the unfiltered list reads only these (indexed, no GROUP BY). */
+    @ColumnInfo(name = "is_primary", defaultValue = "1") val isPrimary: Boolean = true,
 )
 
 @Entity(
     tableName = "series",
     primaryKeys = ["series_id"],
-    indices = [Index("category_id"), Index("last_modified"), Index("search_name"), Index("group_key"), Index("tmdb_id")],
+    indices = [Index("category_id"), Index("last_modified"), Index("search_name"), Index("group_key"), Index("tmdb_id"), Index("is_primary", "last_modified")],
 )
 data class SeriesEntity(
     @ColumnInfo(name = "series_id") val seriesId: Long,
@@ -72,6 +74,8 @@ data class SeriesEntity(
     /** Higher = preferred (French first, then quality). */
     @ColumnInfo(name = "version_rank", defaultValue = "0") val versionRank: Int = 0,
     @ColumnInfo(name = "version_count", defaultValue = "1") val versionCount: Int = 1,
+    /** Preferred copy of its group: the unfiltered list reads only these (indexed, no GROUP BY). */
+    @ColumnInfo(name = "is_primary", defaultValue = "1") val isPrimary: Boolean = true,
 )
 
 @Entity(

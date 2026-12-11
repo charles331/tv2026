@@ -90,6 +90,7 @@ class CatalogRepository(
                 streamIcon = it.streamIcon, rating = it.rating, containerExtension = it.containerExtension,
                 categoryId = it.categoryId, year = it.year, addedAt = it.addedAt, tmdbId = it.tmdbId,
                 groupKey = o.groupKey, displayName = o.displayName, versionLabel = o.label, versionRank = o.rank, versionCount = o.count,
+                isPrimary = o.primary,
             )
         }
         dao.replaceVod(catRows, rows)
@@ -112,6 +113,7 @@ class CatalogRepository(
                 cover = it.cover, rating = it.rating, categoryId = it.categoryId, year = it.year,
                 lastModified = it.lastModified, plot = it.plot, genre = it.genre, tmdbId = it.tmdbId,
                 groupKey = o.groupKey, displayName = o.displayName, versionLabel = o.label, versionRank = o.rank, versionCount = o.count,
+                isPrimary = o.primary,
             )
         }
         dao.replaceSeries(catRows, rows)
