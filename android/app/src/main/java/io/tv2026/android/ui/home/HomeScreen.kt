@@ -1,5 +1,10 @@
 package io.tv2026.android.ui.home
 
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import io.tv2026.android.ui.common.LocalTvMode
@@ -85,14 +90,14 @@ fun HomeScreen(onOpenMovie: (Long) -> Unit, onOpenSeries: (Long) -> Unit, onOpen
         for ((title, list) in listOf("Films en cours" to resumeMovies, "Séries en cours" to resumeEpisodes)) {
             if (list.isEmpty()) continue
             item(key = title) {
-                Row(title) {
+                Row(title, hint = if (LocalTvMode.current) "Maintenir OK pour retirer" else null) {
                     items(list, key = { "${it.kind}:${it.id}" }) { item ->
                         val key = "${item.kind}:${item.id}"
                         ContinueCard(
                             item,
                             onPlay = { PlayerActivity.start(context, item.request()) },
                             onRemove = {
-                                // Remote: move to the neighbour's "Retirer" before this one disappears,
+                                // Remote: move to the neighbouring card before this one disappears,
                                 // otherwise the focus falls back to the side menu.
                                 val i = list.indexOf(item)
                                 val next = list.getOrNull(i + 1) ?: list.getOrNull(i - 1)
@@ -148,9 +153,14 @@ fun HomeScreen(onOpenMovie: (Long) -> Unit, onOpenSeries: (Long) -> Unit, onOpen
 }
 
 @Composable
-private fun Row(title: String, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+private fun Row(title: String, hint: String? = null, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp))
+        androidx.compose.foundation.layout.Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.Bottom) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (hint != null) Text(
+                "   $hint", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         LazyRow(
             contentPadding = if (LocalTvMode.current) PaddingValues(horizontal = 20.dp, vertical = 14.dp) else PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -170,8 +180,23 @@ private fun Hint(text: String) {
 private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () -> Unit, removeFocus: FocusRequester) {
     var menu by remember { mutableStateOf(false) }
     val tv = LocalTvMode.current
-    Column(Modifier.width(posterWidth()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Column(Modifier.tvFocus().combinedClickable(onClick = onPlay, onLongClick = { menu = true })) {
+    // TV: OK resumes, a long OK press opens the menu (Compose doesn't turn a held key into a
+    // long click). Both halves of the press are handled here, so clickable never sees them.
+    var held by remember { mutableStateOf(false) }
+    val remote = if (!tv) Modifier else Modifier.onPreviewKeyEvent { e ->
+        if (e.key != Key.DirectionCenter && e.key != Key.Enter && e.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+        when (e.type) {
+            // A new press resets: when the menu opens, the release goes to the menu, not here.
+            KeyEventType.KeyDown -> if (e.nativeKeyEvent.repeatCount == 0) held = false
+                else if (!held) { held = true; menu = true }
+            KeyEventType.KeyUp -> { if (!held) onPlay(); held = false }
+        }
+        true
+    }
+    Column(
+        Modifier.width(posterWidth()).focusRequester(removeFocus).then(remote).tvFocus()
+            .combinedClickable(onClick = onPlay, onLongClick = { menu = true }),
+    ) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
@@ -185,8 +210,8 @@ private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () ->
                 Icons.Default.PlayArrow, "Reprendre", tint = Color.White,
                 modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(50)).background(Color(0x99000000)).padding(6.dp),
             )
-            // Visible remove button (long press does the same). On TV the remote can't
-            // reach a button inside the card: a separate one is shown below instead.
+            // Visible remove button (long press does the same). On TV the remote can't reach a
+            // button inside the card: a long OK press opens the menu (hint by the row title).
             if (!tv) IconButton(
                 onClick = onRemove,
                 modifier = Modifier.align(Alignment.TopEnd).size(36.dp).tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f),
@@ -211,17 +236,6 @@ private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () ->
             maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-    }
-    if (tv) {
-        androidx.compose.material3.OutlinedButton(
-            onClick = onRemove,
-            modifier = Modifier.fillMaxWidth().focusRequester(removeFocus).tvFocus(RoundedCornerShape(50), 1.05f),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-        ) {
-            Icon(Icons.Default.Close, null, Modifier.size(16.dp))
-            Text(" Retirer", style = MaterialTheme.typography.labelMedium)
-        }
-    }
     }
 }
 

@@ -15,7 +15,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -60,6 +62,35 @@ fun useTvLayout(mode: UiMode, context: Context): Boolean = when (mode) {
  * (it watches the focus of what follows). Invisible on touch screens, where
  * nothing is focused.
  */
+/**
+ * TV: where the focus goes when a page is entered from the side menu. Every [tvFocus] /
+ * [tvTextField] element of a tab's page registers here, in composition order, and leaves when
+ * it is disposed. [target]: the element focused last in this page if it is still there (back
+ * to where you were), else the first one (the top: search field, first field, first card).
+ */
+class PageFocus {
+    private val elements = ArrayList<androidx.compose.ui.focus.FocusRequester>()
+    private var last: androidx.compose.ui.focus.FocusRequester? = null
+
+    internal fun add(r: androidx.compose.ui.focus.FocusRequester) { elements += r }
+    internal fun remove(r: androidx.compose.ui.focus.FocusRequester) { elements -= r; if (last === r) last = null }
+    internal fun focused(r: androidx.compose.ui.focus.FocusRequester) { last = r }
+
+    /** null when the page has nothing to focus. */
+    fun target(): androidx.compose.ui.focus.FocusRequester? = last ?: elements.firstOrNull()
+}
+
+/** Provided around the pages of the tabs (not the side menu, not detail pages). */
+val LocalPageFocus = androidx.compose.runtime.staticCompositionLocalOf<PageFocus?> { null }
+
+@Composable
+private fun Modifier.pageFocusElement(): Modifier {
+    val page = LocalPageFocus.current ?: return this
+    val me = remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.runtime.DisposableEffect(page) { page.add(me); onDispose { page.remove(me) } }
+    return this.focusRequester(me).onFocusChanged { if (it.isFocused || it.hasFocus) page.focused(me) }
+}
+
 fun Modifier.tvFocus(
     shape: Shape = RoundedCornerShape(8.dp),
     zoom: Float = 1.05f,
@@ -69,6 +100,7 @@ fun Modifier.tvFocus(
     var focused by remember { mutableStateOf(false) }
     val color = MaterialTheme.colorScheme.primary
     this
+        .pageFocusElement()
         .onFocusChanged { focused = it.hasFocus }
         .then(
             if (!focused) Modifier
@@ -116,7 +148,7 @@ fun Modifier.tvTextField(field: TvField): Modifier = composed {
     LaunchedEffect(field.editing) {
         if (field.editing) { delay(80); keyboard?.show() }
     }
-    this
+    this.pageFocusElement()
         .onFocusChanged { if (!it.isFocused) field.editing = false }
         .onPreviewKeyEvent { e ->
             val handled = e.key in TV_FIELD_KEYS
@@ -154,6 +186,59 @@ fun Modifier.tvBackToTop(onBack: suspend () -> Unit): Modifier = composed {
         if (e.key != Key.Back) return@onPreviewKeyEvent false
         // The activity acts on the release; swallow both halves of the press.
         if (e.type == KeyEventType.KeyUp) scope.launch { runCatching { onBack() } }
+        true
+    }
+}
+
+/** Focus requesters of a lazy grid's composed items, by index (see [tvGridItem]). */
+class TvGridFocus {
+    internal val items = HashMap<Int, androidx.compose.ui.focus.FocusRequester>()
+}
+
+@Composable
+fun rememberTvGridFocus(): TvGridFocus = remember { TvGridFocus() }
+
+/**
+ * TV, on the wrapper of a lazy grid item: up/down go exactly one row, same column. Compose's
+ * own search picks the first card of the next row when that row is not composed yet (tall
+ * posters: the next row is entirely below the screen). Not-yet-composed target: scroll one row,
+ * then focus it. From the first row, "up" keeps the default (chips, search field).
+ */
+fun Modifier.tvGridItem(
+    index: Int,
+    state: androidx.compose.foundation.lazy.grid.LazyGridState,
+    grid: TvGridFocus,
+): Modifier = composed {
+    if (!LocalTvMode.current) return@composed this
+    val me = remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.runtime.DisposableEffect(index) {
+        grid.items[index] = me
+        onDispose { if (grid.items[index] === me) grid.items.remove(index) }
+    }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    this.focusRequester(me).onPreviewKeyEvent { e ->
+        val dir = when (e.key) { Key.DirectionDown -> 1; Key.DirectionUp -> -1; else -> 0 }
+        if (dir == 0 || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        val info = state.layoutInfo
+        val visible = info.visibleItemsInfo
+        val cols = (visible.maxOfOrNull { it.column } ?: return@onPreviewKeyEvent false) + 1
+        var target = index + dir * cols
+        if (target < 0) return@onPreviewKeyEvent false
+        if (target >= info.totalItemsCount) {
+            target = info.totalItemsCount - 1
+            if (target / cols == index / cols) return@onPreviewKeyEvent true // already on the last row
+        }
+        scope.launch {
+            if (grid.items[target] == null) {
+                // One row further: an item's height plus the gap between rows.
+                val a = visible.firstOrNull { it.index == index }
+                val b = visible.firstOrNull { it.row == (a?.row ?: 0) + 1 } ?: visible.firstOrNull { it.row == (a?.row ?: 0) - 1 }
+                val stride = if (a != null && b != null) kotlin.math.abs(b.offset.y - a.offset.y) else (a?.size?.height ?: 0)
+                state.scrollBy((dir * stride).toFloat())
+                repeat(4) { if (grid.items[target] == null) androidx.compose.runtime.withFrameNanos { } }
+            }
+            grid.items[target]?.let { runCatching { it.requestFocus() } }
+        }
         true
     }
 }

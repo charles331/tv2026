@@ -1,5 +1,7 @@
 package io.tv2026.android.ui
 
+import io.tv2026.android.ui.common.LocalPageFocus
+import io.tv2026.android.ui.common.PageFocus
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.setValue
@@ -152,9 +154,15 @@ private fun AppRoot(openRequest: MutableState<String?>) {
         launchSingleTop = true
         restoreState = true
     }
+    // TV: entering a page from the menu goes back to where the focus was in it, or to the
+    // top of the page (its first focusable element) after a tab change — not to whatever is
+    // geometrically nearest the menu item (a field half-way down Réglages…).
+    val pageFocus = remember { PageFocus() }
+    @Composable
+    fun Page(content: @Composable () -> Unit) = CompositionLocalProvider(LocalPageFocus provides pageFocus, content = content)
     val host: @Composable (Modifier) -> Unit = { m ->
         NavHost(nav, startDestination = start, modifier = m) {
-            composable(Tab.HOME.route) {
+            composable(Tab.HOME.route) { Page {
                 HomeScreen(
                     onOpenMovie = { id -> nav.navigate("movie/$id") },
                     onOpenSeries = { id -> nav.navigate("show/$id") },
@@ -166,12 +174,12 @@ private fun AppRoot(openRequest: MutableState<String?>) {
                         }
                     },
                 )
-            }
-            composable(Tab.MOVIES.route) { CatalogScreen(CatalogKind.VOD) { id -> nav.navigate("movie/$id") } }
-            composable(Tab.SERIES.route) { CatalogScreen(CatalogKind.SERIES) { id -> nav.navigate("show/$id") } }
-            composable(Tab.LIVE.route) { LiveScreen() }
-            composable(Tab.DOWNLOADS.route) { DownloadsScreen() }
-            composable(Tab.SETTINGS.route) { SettingsScreen() }
+            } }
+            composable(Tab.MOVIES.route) { Page { CatalogScreen(CatalogKind.VOD) { id -> nav.navigate("movie/$id") } } }
+            composable(Tab.SERIES.route) { Page { CatalogScreen(CatalogKind.SERIES) { id -> nav.navigate("show/$id") } } }
+            composable(Tab.LIVE.route) { Page { LiveScreen() } }
+            composable(Tab.DOWNLOADS.route) { Page { DownloadsScreen() } }
+            composable(Tab.SETTINGS.route) { Page { SettingsScreen() } }
             composable("movie/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
                 MovieDetailScreen(it.arguments!!.getLong("id")) { nav.popBackStack() }
             }
@@ -216,7 +224,12 @@ private fun AppRoot(openRequest: MutableState<String?>) {
                             .onFocusChanged { pageHasFocus = it.hasFocus }
                             .focusProperties {
                                 // Block only the arrows: programmatic moves (Back → menu) must still get out.
-                                exit = { if (it == FocusDirection.Up || it == FocusDirection.Down || it == FocusDirection.Right) FocusRequester.Cancel else FocusRequester.Default }
+                                exit = {
+                                    if (it == FocusDirection.Up || it == FocusDirection.Down || it == FocusDirection.Right) FocusRequester.Cancel
+                                    else FocusRequester.Default
+                                }
+                                // Same element as when we left (same tab), else the top of the page.
+                                enter = { pageFocus.target() ?: FocusRequester.Default }
                             }.focusGroup(),
                     )
                     // Back from anywhere in a tab's page (deep in a long grid…) jumps to the

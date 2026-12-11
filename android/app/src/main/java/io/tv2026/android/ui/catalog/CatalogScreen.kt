@@ -1,5 +1,7 @@
 package io.tv2026.android.ui.catalog
 
+import io.tv2026.android.ui.common.rememberTvGridFocus
+import io.tv2026.android.ui.common.tvGridItem
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import io.tv2026.android.ui.common.tvBackToTop
@@ -122,6 +124,7 @@ fun CatalogScreen(kind: CatalogKind, onOpen: (Long) -> Unit) {
     val items = vm.items.collectAsLazyPagingItems()
 
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val gridFocus = rememberTvGridFocus()
     val searchFocus = remember { FocusRequester() }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -167,7 +170,9 @@ fun CatalogScreen(kind: CatalogKind, onOpen: (Long) -> Unit) {
                 modifier = Modifier.fillMaxSize().tvBackToTop { gridState.scrollToItem(0); searchFocus.requestFocus() },
             ) {
                 items(items.itemCount, key = items.itemKey { it.id }) { i ->
-                    items[i]?.let { PosterCard(it) { onOpen(it.id) } }
+                    Box(Modifier.tvGridItem(i, gridState, gridFocus)) {
+                        items[i]?.let { PosterCard(it) { onOpen(it.id) } }
+                    }
                 }
             }
         }
