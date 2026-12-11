@@ -83,6 +83,7 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
     searchSeries: seriesRepo.searchSeries,
     getSeries: seriesRepo.getSeries,
     getSeriesInfo: (id) => getSeriesInfo(id),
+    getCachedSeriesInfo: (id) => seriesRepo.getCachedSeriesInfo(id),
     seriesCounts: seriesRepo.seriesCounts,
 
     listLiveCategories: liveRepo.listCategories,
@@ -105,6 +106,8 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
     getProgress: progressRepo.getProgress,
     saveProgress: progressRepo.saveProgress,
 
+    listActiveDownloads: () =>
+      downloadManager.list().map((d) => ({ kind: d.kind, streamId: d.streamId, status: d.status })),
     enqueueDownload: async ({ kind, streamId, seriesId }) => {
       const settings = settingsRepo.getSettings()
       if (!settings.downloadDir) {

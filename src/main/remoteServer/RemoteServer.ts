@@ -18,6 +18,7 @@ import type { AddressInfo } from 'net'
 import { extname } from 'path'
 import type { LockHolder, LockToken } from '../lock/ConnectionLock'
 import { scrubSecrets } from '../log/scrub'
+import { normalizeForSearch } from '../store/searchText'
 import type { StreamTarget } from '../m3u/m3uService'
 import {
   displayName,
@@ -127,6 +128,12 @@ export type TizenPlayerAction =
   | 'cycleSubtitle'
   | 'next'
 
+export interface TizenMediaPayload {
+  type: 'library' | 'movie' | 'episode' | 'live'
+  id: number
+  seriesId?: number
+}
+
 export interface TizenTvPlayerState {
   active: boolean
   state: 'idle' | 'playing' | 'paused'
@@ -137,6 +144,7 @@ export interface TizenTvPlayerState {
   durationSecs: number
   audioTrack: string | null
   subtitleTrack: string | null
+  payload?: TizenMediaPayload | null
 }
 
 export interface TizenTvStatus {
@@ -148,9 +156,10 @@ export interface TizenTvStatus {
 export type TizenTvCommand =
   | {
       type: 'play'
-      payload: { type: 'library' | 'movie' | 'episode' | 'live'; id: number; seriesId?: number }
+      payload: TizenMediaPayload
       title: string
       fromStart?: boolean
+      nextEp?: { payload: TizenMediaPayload; title: string; startSecs?: number }
     }
   | { type: 'player'; action: TizenPlayerAction; value?: number }
   | { type: 'nav'; action: RemoteNavAction }
@@ -205,6 +214,7 @@ export interface RemoteServerDeps {
   }) => Page<VodStream>
   searchVodStreams: (req: {
     query: string
+    categoryId?: string | null
     page: number
     pageSize: number
     sortBy?: 'name' | 'addedAt' | 'rating' | 'year'
@@ -224,6 +234,7 @@ export interface RemoteServerDeps {
   }) => Page<SeriesStream>
   searchSeries: (req: {
     query: string
+    categoryId?: string | null
     page: number
     pageSize: number
     sortBy?: 'name' | 'lastModified' | 'rating' | 'year'
@@ -231,6 +242,7 @@ export interface RemoteServerDeps {
   }) => Page<SeriesStream>
   getSeries: (seriesId: number) => SeriesStream | null
   getSeriesInfo: (seriesId: number) => Promise<SeriesInfo>
+  getCachedSeriesInfo?: (seriesId: number) => SeriesInfo | null
   seriesCounts: () => { categories: number; series: number }
 
   listLiveCategories: () => LiveCategory[]
@@ -243,6 +255,7 @@ export interface RemoteServerDeps {
   }) => Page<LiveStream>
   searchLiveChannels: (req: {
     query: string
+    categoryId?: string | null
     page: number
     pageSize: number
     sortBy?: 'name' | 'number'
@@ -273,6 +286,7 @@ export interface RemoteServerDeps {
   saveProgress?: (entry: Omit<WatchProgress, 'updatedAt'>) => void
 
   // --- Actions ---
+  listActiveDownloads?: () => Array<{ kind: 'movie' | 'series'; streamId: number; status: string }>
   enqueueDownload: (req: {
     kind: 'movie' | 'series'
     streamId: number
@@ -525,6 +539,8 @@ export class RemoteServer {
   } | null = null
   private tizenOfflineTimer: ReturnType<typeof setTimeout> | null = null
   private lastTizenSnapshot = ''
+  private lastTizenPayload: TizenMediaPayload | null = null
+  private lastPcPayload: TizenMediaPayload | null = null
 
   constructor(
     userDataDir: string | null = null,
@@ -1062,7 +1078,9 @@ export class RemoteServer {
     return {
       online,
       lastSeenAt: this.tizenLastSeenAt,
-      player: online ? { ...this.tizenPlayer } : { ...IDLE_TIZEN_PLAYER }
+      player: online
+        ? { ...this.tizenPlayer, ...(this.tizenPlayer.active && this.lastTizenPayload ? { payload: this.lastTizenPayload } : {}) }
+        : { ...IDLE_TIZEN_PLAYER }
     }
   }
 
@@ -1104,6 +1122,7 @@ export class RemoteServer {
     this.tizenLastSeenAt = Date.now()
     if (rawPlayer !== undefined) {
       this.tizenPlayer = this.parseTizenPlayer(rawPlayer)
+      if (!this.tizenPlayer.active) this.lastTizenPayload = null
     }
     if (this.tizenOfflineTimer) clearTimeout(this.tizenOfflineTimer)
     this.tizenOfflineTimer = setTimeout(() => {
@@ -1128,6 +1147,7 @@ export class RemoteServer {
     }
     this.tizenLastSeenAt = null
     this.tizenPlayer = { ...IDLE_TIZEN_PLAYER }
+    this.lastTizenPayload = null
     this.tizenCommands = []
     this.clearTizenReservation()
     this.scheduleRemoteLockRelease(0)
@@ -1143,6 +1163,7 @@ export class RemoteServer {
     this.resolveTizenWaiter([])
     this.tizenLastSeenAt = null
     this.tizenPlayer = { ...IDLE_TIZEN_PLAYER }
+    this.lastTizenPayload = null
     this.tizenCommands = []
     this.lastTizenSnapshot = ''
   }
@@ -1513,8 +1534,13 @@ export class RemoteServer {
 
     // GET /api/state
     if (method === 'GET' && path === '/api/state') {
+      const pcSt = deps.player.getStatus()
+      if (pcSt.state === 'idle' || pcSt.state === 'ended' || pcSt.state === 'error') {
+        this.lastPcPayload = null
+      }
       sendJson(res, 200, {
-        player: deps.player.getStatus(),
+        player: pcSt,
+        pcPayload: this.lastPcPayload,
         tizen: this.getTizenStatus(),
         refresh: this.refreshState,
         platform: deps.platform,
@@ -1752,23 +1778,82 @@ export class RemoteServer {
       return
     }
 
-    // GET /api/resume
+    // GET /api/resume — in-progress movies/episodes + smart "À suivre" next episode for recently finished episodes
     if (method === 'GET' && path === '/api/resume') {
       const completed = new Set(deps.listCompletedMovieIds())
-      const items = deps
-        .listProgress()
-        .filter((p) => p.kind === 'live' || (!p.watched && p.positionSecs > 0))
-        .slice(0, 40)
-        .map((p) => ({
-          kind: p.kind,
-          id: p.itemId,
-          seriesId: p.seriesId,
-          title: displayName(p.name),
-          image: img(p.image),
-          positionSecs: p.positionSecs,
-          durationSecs: p.durationSecs,
-          local: p.kind === 'movie' && completed.has(p.itemId)
-        }))
+      const allProgress = deps.listProgress()
+      const watchedSeriesIds = new Set<number>()
+      const activeSeriesIds = new Set<number>()
+      const items: Array<{
+        kind: 'movie' | 'series' | 'live'
+        id: number
+        seriesId: number | null
+        title: string
+        image: string | null
+        positionSecs: number
+        durationSecs: number | null
+        local: boolean
+        nextUp?: boolean
+      }> = []
+
+      for (const p of allProgress) {
+        if (p.kind === 'live' || (!p.watched && p.positionSecs > 0)) {
+          if (p.kind === 'series' && p.seriesId != null) activeSeriesIds.add(p.seriesId)
+          const isLocal =
+            p.kind === 'movie'
+              ? completed.has(p.itemId)
+              : p.kind === 'series'
+                ? deps.getCompletedDownloadPath(p.itemId, 'series') !== null ||
+                  deps.findLibraryByStream(p.itemId, 'episode') !== null
+                : false
+          items.push({
+            kind: p.kind,
+            id: p.itemId,
+            seriesId: p.seriesId,
+            title: displayName(p.name),
+            image: img(p.image),
+            positionSecs: p.positionSecs,
+            durationSecs: p.durationSecs,
+            local: isLocal
+          })
+          if (items.length >= 40) break
+        }
+      }
+
+      // Auto-suggest next episode ("À suivre") when the user finished the previous episode of a cached series.
+      if (deps.getCachedSeriesInfo && items.length < 40) {
+        const watchedEpisodeIds = new Set(
+          allProgress.filter((p) => p.kind === 'series' && p.watched).map((p) => p.itemId)
+        )
+        for (const p of allProgress) {
+          if (items.length >= 40) break
+          if (p.kind !== 'series' || !p.watched || p.seriesId == null) continue
+          if (activeSeriesIds.has(p.seriesId) || watchedSeriesIds.has(p.seriesId)) continue
+          watchedSeriesIds.add(p.seriesId)
+          const info = deps.getCachedSeriesInfo(p.seriesId)
+          if (!info) continue
+          const flat = info.seasons.flatMap((s) => s.episodes)
+          const idx = flat.findIndex((e) => e.episodeId === p.itemId)
+          if (idx < 0) continue
+          const next = flat.slice(idx + 1).find((e) => !watchedEpisodeIds.has(e.episodeId))
+          if (!next) continue
+          const pad = (n: number): string => String(n).padStart(2, '0')
+          const isLocal =
+            deps.getCompletedDownloadPath(next.episodeId, 'series') !== null ||
+            deps.findLibraryByStream(next.episodeId, 'episode') !== null
+          items.push({
+            kind: 'series',
+            id: next.episodeId,
+            seriesId: p.seriesId,
+            title: `${displayName(info.name)} S${pad(next.season)}E${pad(next.episodeNum)}`,
+            image: img(next.image ?? info.cover ?? p.image),
+            positionSecs: 0,
+            durationSecs: next.durationSecs,
+            local: isLocal,
+            nextUp: true
+          })
+        }
+      }
       sendJson(res, 200, { items })
       return
     }
@@ -1938,41 +2023,170 @@ export class RemoteServer {
       throw { status: 400, message: 'Type invalide (movie, series ou live).' } satisfies HttpError
     }
 
-    // GET /api/search?q=...
+    // GET /api/search?q=...&scope=all|movie|series|live|library&categoryId=&page=1&pageSize=24&sortBy=&sortDir=
     if (method === 'GET' && path === '/api/search') {
       const q = (url.searchParams.get('q') ?? '').trim().slice(0, 120)
+      const rawScope = url.searchParams.get('scope') ?? 'all'
+      const scope: 'all' | 'movie' | 'series' | 'live' | 'library' =
+        rawScope === 'movie' ||
+        rawScope === 'series' ||
+        rawScope === 'live' ||
+        rawScope === 'library'
+          ? rawScope
+          : 'all'
+      const categoryId = url.searchParams.get('categoryId') || null
+      const page = Math.max(1, Number(url.searchParams.get('page') ?? 1) || 1)
+      const defaultPageSize = scope === 'all' ? 20 : 30
+      const pageSize = Math.max(
+        1,
+        Math.min(60, Number(url.searchParams.get('pageSize') ?? defaultPageSize) || defaultPageSize)
+      )
+      const rawSortBy = url.searchParams.get('sortBy') ?? ''
+      const rawSortDir = url.searchParams.get('sortDir') ?? ''
+
       if (!q) {
-        sendJson(res, 200, { movies: [], series: [], live: [] })
+        sendJson(res, 200, {
+          movies: [],
+          series: [],
+          live: [],
+          library: [],
+          totals: { movies: 0, series: 0, live: 0, library: 0 },
+          scope,
+          page,
+          pageSize
+        })
         return
       }
+
       const completed = new Set(deps.listCompletedMovieIds())
-      const movies = deps
-        .searchVodStreams({ query: q, page: 1, pageSize: 20, sortBy: 'addedAt', sortDir: 'desc' })
-        .items.map((m) => ({
-          id: m.streamId,
-          title: displayName(m.name),
-          image: img(m.streamIcon),
-          rating: cleanRating(m.rating),
-          year: m.year,
-          local: completed.has(m.streamId)
-        }))
-      const series = deps
-        .searchSeries({ query: q, page: 1, pageSize: 20, sortBy: 'lastModified', sortDir: 'desc' })
-        .items.map((s) => ({
-          id: s.seriesId,
-          title: displayName(s.name),
-          image: img(s.cover),
-          rating: cleanRating(s.rating),
-          year: s.year
-        }))
-      const live = deps
-        .searchLiveChannels({ query: q, page: 1, pageSize: 20, sortBy: 'number', sortDir: 'asc' })
-        .items.map((c) => ({
-          id: c.streamId,
-          title: displayName(c.name),
-          image: img(c.icon)
-        }))
-      sendJson(res, 200, { movies, series, live })
+      const movieSortBy: 'name' | 'addedAt' | 'rating' | 'year' =
+        rawSortBy === 'name' || rawSortBy === 'addedAt' || rawSortBy === 'rating' || rawSortBy === 'year'
+          ? rawSortBy
+          : 'addedAt'
+      const movieSortDir: 'asc' | 'desc' =
+        rawSortDir === 'asc' || rawSortDir === 'desc'
+          ? rawSortDir
+          : movieSortBy === 'name'
+            ? 'asc'
+            : 'desc'
+
+      const seriesSortBy: 'name' | 'lastModified' | 'rating' | 'year' =
+        rawSortBy === 'name' ||
+        rawSortBy === 'lastModified' ||
+        rawSortBy === 'rating' ||
+        rawSortBy === 'year'
+          ? rawSortBy
+          : 'lastModified'
+      const seriesSortDir: 'asc' | 'desc' =
+        rawSortDir === 'asc' || rawSortDir === 'desc'
+          ? rawSortDir
+          : seriesSortBy === 'name'
+            ? 'asc'
+            : 'desc'
+
+      const liveSortBy: 'name' | 'number' =
+        rawSortBy === 'name' || rawSortBy === 'number' ? rawSortBy : 'number'
+      const liveSortDir: 'asc' | 'desc' =
+        rawSortDir === 'asc' || rawSortDir === 'desc' ? rawSortDir : 'asc'
+
+      const moviePage = deps.searchVodStreams({
+        query: q,
+        categoryId: scope === 'movie' ? categoryId : null,
+        page: scope === 'movie' ? page : 1,
+        pageSize: scope === 'movie' || scope === 'all' ? pageSize : 1,
+        sortBy: movieSortBy,
+        sortDir: movieSortDir
+      })
+      const seriesPage = deps.searchSeries({
+        query: q,
+        categoryId: scope === 'series' ? categoryId : null,
+        page: scope === 'series' ? page : 1,
+        pageSize: scope === 'series' || scope === 'all' ? pageSize : 1,
+        sortBy: seriesSortBy,
+        sortDir: seriesSortDir
+      })
+      const livePage = deps.searchLiveChannels({
+        query: q,
+        categoryId: scope === 'live' ? categoryId : null,
+        page: scope === 'live' ? page : 1,
+        pageSize: scope === 'live' || scope === 'all' ? pageSize : 1,
+        sortBy: liveSortBy,
+        sortDir: liveSortDir
+      })
+
+      // Search local/NAS Bibliothèque items in memory (normalized accent-insensitive match).
+      const words = normalizeForSearch(q).split(' ').filter(Boolean)
+      const matchedLib =
+        words.length > 0
+          ? deps.listLibrary().filter((it) => {
+              const hay = normalizeForSearch(`${it.title} ${it.seriesName ?? ''}`)
+              return words.every((w) => hay.includes(w))
+            })
+          : []
+      const librarySlice =
+        scope === 'library'
+          ? matchedLib.slice((page - 1) * pageSize, page * pageSize)
+          : scope === 'all'
+            ? matchedLib.slice(0, pageSize)
+            : []
+      const library = librarySlice.map((i) => ({
+        libraryId: i.id,
+        kind: i.kind,
+        streamId: i.streamId,
+        seriesId: i.seriesId,
+        seriesName: i.seriesName ? displayName(i.seriesName) : null,
+        season: i.season,
+        episode: i.episode,
+        title: displayName(i.title),
+        image: img(i.image),
+        sizeBytes: i.sizeBytes
+      }))
+
+      const movies =
+        scope === 'movie' || scope === 'all'
+          ? moviePage.items.map((m) => ({
+              id: m.streamId,
+              title: displayName(m.name),
+              image: img(m.streamIcon),
+              rating: cleanRating(m.rating),
+              year: m.year,
+              local: completed.has(m.streamId)
+            }))
+          : []
+      const series =
+        scope === 'series' || scope === 'all'
+          ? seriesPage.items.map((s) => ({
+              id: s.seriesId,
+              title: displayName(s.name),
+              image: img(s.cover),
+              rating: cleanRating(s.rating),
+              year: s.year
+            }))
+          : []
+      const live =
+        scope === 'live' || scope === 'all'
+          ? livePage.items.map((c) => ({
+              id: c.streamId,
+              title: displayName(c.name),
+              image: img(c.icon)
+            }))
+          : []
+
+      sendJson(res, 200, {
+        movies,
+        series,
+        live,
+        library,
+        totals: {
+          movies: moviePage.total,
+          series: seriesPage.total,
+          live: livePage.total,
+          library: matchedLib.length
+        },
+        scope,
+        page,
+        pageSize
+      })
       return
     }
 
@@ -1993,6 +2207,19 @@ export class RemoteServer {
       const prog = deps.getProgress('movie', id)
       const localPath = await this.resolveLocalForStream(deps, id, 'movie')
       const isFav = deps.listFavorites('movie').some((f) => f.itemId === id)
+      const isQueued = Boolean(
+        deps
+          .listActiveDownloads?.()
+          .some(
+            (d) =>
+              d.kind === 'movie' &&
+              d.streamId === id &&
+              (d.status === 'queued' ||
+                d.status === 'downloading' ||
+                d.status === 'retrying' ||
+                d.status === 'paused')
+          )
+      )
       const imdbId = info?.imdbId && /^tt\d+$/.test(info.imdbId) ? info.imdbId : null
       sendJson(res, 200, {
         id: stream.streamId,
@@ -2009,6 +2236,7 @@ export class RemoteServer {
         cast: info?.cast ?? null,
         durationSecs: info?.durationSecs ?? null,
         local: localPath !== null,
+        queued: isQueued,
         resumeSecs: resumeStart(prog) ?? 0,
         watched: Boolean(prog?.watched),
         favorite: isFav
@@ -2028,6 +2256,18 @@ export class RemoteServer {
         if (p.kind === 'series') progressMap.set(p.itemId, p)
       }
       const isFav = deps.listFavorites('series').some((f) => f.itemId === id)
+      const queuedEpIds = new Set(
+        (deps.listActiveDownloads?.() ?? [])
+          .filter(
+            (d) =>
+              d.kind === 'series' &&
+              (d.status === 'queued' ||
+                d.status === 'downloading' ||
+                d.status === 'retrying' ||
+                d.status === 'paused')
+          )
+          .map((d) => d.streamId)
+      )
       sendJson(res, 200, {
         id: info.seriesId,
         title: displayName(info.name),
@@ -2053,7 +2293,8 @@ export class RemoteServer {
               durationSecs: ep.durationSecs,
               resumeSecs: resumeStart(p ?? null) ?? 0,
               watched: Boolean(p?.watched),
-              local: isLocal
+              local: isLocal,
+              queued: !isLocal && queuedEpIds.has(ep.episodeId)
             }
           })
         }))
@@ -2083,11 +2324,41 @@ export class RemoteServer {
           throw { status: 400, message: 'Identifiant média invalide.' } satisfies HttpError
         }
         const desc = await this.resolveMediaDescriptor(deps, { type, id, seriesId })
+        const playPayload: TizenMediaPayload = {
+          type,
+          id,
+          ...(seriesId !== undefined ? { seriesId } : {})
+        }
+        let nextEpCmd:
+          | { payload: TizenMediaPayload; title: string; startSecs?: number }
+          | undefined
+        const rawNext = body.nextEp as Record<string, unknown> | undefined
+        if (rawNext && typeof rawNext === 'object' && rawNext.payload && typeof rawNext.payload === 'object') {
+          const np = rawNext.payload as Record<string, unknown>
+          const nType = np.type
+          const nId = Number(np.id)
+          const nSeriesId = np.seriesId != null ? Number(np.seriesId) : undefined
+          if (
+            (nType === 'library' || nType === 'movie' || nType === 'episode' || nType === 'live') &&
+            Number.isInteger(nId) &&
+            nId > 0
+          ) {
+            nextEpCmd = {
+              payload: { type: nType, id: nId, ...(nSeriesId && Number.isInteger(nSeriesId) ? { seriesId: nSeriesId } : {}) },
+              title: typeof rawNext.title === 'string' ? rawNext.title.slice(0, 180) : 'Épisode suivant',
+              ...(typeof rawNext.startSecs === 'number' && Number.isFinite(rawNext.startSecs) && rawNext.startSecs > 0
+                ? { startSecs: Math.floor(rawNext.startSecs) }
+                : {})
+            }
+          }
+        }
+        this.lastTizenPayload = playPayload
         this.enqueueTizenCommand({
           type: 'play',
-          payload: { type, id, ...(seriesId !== undefined ? { seriesId } : {}) },
+          payload: playPayload,
           title: desc.title,
-          ...(fromStart ? { fromStart: true } : {})
+          ...(fromStart ? { fromStart: true } : {}),
+          ...(nextEpCmd ? { nextEp: nextEpCmd } : {})
         })
         deps.log('info', `Télécommande téléphone : lancement sur TV Samsung (${desc.title})`)
         sendJson(res, 200, {
@@ -2099,6 +2370,20 @@ export class RemoteServer {
         return
       }
       const playReq = await this.buildPlayRequest(deps, body)
+      const pcType = body.type
+      const pcId = Number(body.id)
+      const pcSeriesId = body.seriesId != null ? Number(body.seriesId) : undefined
+      if (
+        (pcType === 'library' || pcType === 'movie' || pcType === 'episode' || pcType === 'live') &&
+        Number.isInteger(pcId) &&
+        pcId > 0
+      ) {
+        this.lastPcPayload = {
+          type: pcType,
+          id: pcId,
+          ...(pcSeriesId && Number.isInteger(pcSeriesId) ? { seriesId: pcSeriesId } : {})
+        }
+      }
       deps.emit(EventChannels.REMOTE_WEB_PLAY, playReq)
       deps.log('info', `Télécommande téléphone : lecture demandée (${playReq.title ?? playReq.mediaKind})`)
       sendJson(res, 200, { ok: true, target: 'pc', title: playReq.title ?? null, kind: playReq.kind })
@@ -2129,6 +2414,9 @@ export class RemoteServer {
         }
       }
       const isTizen = body.client === 'tizen'
+      if (isTizen) {
+        this.lastTizenPayload = { type, id, ...(type === 'episode' && seriesId ? { seriesId } : {}) }
+      }
       if (isTizen && !local) {
         // Reserve the single IPTV connection BEFORE Samsung AVPlay even opens /media/,
         // so DownloadManager yields immediately instead of triggering an HTTP 429 on startup.
@@ -2564,13 +2852,25 @@ export class RemoteServer {
         const info = await deps.getSeriesInfo(seriesId)
         const season = info.seasons.find((s) => s.seasonNumber === seasonNumber)
         if (!season) throw { status: 404, message: 'Saison introuvable.' } satisfies HttpError
+        const activeQueue = new Set(
+          (deps.listActiveDownloads?.() ?? [])
+            .filter(
+              (d) =>
+                d.kind === 'series' &&
+                (d.status === 'queued' ||
+                  d.status === 'downloading' ||
+                  d.status === 'retrying' ||
+                  d.status === 'paused')
+            )
+            .map((d) => d.streamId)
+        )
         let added = 0
         let skipped = 0
         for (const ep of season.episodes) {
           const alreadyLocal =
             deps.getCompletedDownloadPath(ep.episodeId, 'series') !== null ||
             deps.findLibraryByStream(ep.episodeId, 'episode') !== null
-          if (alreadyLocal) {
+          if (alreadyLocal || activeQueue.has(ep.episodeId)) {
             skipped++
             continue
           }

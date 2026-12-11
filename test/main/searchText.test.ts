@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizeForSearch, nameSearch } from '../../src/main/store/searchText'
+import { normalizeForSearch, nameSearch, nameRelevanceOrder } from '../../src/main/store/searchText'
 
 describe('normalizeForSearch', () => {
   it('drops accents and case', () => {
@@ -36,5 +36,18 @@ describe('nameSearch', () => {
   })
   it('caps the number of words', () => {
     expect(nameSearch('name', 'a b c d e f g h i j')?.params).toHaveLength(8)
+  })
+})
+
+describe('nameRelevanceOrder', () => {
+  it('ranks exact, starts-with, and word-boundary matches ahead of generic substrings', () => {
+    const rel = nameRelevanceOrder('s.name', 'Éléphant')
+    expect(rel).not.toBeNull()
+    expect(rel?.expr).toContain('CASE')
+    expect(rel?.params).toEqual(['elephant', 'elephant%', '% elephant%'])
+  })
+
+  it('returns null when query normalizes to empty', () => {
+    expect(nameRelevanceOrder('name', '   ---  ')).toBeNull()
   })
 })

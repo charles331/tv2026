@@ -1385,7 +1385,8 @@
       toast('📱 Lancé depuis le téléphone');
       void window.TV2026Player.play(cmd.payload, {
         title: cmd.title || 'Lecture',
-        fromStart: Boolean(cmd.fromStart)
+        fromStart: Boolean(cmd.fromStart),
+        nextEp: cmd.nextEp || null
       });
       return;
     }

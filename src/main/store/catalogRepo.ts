@@ -15,7 +15,7 @@ import type {
   VodStream
 } from '@shared/index'
 import { getDb } from './db'
-import { nameSearch } from './searchText'
+import { nameRelevanceOrder, nameSearch } from './searchText'
 
 interface CategoryRow {
   category_id: string
@@ -222,6 +222,8 @@ export function searchStreams(req: SearchRequest): Page<VodStream> {
       .get(...baseParams) as { n: number }
   ).n
 
+  const rel = nameRelevanceOrder('s.name', req.query)
+  const orderClause = rel ? `${rel.expr}, ${sortCol} ${dir}` : `${sortCol} ${dir}`
   const rows = db
     .prepare(
       `SELECT s.*,
@@ -233,10 +235,10 @@ export function searchStreams(req: SearchRequest): Page<VodStream> {
        FROM vod_streams s
        LEFT JOIN vod_file_check fc ON fc.stream_id = s.stream_id
        WHERE ${match.clause} ${catClause}
-       ORDER BY ${sortCol} ${dir}
+       ORDER BY ${orderClause}
        LIMIT ? OFFSET ?`
     )
-    .all(...baseParams, pageSize, offset) as StreamRow[]
+    .all(...baseParams, ...(rel?.params ?? []), pageSize, offset) as StreamRow[]
 
   return { items: rows.map(mapStream), page, pageSize, total }
 }

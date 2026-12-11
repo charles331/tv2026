@@ -4,11 +4,11 @@
  *
  * Optimized for iPhone 14 (390x844 / ~664px Safari viewport) & iPhone SE (375x667 / ~553px):
  *  - All inputs & selects >= 16px (prevents iOS Safari auto-zoom) & >= 44px touch targets (Apple HIG).
- *  - Persistent 3-panel tab architecture + persistent search header (keeps iOS keyboard open & scroll intact).
- *  - Global target selector ("Sur la TV" vs "Sur cet iPhone") persisted in localStorage.
- *  - 3-column poster grid, spacious episode & live rows with inline 44x44 "⋯" action drawer.
- *  - Compact, zero-scroll fluid D-pad remote with collapsible TV keyboard input.
- *  - 3-zone sticky bottom sheets (sticky header with 44x44 close + swipe-down, scrollable body, sticky footer).
+ *  - Compact 1-row header with integrated TV / PC / iPhone target switcher (+180px content area).
+ *  - Single scrollable section pills row + sticky contextual search + live scope-count chips.
+ *  - Scope-first search (respects active section e.g. Séries, live totals, pagination & 1-tap rescue).
+ *  - Thumb-first 3-zone bottom sheets (primary action in sticky footer, season pills, 1-tap episode download).
+ *  - Optimistic TV launch state + 1-tap "Basculer sur cet iPhone" handoff + TV-aware D-pad remote.
  *  - Resilient SSE reconnection on visibilitychange/pageshow/online + 40s ping watchdog.
  */
 
@@ -170,7 +170,12 @@ export function renderMobileAppHtml(cspNonce?: string): string {
       radial-gradient(360px 240px at 90% 0%, rgba(99,102,241,0.14), transparent 70%),
       radial-gradient(280px 220px at 0% 100%, rgba(16,185,129,0.08), transparent 65%);
   }
-  body.kbd-open .mini, body.kbd-open .tabbar { display: none !important; }
+  /* Recover maximum vertical viewport above iOS keyboard */
+  body.kbd-open .mini,
+  body.kbd-open .tabbar,
+  body.kbd-open .header,
+  body.kbd-open .pills-wrap,
+  body.kbd-open .a2hs-tip { display: none !important; }
   button {
     font-family: inherit; cursor: pointer; color: inherit; border: none; background: none;
     touch-action: manipulation; -webkit-user-select: none; user-select: none;
@@ -185,19 +190,58 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     padding-right: 26px !important;
   }
 
-  /* Header */
+  /* Compact 1-row Header with integrated Target Switcher */
   .header {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: calc(env(safe-area-inset-top) + 6px) 12px 6px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: calc(env(safe-area-inset-top) + 6px) 10px 6px; flex-shrink: 0;
   }
   .brand {
-    display: flex; align-items: center; gap: 7px; font-weight: 700; font-size: 17px;
+    display: flex; align-items: center; gap: 5px; font-weight: 800; font-size: 14.5px;
     letter-spacing: -0.02em; min-width: 0; min-height: 44px; padding: 0 4px; border-radius: 10px;
+    flex-shrink: 0;
   }
   .brand:active { background: rgba(255,255,255,0.06); }
+  .dot { width: 8px; height: 8px; border-radius: 999px; background: var(--ok); box-shadow: 0 0 8px var(--ok); flex-shrink: 0; }
+  .dot.off { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
+  .status-txt { display: none; font-size: 11px; font-weight: 600; color: #fbbf24; white-space: nowrap; }
+  .status-txt.show { display: inline; }
+
+  .target-seg {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px;
+    padding: 3px; border-radius: 11px; flex: 1; min-width: 0; max-width: 224px;
+    background: var(--surface); border: 1px solid var(--border);
+  }
+  .target-btn {
+    min-height: 38px; border-radius: 8px; font-size: 11.5px; font-weight: 600;
+    color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 4px;
+    padding: 0 3px; white-space: nowrap; transition: background 0.15s, color 0.15s;
+  }
+  .target-btn.active-samsung { background: var(--accent); color: #fff; }
+  .target-btn.active-pc { background: #334155; color: #fff; }
+  .target-btn.active-phone { background: var(--phone); color: #052e16; font-weight: 700; }
+  .tv-dot {
+    width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+    background: #64748b; transition: background 0.2s, box-shadow 0.2s;
+  }
+  .tv-dot.online { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  .target-btn.active-samsung .tv-dot.online { background: #bbf7d0; box-shadow: 0 0 6px #bbf7d0; }
+
+  .header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .icon-btn {
+    width: 40px; height: 44px; flex-shrink: 0; border-radius: 11px;
+    background: var(--surface); border: 1px solid var(--border);
+    display: grid; place-items: center; font-size: 17px; transition: transform 0.1s;
+  }
+  .icon-btn:active { transform: scale(0.92); }
+  .icon-btn.power { color: #fca5a5; background: rgba(239,68,68,0.1); border-color: rgba(239,68,68,0.28); }
+  @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  .spinning { display: inline-block; animation: spin 1s linear infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.45; } }
+  .pulsing { animation: pulse 1.4s ease-in-out infinite; }
+
   .a2hs-tip {
     display: none; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 8px 10px; margin-bottom: 8px; border-radius: 12px;
+    padding: 7px 10px; margin-bottom: 6px; border-radius: 12px;
     background: rgba(99,102,241,0.14); border: 1px solid rgba(99,102,241,0.35);
     font-size: 12px; line-height: 1.35; color: #cbd5e1;
   }
@@ -206,38 +250,54 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     width: 44px; height: 44px; flex-shrink: 0; border-radius: 10px;
     display: grid; place-items: center; color: var(--muted); font-size: 15px;
   }
-  .dot { width: 8px; height: 8px; border-radius: 999px; background: var(--ok); box-shadow: 0 0 8px var(--ok); flex-shrink: 0; }
-  .dot.off { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
-  .status-txt { font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap; }
-  .header-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
-  .icon-btn {
-    width: 44px; height: 44px; flex-shrink: 0; border-radius: 12px;
-    background: var(--surface); border: 1px solid var(--border);
-    display: grid; place-items: center; font-size: 18px; transition: transform 0.1s;
-  }
-  .icon-btn:active { transform: scale(0.92); }
-  .icon-btn.power { color: #fca5a5; background: rgba(239,68,68,0.1); border-color: rgba(239,68,68,0.28); }
-  @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-  .spinning { display: inline-block; animation: spin 1s linear infinite; }
 
   /* Persistent 3-panel main container */
   .panels { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
   .panel {
     display: none; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain;
-    -webkit-overflow-scrolling: touch; padding: 4px 12px 14px;
+    -webkit-overflow-scrolling: touch; padding: 2px 12px 14px;
   }
   .panel.active { display: block; }
   .panel.panel-flex.active { display: flex; flex-direction: column; }
   body.sheet-open .panel { overflow: hidden; }
 
-  /* Browse persistent header */
-  .browse-top { margin-bottom: 8px; }
-  .search-wrap { position: relative; margin-bottom: 8px; }
+  /* Single horizontal scrollable section pills row */
+  .pills-wrap { position: relative; margin: 0 -12px 6px; padding: 0 12px; }
+  .pills {
+    display: flex; align-items: center; gap: 6px;
+    overflow-x: auto; overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .pills::-webkit-scrollbar { display: none; }
+  .pill {
+    flex-shrink: 0; min-height: 40px; font-size: 13px; font-weight: 600;
+    padding: 0 13px; border-radius: 999px; white-space: nowrap;
+    background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .pill:active { transform: scale(0.96); }
+  .pill.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .pill-badge {
+    font-size: 10.5px; font-weight: 700; padding: 1px 5px; border-radius: 999px;
+    background: rgba(255,255,255,0.16); color: inherit;
+  }
+
+  /* Sticky Search + Live Scope Chips */
+  .search-sticky {
+    position: sticky; top: 0; z-index: 12;
+    background: rgba(11,13,18,0.94); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    margin: 0 -12px 6px; padding: 4px 12px 6px;
+  }
+  .search-wrap { position: relative; }
   .search-input {
+    -webkit-appearance: none; appearance: none;
     width: 100%; height: 44px; border-radius: 12px;
     background: var(--surface); border: 1px solid var(--border);
     padding: 0 44px 0 38px; font-size: 16px; outline: none;
   }
+  .search-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
   .search-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(99,102,241,0.22); }
   .search-ico { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; font-size: 16px; }
   .search-clear {
@@ -246,37 +306,44 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   }
   .search-clear.visible { display: grid; }
 
-  /* Global target screen toggle (TV Samsung / PC / iPhone) */
-  .target-seg {
-    display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
-    padding: 3px; border-radius: 12px; margin-bottom: 8px;
-    background: var(--surface); border: 1px solid var(--border);
+  .scope-chips {
+    display: none; align-items: center; gap: 6px; margin-top: 6px;
+    overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none;
   }
-  .target-btn {
-    min-height: 44px; border-radius: 9px; font-size: 12.5px; font-weight: 600;
-    color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 5px;
-    padding: 0 4px; white-space: nowrap; transition: background 0.15s, color 0.15s;
+  .scope-chips.show { display: flex; }
+  .scope-chips::-webkit-scrollbar { display: none; }
+  .scope-chip {
+    flex-shrink: 0; min-height: 36px; padding: 0 11px; border-radius: 999px;
+    font-size: 12.5px; font-weight: 600; white-space: nowrap;
+    background: var(--surface); border: 1px solid var(--border); color: #cbd5e1;
+    display: inline-flex; align-items: center; gap: 5px;
   }
-  .target-btn.active-samsung { background: var(--accent); color: #fff; }
-  .target-btn.active-pc { background: #334155; color: #fff; }
-  .target-btn.active-phone { background: var(--phone); color: #052e16; font-weight: 700; }
-  .tv-dot {
-    width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
-    background: #64748b; transition: background 0.2s, box-shadow 0.2s;
-  }
-  .tv-dot.online { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
-  .target-btn.active-samsung .tv-dot.online { background: #bbf7d0; box-shadow: 0 0 6px #bbf7d0; }
+  .scope-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .scope-chip.zero { opacity: 0.45; }
+  .scope-chip.guide-chip-link { background: var(--accent-soft); border-color: rgba(99,102,241,0.45); color: #c7d2fe; }
+  .scope-cnt { font-size: 11px; opacity: 0.85; font-weight: 700; }
 
-  /* 3 x 2 section grid + full-width Guide TV pill */
-  .pills { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
-  .pill {
-    min-height: 44px; font-size: 13px; font-weight: 500; text-align: center;
-    padding: 6px 4px; border-radius: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    background: var(--surface); border: 1px solid var(--border); color: var(--muted);
-    display: grid; place-items: center;
+  .recent-box {
+    display: none; flex-wrap: wrap; align-items: center; gap: 6px;
+    margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border);
   }
-  .pill.pill-wide { grid-column: 1 / -1; min-height: 40px; font-size: 13px; }
-  .pill.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .recent-box.show { display: flex; }
+  .recent-lbl { font-size: 11.5px; color: var(--muted); font-weight: 600; width: 100%; display: flex; justify-content: space-between; align-items: center; }
+  .recent-clear { font-size: 11.5px; color: #a5b4fc; padding: 4px 6px; }
+  .recent-chip {
+    min-height: 36px; padding: 0 11px; border-radius: 999px; font-size: 12.5px; font-weight: 500;
+    background: var(--surface); border: 1px solid var(--border); color: var(--text);
+  }
+  .recent-chip:active { background: var(--accent-soft); border-color: var(--accent); }
+
+  /* Rescue buttons when scoped search has 0 hits but another scope has hits */
+  .rescue-stack { display: flex; flex-direction: column; gap: 8px; max-width: 300px; margin: 14px auto 0; }
+  .rescue-btn {
+    width: 100%; min-height: 46px; padding: 10px 14px; border-radius: 12px;
+    background: var(--accent-soft); border: 1px solid rgba(99,102,241,0.45);
+    color: #c7d2fe; font-size: 13.5px; font-weight: 700; text-align: center;
+  }
+  .rescue-btn:active { background: var(--accent); color: #fff; }
 
   /* Guide TV search cards */
   .guide-list { display: flex; flex-direction: column; gap: 10px; }
@@ -288,6 +355,10 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   .guide-live-pill {
     font-size: 10.5px; font-weight: 700; letter-spacing: 0.03em; padding: 3px 8px; border-radius: 999px;
     background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.45);
+  }
+  .guide-upcoming-pill {
+    font-size: 10.5px; font-weight: 600; padding: 3px 8px; border-radius: 999px;
+    background: rgba(148,163,184,0.12); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.28);
   }
   .guide-time { font-size: 12px; font-weight: 600; color: #a5b4fc; }
   .guide-title { font-size: 15px; font-weight: 700; line-height: 1.3; overflow-wrap: break-word; }
@@ -303,15 +374,10 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     min-height: 40px; padding: 0 14px; border-radius: 999px; font-size: 13px; font-weight: 600;
     background: var(--surface); border: 1px solid var(--border); color: var(--text);
   }
-  .guide-chip:active { background: var(--accent-soft); border-color: var(--accent); }
-  .guide-cta {
-    width: 100%; min-height: 46px; border-radius: 12px; padding: 10px 14px; margin-bottom: 10px;
-    background: var(--accent-soft); border: 1px solid rgba(99,102,241,0.45);
-    color: #c7d2fe; font-size: 13.5px; font-weight: 600; text-align: center;
-  }
-  .guide-cta:active { background: var(--accent); color: #fff; }
+  .guide-chip.prime { background: var(--accent-soft); border-color: rgba(99,102,241,0.45); color: #c7d2fe; }
+  .guide-chip:active { background: var(--accent); color: #fff; }
   .remote-target-pill {
-    display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 14px;
+    display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 0 14px;
     border-radius: 999px; background: var(--surface); border: 1px solid var(--border);
     font-size: 12.5px; font-weight: 600; color: var(--text);
   }
@@ -331,7 +397,7 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     background-color: var(--surface); border: 1px solid var(--border); font-size: 16px; outline: none;
   }
 
-  .sub-lbl { font-size: 12px; color: var(--muted); margin: 8px 0 6px; font-weight: 600; }
+  .sub-lbl { font-size: 12px; color: var(--muted); margin: 8px 0 6px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
   .refresh-banner {
     display: none; align-items: center; justify-content: space-between; gap: 8px;
     padding: 8px 10px; margin-bottom: 8px; border-radius: 10px;
@@ -343,7 +409,7 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     background: var(--accent); color: #fff; font-weight: 600; font-size: 12.5px;
   }
 
-  /* 3-column poster grid (shows 6 posters at once on iPhone 14) */
+  /* 3-column poster grid */
   .poster-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
   .card {
     background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
@@ -362,6 +428,7 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
     color: #86efac; border: 1px solid rgba(34,197,94,0.4);
   }
+  .tag-tl.next-up { color: #c7d2fe; border-color: rgba(99,102,241,0.6); background: rgba(49,46,129,0.85); }
   .tag-tr {
     position: absolute; top: 5px; right: 5px; font-size: 10px; font-weight: 700;
     padding: 2px 5px; border-radius: 6px; background: rgba(11,13,18,0.82);
@@ -377,7 +444,7 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   }
   .card-sub { font-size: 10.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  /* Spacious Live / Episode rows with inline ⋯ drawer (all targets >= 44px) */
+  /* Spacious Live / Episode rows with inline 1-tap download & ⋯ drawer */
   .live-list, .ep-list { display: flex; flex-direction: column; gap: 7px; }
   .row-wrap {
     background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
@@ -399,7 +466,7 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   .live-cat { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
   .ep-row {
     flex: 1; min-width: 0; min-height: 50px; display: flex; align-items: center; justify-content: space-between;
-    gap: 8px; padding: 9px 11px; text-align: left; font-size: 13.5px; line-height: 1.3;
+    gap: 8px; padding: 9px 10px; text-align: left; font-size: 13.5px; line-height: 1.3;
   }
   .ep-row:active { background: rgba(255,255,255,0.04); }
   .ep-title { flex: 1; min-width: 0; overflow-wrap: break-word; }
@@ -410,8 +477,15 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   }
   .mode-tag.phone { background: var(--phone-soft); color: #6ee7b7; }
   .mode-tag.ok { background: rgba(34,197,94,0.16); color: #86efac; }
+  .dl-inline-btn {
+    width: 44px; min-height: 46px; flex-shrink: 0;
+    display: grid; place-items: center; font-size: 15px; color: #c7d2fe;
+    border-left: 1px solid var(--border);
+  }
+  .dl-inline-btn:active { background: var(--accent-soft); }
+  .dl-inline-btn.done { color: #86efac; opacity: 0.85; }
   .more-btn {
-    width: 46px; min-height: 46px; flex-shrink: 0;
+    width: 44px; min-height: 46px; flex-shrink: 0;
     display: grid; place-items: center; font-size: 18px; color: var(--muted);
     border-left: 1px solid var(--border);
   }
@@ -422,7 +496,7 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   }
   .row-drawer.open { display: flex; }
   .act-mini {
-    flex: 1; min-width: 84px; min-height: 44px; padding: 0 8px; border-radius: 10px;
+    flex: 1; min-width: 80px; min-height: 44px; padding: 0 8px; border-radius: 10px;
     font-size: 12.5px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 4px;
     background: var(--surface-2); border: 1px solid var(--border); white-space: nowrap;
   }
@@ -435,6 +509,25 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     width: 100%; min-height: 46px; margin-top: 12px; padding: 11px; border-radius: 12px;
     background: var(--surface); border: 1px solid var(--border);
     font-size: 14px; font-weight: 600; color: #c7d2fe;
+  }
+
+  /* Season pills bar inside Series sheet */
+  .season-pills {
+    display: flex; gap: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch;
+    scrollbar-width: none; margin: 0 0 8px; padding-bottom: 2px;
+  }
+  .season-pills::-webkit-scrollbar { display: none; }
+  .season-pill {
+    flex-shrink: 0; min-height: 40px; padding: 0 13px; border-radius: 10px;
+    font-size: 13px; font-weight: 600; white-space: nowrap;
+    background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+  }
+  .season-pill.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .plot-clamp {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .plot-toggle {
+    font-size: 12.5px; font-weight: 600; color: #a5b4fc; padding: 4px 0 8px;
   }
 
   /* Compact Zero-Scroll D-Pad Remote */
@@ -493,9 +586,19 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   .vol-pill button { min-height: 46px; font-size: 13.5px; font-weight: 600; }
   .vol-pill button:not(:last-child) { border-right: 1px solid var(--border); }
   .vol-pill button:active { background: var(--surface-2); }
+  .vol-hint {
+    font-size: 12px; color: var(--muted); text-align: center; padding: 8px 14px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    max-width: 300px; width: 100%;
+  }
 
-  /* Player tab (TV player controls) */
-  .player-wrap { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 2px; }
+  /* Player tab (controls anchored comfortably in thumb zone) */
+  .player-wrap {
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+    padding: 8px 2px 4px; min-height: 100%;
+  }
+  .player-top { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; }
+  .player-controls { display: flex; flex-direction: column; align-items: center; gap: 10px; width: 100%; margin-top: auto; padding-top: 10px; }
   .badge {
     display: inline-block; font-size: 11.5px; padding: 4px 10px; border-radius: 999px;
     background: var(--accent-soft); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.35);
@@ -503,10 +606,10 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   }
   .badge-ok { background: rgba(34,197,94,0.14); color: #86efac; border-color: rgba(34,197,94,0.35); }
   .player-title {
-    font-size: 15.5px; font-weight: 700; text-align: center; line-height: 1.22;
+    font-size: 17px; font-weight: 700; text-align: center; line-height: 1.25;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   }
-  .player-meta { font-size: 12px; color: var(--muted); text-align: center; }
+  .player-meta { font-size: 12.5px; color: var(--muted); text-align: center; }
   .seek-wrap { width: 100%; }
   /* Custom 44px touch sliders */
   .range {
@@ -524,34 +627,38 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     box-shadow: 0 2px 8px rgba(0,0,0,0.45);
   }
   .time-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: -8px; }
-  .transport { display: flex; align-items: center; gap: 16px; }
+  .transport { display: flex; align-items: center; gap: 18px; }
   .tr-sec {
-    min-height: 44px; min-width: 76px; padding: 0 12px; border-radius: 12px;
+    min-height: 46px; min-width: 78px; padding: 0 12px; border-radius: 12px;
     background: var(--surface); border: 1px solid var(--border); font-size: 14px; font-weight: 600;
   }
   .tr-main {
-    width: 54px; height: 54px; border-radius: 999px; background: var(--accent); color: #fff;
-    font-size: 21px; display: grid; place-items: center; box-shadow: 0 0 20px rgba(99,102,241,0.5);
+    width: 58px; height: 58px; border-radius: 999px; background: var(--accent); color: #fff;
+    font-size: 22px; display: grid; place-items: center; box-shadow: 0 0 22px rgba(99,102,241,0.5);
   }
   .vol-row { display: flex; align-items: center; gap: 8px; width: 100%; font-size: 14px; color: var(--muted); }
   .vol-row .range { flex: 1; min-width: 0; width: auto; }
-  .player-actions { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; width: 100%; }
+  .player-actions { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; width: 100%; }
   .act-chip {
     min-height: 44px; padding: 8px 10px; border-radius: 12px;
     background: var(--surface); border: 1px solid var(--border);
     font-size: 13px; font-weight: 600; text-align: center;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .act-chip.active { border-color: var(--accent); background: var(--accent-soft); color: #fff; }
+  .act-chip.handoff { grid-column: 1 / -1; background: var(--phone-soft); border-color: rgba(16,185,129,0.45); color: #6ee7b7; }
   .act-chip.stop { color: #fca5a5; border-color: rgba(239,68,68,0.35); background: rgba(239,68,68,0.1); }
   .act-chip.stop.armed { background: var(--danger); color: #fff; border-color: var(--danger); }
 
-  /* Edge-to-edge slim mini-player */
+  /* Edge-to-edge slim mini-player with top 2px progress bar */
   .mini {
-    padding: 5px 12px; background: rgba(20,24,36,0.98);
+    position: relative; padding: 6px 12px 5px; background: rgba(20,24,36,0.98);
     border-top: 1px solid rgba(99,102,241,0.38);
     display: flex; align-items: center; gap: 10px; flex-shrink: 0;
   }
   .mini.hidden { display: none; }
+  .mini-prog { position: absolute; top: 0; left: 0; right: 0; height: 2px; background: rgba(255,255,255,0.08); }
+  .mini-prog-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.3s linear; }
   .mini-text { flex: 1; min-width: 0; min-height: 44px; text-align: left; display: flex; flex-direction: column; justify-content: center; }
   .mini-t { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mini-s { font-size: 11.5px; color: var(--muted); }
@@ -608,6 +715,9 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     flex-shrink: 0; padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
     border-top: 1px solid var(--border); background: #141822;
   }
+  .sheet-foot .btn-primary:last-child,
+  .sheet-foot .btn-hls:last-child,
+  .sheet-foot .row-btns:last-child { margin-bottom: 0; }
 
   .btn-primary {
     width: 100%; min-height: 46px; padding: 11px 12px; border-radius: 12px; background: var(--accent); color: #fff;
@@ -619,6 +729,7 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     border: 1px solid var(--border); font-size: 13.5px; font-weight: 600;
     display: flex; align-items: center; justify-content: center; gap: 6px;
   }
+  .btn-sec.armed { background: rgba(99,102,241,0.25); border-color: var(--accent); color: #fff; }
   .btn-hls {
     width: 100%; min-height: 46px; padding: 10px 10px; border-radius: 12px; text-align: center;
     font-weight: 700; font-size: 13.5px;
@@ -638,8 +749,8 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   .detail-meta h3 { margin: 0 0 5px; font-size: 16px; line-height: 1.25; }
   .detail-meta .sub { font-size: 12px; color: var(--muted); margin-bottom: 6px; line-height: 1.35; }
   .imdb-link {
-    display: inline-flex; align-items: center; gap: 4px; min-height: 44px;
-    font-size: 12.5px; font-weight: 700; padding: 0 12px; border-radius: 999px;
+    display: inline-flex; align-items: center; gap: 4px; min-height: 36px;
+    font-size: 12px; font-weight: 700; padding: 0 10px; border-radius: 999px;
     background: rgba(245,197,24,0.16); color: #f5c518; border: 1px solid rgba(245,197,24,0.4);
     text-decoration: none;
   }
@@ -711,17 +822,22 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     box-shadow: 0 10px 30px rgba(0,0,0,0.55);
   }
   .toast.show { display: block; }
-  .empty { text-align: center; color: var(--muted); font-size: 14px; padding: 34px 16px; line-height: 1.5; }
+  .empty { text-align: center; color: var(--muted); font-size: 14px; padding: 28px 14px; line-height: 1.5; }
   .loading-fade { opacity: 0.55; transition: opacity 0.15s; }
 </style>
 </head>
 <body>
   <header class="header">
     <button type="button" class="brand" id="brandReconnect" aria-label="Reconnecter TV2026">
-      <span>TV2026</span>
       <span class="dot" id="connDot"></span>
-      <span class="status-txt" id="connTxt">Connecté</span>
+      <span>TV2026</span>
+      <span class="status-txt" id="connTxt">Hors ligne</span>
     </button>
+    <div class="target-seg" role="group" aria-label="Écran de lecture">
+      <button type="button" class="target-btn" id="targetSamsung" data-target="samsung"><span class="tv-dot" id="tizenDot"></span>📺 TV</button>
+      <button type="button" class="target-btn" id="targetPc" data-target="pc">🖥 PC</button>
+      <button type="button" class="target-btn" id="targetPhone" data-target="phone">📱 iPhone</button>
+    </div>
     <div class="header-actions">
       <button class="icon-btn" id="openRefresh" aria-label="Mettre à jour les catalogues"><span id="refreshIco">↻</span></button>
       <button class="icon-btn power" id="openPower" aria-label="Alimentation du PC">⏻</button>
@@ -729,32 +845,31 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   </header>
 
   <main class="panels">
-    <!-- Tab 1: Catalogue (persistent search + target toggle + pills so iOS keyboard never drops) -->
+    <!-- Tab 1: Catalogue (scrollable pills + sticky search + scope chips so iOS keyboard never drops) -->
     <section class="panel active" id="tabBrowse" aria-label="Catalogue">
       <div class="a2hs-tip" id="a2hsTip">
         <span>📲 <strong>Créer l’app sur l’iPhone :</strong> touchez <strong>Partager</strong> puis <strong>Sur l’écran d’accueil</strong>.</span>
         <button type="button" id="a2hsDismiss" aria-label="Masquer l’astuce">✕</button>
       </div>
-      <div class="browse-top">
-        <form class="search-wrap" id="searchForm" autocomplete="off">
-          <span class="search-ico">🔍</span>
-          <input class="search-input" id="searchInput" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Rechercher un film, série, chaîne…" />
-          <button type="button" class="search-clear" id="searchClear" aria-label="Effacer la recherche">✕</button>
-        </form>
-        <div class="target-seg" role="group" aria-label="Écran de lecture">
-          <button type="button" class="target-btn" id="targetSamsung" data-target="samsung"><span class="tv-dot" id="tizenDot"></span>📺 TV</button>
-          <button type="button" class="target-btn" id="targetPc" data-target="pc">🖥 PC</button>
-          <button type="button" class="target-btn" id="targetPhone" data-target="phone">📱 iPhone</button>
-        </div>
-        <div class="pills" id="sectionPills">
-          <button type="button" class="pill active" data-sec="library">Bibliothèque</button>
+      <div class="pills-wrap">
+        <div class="pills" id="sectionPills" role="tablist" aria-label="Sections">
+          <button type="button" class="pill" data-sec="resume">Reprendre</button>
           <button type="button" class="pill" data-sec="movies">Films</button>
           <button type="button" class="pill" data-sec="series">Séries</button>
           <button type="button" class="pill" data-sec="live">Direct</button>
-          <button type="button" class="pill" data-sec="resume">Reprendre</button>
           <button type="button" class="pill" data-sec="favorites">Favoris</button>
-          <button type="button" class="pill pill-wide" data-sec="guide">📅 Guide TV — Chercher un programme / match</button>
+          <button type="button" class="pill active" data-sec="library">Bibliothèque</button>
+          <button type="button" class="pill" data-sec="guide">📅 Guide TV</button>
         </div>
+      </div>
+      <div class="search-sticky">
+        <form class="search-wrap" id="searchForm" autocomplete="off">
+          <span class="search-ico">🔍</span>
+          <input class="search-input" id="searchInput" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Rechercher dans ma bibliothèque…" />
+          <button type="button" class="search-clear" id="searchClear" aria-label="Effacer la recherche">✕</button>
+        </form>
+        <div class="scope-chips" id="scopeChips" aria-label="Filtrer les résultats"></div>
+        <div class="recent-box" id="recentSearches"></div>
       </div>
       <div class="refresh-banner" id="refreshBanner">
         <span>Catalogue mis à jour</span>
@@ -784,19 +899,21 @@ export function renderMobileAppHtml(cspNonce?: string): string {
           <input id="tvQ" type="search" enterkeyhint="send" autocomplete="off" placeholder="Envoyer un texte à la TV…" />
           <button type="submit">OK</button>
         </form>
-        <div class="vol-pill">
+        <div class="vol-pill" id="remoteVolPill">
           <button type="button" id="vDown">Vol −</button>
           <button type="button" id="vMute">🔊 Son</button>
           <button type="button" id="vUp">Vol +</button>
         </div>
+        <div class="vol-hint" id="remoteVolHint" style="display:none">Volume : télécommande TV ou barre de son</div>
       </div>
     </section>
 
-    <!-- Tab 3: TV Player controls -->
-    <section class="panel" id="tabPlayer" aria-label="Lecteur TV"></section>
+    <!-- Tab 3: Active Player controls -->
+    <section class="panel panel-flex" id="tabPlayer" aria-label="Lecture"></section>
   </main>
 
   <div class="mini hidden" id="mini">
+    <div class="mini-prog"><div class="mini-prog-fill" id="miniProgFill"></div></div>
     <button type="button" class="mini-text" id="miniOpen">
       <div class="mini-t" id="miniTitle"></div>
       <div class="mini-s" id="miniSub"></div>
@@ -807,7 +924,7 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   <nav class="tabbar" aria-label="Navigation">
     <button type="button" class="tab active" data-tab="browse"><span style="font-size:18px">🎬</span><span>Catalogue</span></button>
     <button type="button" class="tab" data-tab="remote"><span style="font-size:18px">🎛</span><span>Télécommande</span></button>
-    <button type="button" class="tab" data-tab="player"><span style="font-size:18px">📺</span><span>Lecteur TV</span></button>
+    <button type="button" class="tab" data-tab="player"><span style="font-size:18px">▶</span><span>Lecture</span></button>
   </nav>
 
   <!-- Detail Sheet (Movies, Series, Library, Resume Episode) -->
@@ -960,38 +1077,48 @@ if (location.search && location.search.indexOf('pair=') !== -1) {
 const isStandalonePwa = () =>
   Boolean(window.navigator.standalone === true || window.matchMedia?.('(display-mode: standalone)').matches);
 
+const TARGET_TTL_MS = 4 * 60 * 60 * 1000;
+const savedTargetInfo = (() => {
+  try {
+    const saved = localStorage.getItem('tv2026_target');
+    const ts = Number(localStorage.getItem('tv2026_target_ts') || '0');
+    const valid = saved === 'samsung' || saved === 'pc' || saved === 'phone';
+    const fresh = valid && ts > 0 && Date.now() - ts < TARGET_TTL_MS;
+    return { target: valid ? saved : 'pc', explicit: fresh };
+  } catch { return { target: 'pc', explicit: false }; }
+})();
+
 const S = {
   connected: true,
   canPowerOff: false,
   hlsAvailable: false,
   guideAvailable: true,
-  targetExplicit: (() => {
-    try {
-      const saved = localStorage.getItem('tv2026_target');
-      return saved === 'samsung' || saved === 'pc' || saved === 'phone';
-    } catch { return false; }
-  })(),
-  target: (() => {
-    try {
-      const saved = localStorage.getItem('tv2026_target');
-      if (saved === 'samsung' || saved === 'pc' || saved === 'phone') return saved;
-      return 'pc';
-    } catch { return 'pc'; }
-  })(),
+  targetExplicit: savedTargetInfo.explicit,
+  target: savedTargetInfo.target,
   remoteTarget: null,
   playerView: null,
+  pendingLaunch: null,
+  pcPayload: null,
+  lastSamsungPayload: null,
   tizen: {
     online: false,
     lastSeenAt: null,
-    player: { active: false, state: 'idle', title: '', live: false, local: false, positionSecs: 0, durationSecs: 0, audioTrack: null, subtitleTrack: null }
+    player: { active: false, state: 'idle', title: '', live: false, local: false, positionSecs: 0, durationSecs: 0, audioTrack: null, subtitleTrack: null, payload: null }
   },
   hls: null,
   vlcNext: null,
   tab: 'browse',
   section: 'library',
+  userPickedSection: false,
   search: '',
   searchTimer: null,
   searchRes: null,
+  searchScopeOverride: null, // null = follow S.section, or 'all'
+  searchPage: 1,
+  searchLoadingMore: false,
+  searchQueryFetched: '',
+  searchScopeFetched: '',
+  searchInputFocused: false,
   guideRes: null,
   guideLoading: false,
   guideError: null,
@@ -1014,8 +1141,25 @@ const SORT_OPTIONS = {
   live: [['number:asc','Ordre'],['name:asc','Nom A→Z']]
 };
 
+const SECTION_PLACEHOLDERS = {
+  resume: 'Chercher dans Reprendre…',
+  movies: 'Chercher un film…',
+  series: 'Chercher une série…',
+  live: 'Chercher une chaîne en direct…',
+  favorites: 'Chercher dans mes favoris…',
+  library: 'Chercher dans ma bibliothèque…',
+  guide: 'Match, film, chaîne (ex : ce soir, TF1)…'
+};
+
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const normText = (s) => String(s ?? '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const matchesQuery = (text, q) => {
+  const words = normText(q).split(' ').filter(Boolean);
+  if (!words.length) return true;
+  const hay = normText(text);
+  return words.every((w) => hay.includes(w));
+};
 const fmtTime = (sec) => {
   sec = Math.max(0, Math.floor(sec || 0));
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
@@ -1035,6 +1179,52 @@ const canNativeHls = () => {
   const v = $('hlsVideo');
   return Boolean(v && (v.canPlayType('application/vnd.apple.mpegurl') || v.canPlayType('application/x-mpegURL')));
 };
+
+/* --- Recent searches (localStorage, max 6) --- */
+function getRecentSearches() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('tv2026_recent_q') || '[]');
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string' && x.trim().length >= 2).slice(0, 6) : [];
+  } catch { return []; }
+}
+function addRecentSearch(q) {
+  const clean = String(q || '').trim();
+  if (clean.length < 2) return;
+  const list = [clean, ...getRecentSearches().filter((x) => x.toLowerCase() !== clean.toLowerCase())].slice(0, 6);
+  try { localStorage.setItem('tv2026_recent_q', JSON.stringify(list)); } catch {}
+}
+function clearRecentSearches() {
+  try { localStorage.removeItem('tv2026_recent_q'); } catch {}
+  renderRecentSearches();
+}
+function renderRecentSearches() {
+  const box = $('recentSearches');
+  if (!box) return;
+  const q = S.search.trim();
+  const list = getRecentSearches();
+  if (!S.searchInputFocused || q || !list.length) {
+    box.classList.remove('show');
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML = '<div class="recent-lbl"><span>Recherches récentes</span><button type="button" class="recent-clear" id="clearRecentBtn">Effacer</button></div>' +
+    list.map((term) => '<button type="button" class="recent-chip" data-recent-q="' + esc(term) + '">' + esc(term) + '</button>').join('');
+  box.classList.add('show');
+  if ($('clearRecentBtn')) $('clearRecentBtn').onmousedown = (e) => { e.preventDefault(); clearRecentSearches(); };
+  box.querySelectorAll('[data-recent-q]').forEach((b) => {
+    b.onmousedown = (e) => {
+      e.preventDefault();
+      const term = b.dataset.recentQ || '';
+      S.search = term;
+      $('searchInput').value = term;
+      $('searchClear').classList.add('visible');
+      S.searchInputFocused = false;
+      renderRecentSearches();
+      $('searchInput').blur();
+      triggerActiveSearch(term);
+    };
+  });
+}
 
 let toastTimer = null;
 function toast(msg) {
@@ -1099,9 +1289,6 @@ function getActivePlayerScreen() {
   if (pOn) return 'pc';
   return null;
 }
-function isPlayerActive() {
-  return getActivePlayerScreen() !== null;
-}
 function getRemoteNavScreen() {
   if (S.remoteTarget === 'samsung' || S.remoteTarget === 'pc') return S.remoteTarget;
   if (S.target === 'samsung' || (S.target === 'phone' && S.tizen.online)) return 'samsung';
@@ -1120,6 +1307,10 @@ function fmtGuideSlot(startSecs, endSecs) {
   else day = start.toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: '2-digit' });
   return day + ' ' + hhmm(start) + ' – ' + hhmm(end);
 }
+function fmtShortHour(startSecs) {
+  const d = new Date(startSecs * 1000);
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
 
 /* --- iOS visualViewport keyboard adaptation --- */
 if (window.visualViewport) {
@@ -1136,6 +1327,14 @@ if (window.visualViewport) {
 /* --- Resilient SSE with ping watchdog + visibilitychange / pageshow / online --- */
 let sse = null;
 let lastSseActivity = 0;
+
+function clearPendingIfStarted() {
+  if (!S.pendingLaunch) return;
+  const active = getActivePlayerScreen();
+  if (active === S.pendingLaunch.target || Date.now() >= S.pendingLaunch.until) {
+    S.pendingLaunch = null;
+  }
+}
 
 function connectSse() {
   if (sse) {
@@ -1157,10 +1356,10 @@ function connectSse() {
     try {
       const prev = S.player;
       S.player = JSON.parse(e.data);
+      clearPendingIfStarted();
       renderMini();
       if (S.tab === 'player') renderPlayer();
       if ($('vMute')) $('vMute').textContent = S.player.muted ? '🔇 Muet' : '🔊 Son';
-      // Inform user clearly if TV just took over the single IPTV connection during remote Safari HLS
       if (
         S.hls && !S.hls.local && S.hls.started &&
         S.player.source === 'stream' &&
@@ -1180,9 +1379,11 @@ function connectSse() {
       const next = JSON.parse(e.data);
       const wasOnline = Boolean(S.tizen.online);
       S.tizen = next;
+      if (next?.player?.payload) S.lastSamsungPayload = next.player.payload;
       if (!S.targetExplicit && !wasOnline && S.tizen.online) {
         S.target = 'samsung';
       }
+      clearPendingIfStarted();
       updateTargetUi();
       renderMini();
       if (S.tab === 'player') renderPlayer();
@@ -1253,7 +1454,11 @@ function renderRefreshUi() {
 
 function updateConn() {
   $('connDot').className = 'dot' + (S.connected ? '' : ' off');
-  $('connTxt').textContent = S.connected ? 'Connecté' : 'Reconnexion…';
+  const txt = $('connTxt');
+  if (txt) {
+    txt.textContent = S.connected ? '' : 'Reconnexion…';
+    txt.classList.toggle('show', !S.connected);
+  }
 }
 
 function modeTagLabel() {
@@ -1269,11 +1474,16 @@ function updateTargetUi() {
   const tOnline = Boolean(S.tizen && S.tizen.online);
   if ($('tizenDot')) $('tizenDot').className = 'tv-dot' + (tOnline ? ' online' : '');
   if ($('remoteTizenDot')) $('remoteTizenDot').className = 'tv-dot' + (tOnline ? ' online' : '');
+  const rScreen = getRemoteNavScreen();
   if ($('remoteTargetTxt')) {
-    const rScreen = getRemoteNavScreen();
     $('remoteTargetTxt').textContent = rScreen === 'samsung'
       ? ('Pilotage : 📺 TV Samsung' + (tOnline ? '' : ' (hors ligne)'))
       : 'Pilotage : 🖥 PC';
+  }
+  if ($('remoteVolPill') && $('remoteVolHint')) {
+    const showPcVol = rScreen !== 'samsung';
+    $('remoteVolPill').style.display = showPcVol ? 'grid' : 'none';
+    $('remoteVolHint').style.display = showPcVol ? 'none' : 'block';
   }
   const lbl = modeTagLabel();
   const cls = 'mode-tag' + (S.target === 'phone' ? ' phone' : '');
@@ -1287,7 +1497,10 @@ function setTarget(next) {
   S.target = next === 'phone' ? 'phone' : next === 'samsung' ? 'samsung' : 'pc';
   S.targetExplicit = true;
   if (S.target === 'samsung' || S.target === 'pc') S.remoteTarget = S.target;
-  try { localStorage.setItem('tv2026_target', S.target); } catch {}
+  try {
+    localStorage.setItem('tv2026_target', S.target);
+    localStorage.setItem('tv2026_target_ts', String(Date.now()));
+  } catch {}
   updateTargetUi();
   if (S.target === 'samsung') {
     toast(S.tizen.online
@@ -1304,8 +1517,10 @@ async function loadState() {
   try {
     const st = await req('/api/state');
     S.player = st.player;
+    if (st.pcPayload) S.pcPayload = st.pcPayload;
     if (st.tizen) {
       S.tizen = st.tizen;
+      if (st.tizen.player?.payload) S.lastSamsungPayload = st.tizen.player.payload;
       if (!S.targetExplicit && S.tizen.online) S.target = 'samsung';
     }
     if (st.refresh) S.refresh = st.refresh;
@@ -1313,6 +1528,7 @@ async function loadState() {
     S.hlsAvailable = Boolean(st.hlsAvailable);
     S.guideAvailable = st.guideAvailable !== false;
     S.counts = st.counts || null;
+    clearPendingIfStarted();
     $('pwrSleep').disabled = !S.canPowerOff;
     $('pwrShutdown').disabled = !S.canPowerOff;
     $('pwrHint').style.display = S.canPowerOff ? 'none' : 'block';
@@ -1325,20 +1541,43 @@ async function loadState() {
   } catch (e) { toast(e.message); }
 }
 
+/* --- Scope mapping for contextual search --- */
+function getEffectiveSearchScope() {
+  if (S.searchScopeOverride === 'all') return 'all';
+  if (S.section === 'movies') return 'movie';
+  if (S.section === 'series') return 'series';
+  if (S.section === 'live') return 'live';
+  if (S.section === 'library') return 'library';
+  if (S.section === 'favorites') return 'favorites';
+  if (S.section === 'resume') return 'resume';
+  return 'all';
+}
+
+function getApiScopeForSearch() {
+  const eff = getEffectiveSearchScope();
+  if (eff === 'movie' || eff === 'series' || eff === 'live' || eff === 'library') return eff;
+  return 'all';
+}
+
 /* --- Section loading with race protection & incremental append --- */
 let sectionReqSeq = 0;
 
 function updateSectionPills() {
-  const hasQ = Boolean(S.search.trim());
-  const isGuide = S.section === 'guide';
   $('sectionPills').querySelectorAll('.pill').forEach((p) => {
-    p.classList.toggle('active', (isGuide ? p.dataset.sec === 'guide' : (!hasQ && p.dataset.sec === S.section)));
+    const active = p.dataset.sec === S.section;
+    p.classList.toggle('active', active);
+    p.setAttribute('aria-selected', active ? 'true' : 'false');
   });
   const inp = $('searchInput');
   if (inp) {
-    inp.placeholder = isGuide
-      ? 'Rechercher un match, film, émission (Guide TV)…'
-      : 'Rechercher un film, série, chaîne…';
+    inp.placeholder = SECTION_PLACEHOLDERS[S.section] || 'Rechercher…';
+  }
+}
+
+function scrollActivePillIntoView() {
+  const active = $('sectionPills')?.querySelector('.pill.active');
+  if (active && active.scrollIntoView) {
+    try { active.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch {}
   }
 }
 
@@ -1421,11 +1660,12 @@ window._hideImg = (el) => { el.style.display = 'none'; };
 
 function cardHtml(kind, item, opts = {}) {
   const badge = opts.badge || (item.local ? 'Local' : '');
+  const badgeCls = opts.badgeClass ? ' ' + opts.badgeClass : '';
   const pct = opts.progressPct || 0;
   return '<button type="button" class="card" data-kind="' + kind + '" data-id="' + item.id + '" data-lib="' + (opts.libraryId ?? '') + '">' +
     '<div class="poster-box">' +
       (item.image ? '<img src="' + esc(item.image) + '" loading="lazy" alt="" data-fb="' + esc(item.title) + '" data-fb-kind="poster" />' : '<div class="poster-fallback">' + esc(item.title) + '</div>') +
-      (badge ? '<span class="tag-tl">' + esc(badge) + '</span>' : '') +
+      (badge ? '<span class="tag-tl' + badgeCls + '">' + esc(badge) + '</span>' : '') +
       (item.rating > 0 ? '<span class="tag-tr">★ ' + Number(item.rating).toFixed(1) + '</span>' : '') +
       (pct > 0 ? '<div class="prog-track"><div class="prog-fill" style="width:' + pct + '%"></div></div>' : '') +
     '</div>' +
@@ -1456,11 +1696,12 @@ function liveRowHtml(ch) {
 function libOtherRowHtml(o) {
   const modeCls = S.target === 'phone' ? ' phone' : '';
   const modeLbl = modeTagLabel();
+  const subTxt = [o.seriesName, fmtSize(o.sizeBytes)].filter(Boolean).join(' • ');
   return '<div class="row-wrap"><div class="row-head">' +
     '<button type="button" class="live-row" data-lib-primary="' + o.libraryId + '" data-title="' + esc(o.title) + '">' +
-      '<div class="live-logo">🎞</div>' +
+      '<div class="live-logo">' + (o.image ? '<img src="' + esc(o.image) + '" loading="lazy" alt="" data-fb="🎞" data-fb-kind="logo" />' : '🎞') + '</div>' +
       '<div class="live-meta"><div class="live-name">' + esc(o.title) + '</div>' +
-      '<div class="live-cat">' + esc(fmtSize(o.sizeBytes)) + '</div></div>' +
+      (subTxt ? '<div class="live-cat">' + esc(subTxt) + '</div>' : '') + '</div>' +
       '<span class="mode-tag' + modeCls + '" data-auto-mode="1">' + modeLbl + '</span>' +
     '</button>' +
     '<button type="button" class="more-btn" data-toggle-drawer aria-label="Plus d’options">⋯</button>' +
@@ -1479,7 +1720,9 @@ function guideHitHtml(hit) {
     : 0;
   return '<div class="guide-card">' +
     '<div class="guide-head">' +
-      (hit.onAir ? '<span class="guide-live-pill">🔴 EN DIRECT</span>' : '') +
+      (hit.onAir
+        ? '<span class="guide-live-pill">🔴 EN DIRECT</span>'
+        : '<span class="guide-upcoming-pill">⏰ À ' + esc(fmtShortHour(hit.startSecs)) + ' • Zapper</span>') +
       '<span class="guide-time">' + esc(fmtGuideSlot(hit.startSecs, hit.endSecs)) + '</span>' +
     '</div>' +
     '<div class="guide-title">' + esc(hit.title) + '</div>' +
@@ -1497,8 +1740,16 @@ function bindBrowseHandlers(root) {
       const wrap = b.closest('.row-wrap');
       const drawer = wrap?.querySelector('.row-drawer');
       if (!drawer) return;
-      const open = drawer.classList.toggle('open');
-      b.classList.toggle('open', open);
+      const willOpen = !drawer.classList.contains('open');
+      // Close other open drawers in the same container to avoid clutter
+      root.querySelectorAll('.row-drawer.open').forEach((d) => {
+        if (d !== drawer) d.classList.remove('open');
+      });
+      root.querySelectorAll('[data-toggle-drawer].open').forEach((o) => {
+        if (o !== b) o.classList.remove('open');
+      });
+      drawer.classList.toggle('open', willOpen);
+      b.classList.toggle('open', willOpen);
     };
   });
   root.querySelectorAll('[data-live-id]').forEach((b) => {
@@ -1556,13 +1807,26 @@ function bindBrowseHandlers(root) {
     b.dataset.bound = '1';
     b.onclick = () => {
       const q = b.dataset.guideJump || '';
+      S.userPickedSection = true;
       S.section = 'guide';
+      S.searchScopeOverride = null;
       S.search = q;
       $('searchInput').value = q;
       $('searchClear').classList.toggle('visible', Boolean(q));
-      if (q.trim().length >= 2) void runGuideSearch(q.trim());
-      else renderBrowseResults();
+      updateSectionPills();
+      scrollActivePillIntoView();
+      if (q.trim().length >= 2) {
+        addRecentSearch(q.trim());
+        void runGuideSearch(q.trim());
+      } else {
+        renderBrowseResults();
+      }
     };
+  });
+  root.querySelectorAll('[data-switch-scope]').forEach((b) => {
+    if (b.dataset.bound) return;
+    b.dataset.bound = '1';
+    b.onclick = () => switchSearchScope(b.dataset.switchScope);
   });
   root.querySelectorAll('[data-guide-refresh]').forEach((b) => {
     if (b.dataset.bound) return;
@@ -1587,14 +1851,112 @@ function bindBrowseHandlers(root) {
       else if (kind === 'series') void openSeriesDetail(id);
       else if (kind === 'resume-ep') {
         const hit = S.resume?.items.find((x) => x.kind === 'series' && x.id === id);
-        if (hit?.seriesId) openResumeEpisodeSheet(hit);
+        if (hit) openResumeEpisodeSheet(hit);
       }
     };
   });
 }
 
+function switchSearchScope(targetScope) {
+  const q = S.search.trim();
+  if (targetScope === 'guide') {
+    S.userPickedSection = true;
+    S.section = 'guide';
+    S.searchScopeOverride = null;
+    updateSectionPills();
+    scrollActivePillIntoView();
+    if (q.length >= 2) void runGuideSearch(q);
+    else renderBrowseResults();
+    return;
+  }
+  if (targetScope === 'all') {
+    S.searchScopeOverride = 'all';
+    if (q) void runSearch(q, true);
+    else renderBrowseResults();
+    return;
+  }
+  S.searchScopeOverride = null;
+  S.userPickedSection = true;
+  if (targetScope === 'movie') S.section = 'movies';
+  else if (targetScope === 'series') S.section = 'series';
+  else if (targetScope === 'live') S.section = 'live';
+  else if (targetScope === 'library') S.section = 'library';
+  else if (targetScope === 'favorites') S.section = 'favorites';
+  else if (targetScope === 'resume') S.section = 'resume';
+  updateSectionPills();
+  scrollActivePillIntoView();
+  $('tabBrowse').scrollTop = 0;
+  if (q) triggerActiveSearch(q);
+  else void loadSection(true);
+}
+
+function renderScopeChips() {
+  const el = $('scopeChips');
+  if (!el) return;
+  const q = S.search.trim();
+  if (!q || S.section === 'guide') {
+    el.classList.remove('show');
+    el.innerHTML = '';
+    return;
+  }
+  const eff = getEffectiveSearchScope();
+  const t = S.searchRes?.totals || null;
+  const totalAll = t ? (t.movies + t.series + t.live + t.library) : null;
+  const chips = [];
+  if (eff === 'favorites' || eff === 'resume') {
+    chips.push({ key: eff, label: eff === 'favorites' ? '★ Favoris' : '▶ Reprendre', count: null });
+  }
+  chips.push(
+    { key: 'series', label: '📺 Séries', count: t ? t.series : null },
+    { key: 'movie', label: '🎬 Films', count: t ? t.movies : null },
+    { key: 'live', label: '📡 Direct', count: t ? t.live : null },
+    { key: 'library', label: '💾 Biblio', count: t ? t.library : null },
+    { key: 'all', label: 'Tout', count: totalAll }
+  );
+  // Put the active chip first so it is always visible without horizontal scrolling
+  const ordered = [
+    ...chips.filter((c) => c.key === eff),
+    ...chips.filter((c) => c.key !== eff)
+  ];
+  let html = ordered.map((c) => {
+    const isAct = c.key === eff;
+    const isZero = !isAct && c.count === 0;
+    const cntHtml = c.count != null ? '<span class="scope-cnt">(' + c.count + ')</span>' : '';
+    return '<button type="button" class="scope-chip' + (isAct ? ' active' : '') + (isZero ? ' zero' : '') + '" data-chip-scope="' + c.key + '">' + c.label + ' ' + cntHtml + '</button>';
+  }).join('');
+  if (S.guideAvailable && q.length >= 2) {
+    html += '<button type="button" class="scope-chip guide-chip-link" data-chip-scope="guide">📅 Guide TV →</button>';
+  }
+  el.innerHTML = html;
+  el.classList.add('show');
+  el.querySelectorAll('[data-chip-scope]').forEach((b) => {
+    b.onclick = () => switchSearchScope(b.dataset.chipScope);
+  });
+}
+
+function buildZeroHitRescue(q, eff, totals) {
+  const btns = [];
+  if (eff !== 'series' && totals.series > 0) {
+    btns.push('<button type="button" class="rescue-btn" data-switch-scope="series">📺 Voir les ' + totals.series + ' Série(s) trouvée(s) →</button>');
+  }
+  if (eff !== 'movie' && totals.movies > 0) {
+    btns.push('<button type="button" class="rescue-btn" data-switch-scope="movie">🎬 Voir les ' + totals.movies + ' Film(s) trouvé(s) →</button>');
+  }
+  if (eff !== 'live' && totals.live > 0) {
+    btns.push('<button type="button" class="rescue-btn" data-switch-scope="live">📡 Voir les ' + totals.live + ' Chaîne(s) trouvée(s) →</button>');
+  }
+  if (eff !== 'library' && totals.library > 0) {
+    btns.push('<button type="button" class="rescue-btn" data-switch-scope="library">💾 Voir ' + totals.library + ' fichier(s) dans Bibliothèque →</button>');
+  }
+  if (S.guideAvailable && q.length >= 2) {
+    btns.push('<button type="button" class="rescue-btn" data-guide-jump="' + esc(q) + '">📅 Chercher « ' + esc(q) + ' » dans le Guide TV →</button>');
+  }
+  return btns.length ? '<div class="rescue-stack">' + btns.join('') + '</div>' : '';
+}
+
 function renderBrowseResults() {
   updateSectionPills();
+  renderScopeChips();
   const q = S.search.trim();
   const filtersEl = $('browseFilters');
   const resEl = $('browseResults');
@@ -1605,9 +1967,10 @@ function renderBrowseResults() {
       resEl.innerHTML = '<div class="empty">' +
         '<div style="font-size:32px;margin-bottom:8px">📅</div>' +
         '<strong style="color:var(--text);font-size:15px">Recherche dans le Guide TV</strong><br/>' +
-        'Tapez un match, un film ou une émission dans la barre ci-dessus pour trouver sur quelle chaîne il passe.' +
+        'Tapez un programme, un match, une chaîne (TF1, M6, Arte…) ou touchez <strong>Ce soir</strong>.' +
         '<div class="guide-chips">' +
-          ['Football', 'Champions League', 'Journal', 'Film'].map((ex) => '<button type="button" class="guide-chip" data-guide-jump="' + esc(ex) + '">' + esc(ex) + '</button>').join('') +
+          '<button type="button" class="guide-chip prime" data-guide-jump="ce soir">✨ Ce soir</button>' +
+          ['TF1', 'M6', 'Arte', 'Football', 'Film', 'Journal'].map((ex) => '<button type="button" class="guide-chip" data-guide-jump="' + esc(ex) + '">' + esc(ex) + '</button>').join('') +
         '</div>' +
         '<button type="button" class="btn-sec" style="max-width:240px;margin:6px auto 0" data-guide-refresh="1">↻ Actualiser le guide TV</button>' +
       '</div>';
@@ -1630,8 +1993,8 @@ function renderBrowseResults() {
       bindBrowseHandlers(resEl);
       return;
     }
-    let html = '<div class="sub-lbl">' + g.hits.length + (g.truncated ? '+' : '') + ' programme(s) trouvé(s)' +
-      (g.guideProgrammes > 0 ? ' • ' + g.guideProgrammes + ' dans le guide' : '') + '</div>';
+    let html = '<div class="sub-lbl"><span>' + g.hits.length + (g.truncated ? '+' : '') + ' programme(s) trouvé(s)' +
+      (g.guideProgrammes > 0 ? ' • ' + g.guideProgrammes + ' dans le guide' : '') + '</span></div>';
     html += '<div class="guide-list">' + g.hits.map(guideHitHtml).join('') + '</div>';
     resEl.innerHTML = html;
     bindBrowseHandlers(resEl);
@@ -1640,25 +2003,170 @@ function renderBrowseResults() {
 
   if (q) {
     filtersEl.innerHTML = '';
+    const eff = getEffectiveSearchScope();
+
+    // Client-side scoped search for Favoris
+    if (eff === 'favorites') {
+      const fav = S.favorites;
+      if (!fav) { resEl.innerHTML = '<div class="empty">Recherche dans vos favoris…</div>'; return; }
+      const mHits = fav.movies.filter((m) => matchesQuery(m.title, q));
+      const sHits = fav.series.filter((s) => matchesQuery(s.title, q));
+      const lHits = fav.live.filter((c) => matchesQuery(c.title, q));
+      const totalFav = mHits.length + sHits.length + lHits.length;
+      if (!totalFav) {
+        const totals = S.searchRes?.totals || { movies: 0, series: 0, live: 0, library: 0 };
+        resEl.innerHTML = '<div class="empty">Aucun favori ne correspond à « ' + esc(q) + ' ».' +
+          buildZeroHitRescue(q, 'favorites', totals) + '</div>';
+        bindBrowseHandlers(resEl);
+        return;
+      }
+      let html = '';
+      if (sHits.length) html += '<div class="sub-lbl">Séries favorites (' + sHits.length + ')</div><div class="poster-grid">' + sHits.map((s) => cardHtml('series', s)).join('') + '</div>';
+      if (mHits.length) html += '<div class="sub-lbl">Films favoris (' + mHits.length + ')</div><div class="poster-grid">' + mHits.map((m) => cardHtml('movie', m)).join('') + '</div>';
+      if (lHits.length) html += '<div class="sub-lbl">Chaînes favorites (' + lHits.length + ')</div><div class="live-list">' + lHits.map(liveRowHtml).join('') + '</div>';
+      resEl.innerHTML = html;
+      bindBrowseHandlers(resEl);
+      return;
+    }
+
+    // Client-side scoped search for Reprendre
+    if (eff === 'resume') {
+      const res = S.resume;
+      if (!res) { resEl.innerHTML = '<div class="empty">Recherche dans Reprendre…</div>'; return; }
+      const hits = res.items.filter((i) => matchesQuery(i.title, q));
+      if (!hits.length) {
+        const totals = S.searchRes?.totals || { movies: 0, series: 0, live: 0, library: 0 };
+        resEl.innerHTML = '<div class="empty">Aucun titre en cours pour « ' + esc(q) + ' ».' +
+          buildZeroHitRescue(q, 'resume', totals) + '</div>';
+        bindBrowseHandlers(resEl);
+        return;
+      }
+      const live = hits.filter((i) => i.kind === 'live');
+      const vod = hits.filter((i) => i.kind !== 'live');
+      let html = '';
+      if (vod.length) {
+        html += '<div class="poster-grid">' + vod.map((i) => cardHtml(i.kind === 'series' ? 'resume-ep' : 'movie', i, {
+          badge: i.nextUp ? 'À suivre' : (i.local ? 'Local' : ''),
+          badgeClass: i.nextUp ? 'next-up' : '',
+          progressPct: i.durationSecs > 0 && i.positionSecs > 0 ? Math.round((i.positionSecs / i.durationSecs) * 100) : 0,
+          sub: i.nextUp ? 'Épisode suivant' : ('À ' + fmtTime(i.positionSecs))
+        })).join('') + '</div>';
+      }
+      if (live.length) html += '<div class="sub-lbl">Chaînes récentes (' + live.length + ')</div><div class="live-list">' + live.map(liveRowHtml).join('') + '</div>';
+      resEl.innerHTML = html;
+      bindBrowseHandlers(resEl);
+      return;
+    }
+
+    // Server-backed scoped search (series | movie | live | library | all)
     const r = S.searchRes;
     if (!r) {
       resEl.innerHTML = '<div class="empty">Recherche…</div>';
       return;
     }
-    const total = r.movies.length + r.series.length + r.live.length;
-    let html = '';
-    if (S.guideAvailable && q.length >= 2) {
-      html += '<button type="button" class="guide-cta" data-guide-jump="' + esc(q) + '">📅 Chercher « ' + esc(q) + ' » dans le Guide TV →</button>';
+    const totals = r.totals || {
+      movies: r.movies?.length || 0,
+      series: r.series?.length || 0,
+      live: r.live?.length || 0,
+      library: r.library?.length || 0
+    };
+    const libHits = Array.isArray(r.library) ? r.library : [];
+
+    if (eff === 'series') {
+      if (!r.series.length) {
+        resEl.innerHTML = '<div class="empty">Aucune série trouvée pour « ' + esc(q) + ' ».' +
+          buildZeroHitRescue(q, 'series', totals) + '</div>';
+        bindBrowseHandlers(resEl);
+        return;
+      }
+      let html = '<div class="sub-lbl"><span>Séries (' + totals.series + ')</span></div>' +
+        '<div class="poster-grid" id="searchList">' + r.series.map((s) => cardHtml('series', s)).join('') + '</div>';
+      if (r.series.length < totals.series) {
+        html += '<button type="button" class="load-more" id="searchMoreBtn">Afficher plus (' + r.series.length + ' / ' + totals.series + ')</button>';
+      }
+      resEl.innerHTML = html;
+      bindBrowseHandlers(resEl);
+      if ($('searchMoreBtn')) $('searchMoreBtn').onclick = () => void runSearch(q, false);
+      return;
     }
-    if (!total) html += '<div class="empty">Aucun film, série ou chaîne pour « ' + esc(q) + ' ».</div>';
-    if (r.live.length) html += '<div class="sub-lbl">Chaînes Direct (' + r.live.length + ')</div><div class="live-list">' + r.live.map(liveRowHtml).join('') + '</div>';
-    if (r.movies.length) html += '<div class="sub-lbl">Films (' + r.movies.length + ')</div><div class="poster-grid">' + r.movies.map((m) => cardHtml('movie', m)).join('') + '</div>';
-    if (r.series.length) html += '<div class="sub-lbl">Séries (' + r.series.length + ')</div><div class="poster-grid">' + r.series.map((s) => cardHtml('series', s)).join('') + '</div>';
-    resEl.innerHTML = html;
+
+    if (eff === 'movie') {
+      if (!r.movies.length) {
+        resEl.innerHTML = '<div class="empty">Aucun film trouvé pour « ' + esc(q) + ' ».' +
+          buildZeroHitRescue(q, 'movie', totals) + '</div>';
+        bindBrowseHandlers(resEl);
+        return;
+      }
+      let html = '<div class="sub-lbl"><span>Films (' + totals.movies + ')</span></div>' +
+        '<div class="poster-grid" id="searchList">' + r.movies.map((m) => cardHtml('movie', m)).join('') + '</div>';
+      if (r.movies.length < totals.movies) {
+        html += '<button type="button" class="load-more" id="searchMoreBtn">Afficher plus (' + r.movies.length + ' / ' + totals.movies + ')</button>';
+      }
+      resEl.innerHTML = html;
+      bindBrowseHandlers(resEl);
+      if ($('searchMoreBtn')) $('searchMoreBtn').onclick = () => void runSearch(q, false);
+      return;
+    }
+
+    if (eff === 'live') {
+      if (!r.live.length) {
+        resEl.innerHTML = '<div class="empty">Aucune chaîne en direct trouvée pour « ' + esc(q) + ' ».' +
+          buildZeroHitRescue(q, 'live', totals) + '</div>';
+        bindBrowseHandlers(resEl);
+        return;
+      }
+      let html = '<div class="sub-lbl"><span>Chaînes Direct (' + totals.live + ')</span></div>' +
+        '<div class="live-list" id="searchList">' + r.live.map(liveRowHtml).join('') + '</div>';
+      if (r.live.length < totals.live) {
+        html += '<button type="button" class="load-more" id="searchMoreBtn">Afficher plus (' + r.live.length + ' / ' + totals.live + ')</button>';
+      }
+      resEl.innerHTML = html;
+      bindBrowseHandlers(resEl);
+      if ($('searchMoreBtn')) $('searchMoreBtn').onclick = () => void runSearch(q, false);
+      return;
+    }
+
+    if (eff === 'library') {
+      if (!libHits.length) {
+        resEl.innerHTML = '<div class="empty">Aucun fichier local trouvé pour « ' + esc(q) + ' ».' +
+          buildZeroHitRescue(q, 'library', totals) + '</div>';
+        bindBrowseHandlers(resEl);
+        return;
+      }
+      let html = '<div class="sub-lbl"><span>Bibliothèque (' + totals.library + ')</span></div>' +
+        '<div class="live-list" id="searchList">' + libHits.map(libOtherRowHtml).join('') + '</div>';
+      if (libHits.length < totals.library) {
+        html += '<button type="button" class="load-more" id="searchMoreBtn">Afficher plus (' + libHits.length + ' / ' + totals.library + ')</button>';
+      }
+      resEl.innerHTML = html;
+      bindBrowseHandlers(resEl);
+      if ($('searchMoreBtn')) $('searchMoreBtn').onclick = () => void runSearch(q, false);
+      return;
+    }
+
+    // Scope 'all': render active section first, then others cleanly
+    const totalAll = r.movies.length + r.series.length + r.live.length + libHits.length;
+    if (!totalAll) {
+      resEl.innerHTML = '<div class="empty">Aucun résultat pour « ' + esc(q) + ' ».' +
+        buildZeroHitRescue(q, 'all', totals) + '</div>';
+      bindBrowseHandlers(resEl);
+      return;
+    }
+    const blocks = {
+      library: libHits.length ? '<div class="sub-lbl"><span>Bibliothèque (' + totals.library + ')</span></div><div class="live-list">' + libHits.map(libOtherRowHtml).join('') + '</div>' : '',
+      series: r.series.length ? '<div class="sub-lbl"><span>Séries (' + totals.series + ')</span></div><div class="poster-grid">' + r.series.map((s) => cardHtml('series', s)).join('') + '</div>' : '',
+      movies: r.movies.length ? '<div class="sub-lbl"><span>Films (' + totals.movies + ')</span></div><div class="poster-grid">' + r.movies.map((m) => cardHtml('movie', m)).join('') + '</div>' : '',
+      live: r.live.length ? '<div class="sub-lbl"><span>Chaînes Direct (' + totals.live + ')</span></div><div class="live-list">' + r.live.map(liveRowHtml).join('') + '</div>' : ''
+    };
+    const defaultOrder = ['series', 'movies', 'live', 'library'];
+    const secKey = S.section === 'movies' || S.section === 'series' || S.section === 'live' || S.section === 'library' ? S.section : 'series';
+    const order = [secKey, ...defaultOrder.filter((k) => k !== secKey)];
+    resEl.innerHTML = order.map((k) => blocks[k]).join('');
     bindBrowseHandlers(resEl);
     return;
   }
 
+  // Non-search browse views
   if (S.section === 'library') {
     filtersEl.innerHTML = '';
     const lib = S.library;
@@ -1686,14 +2194,16 @@ function renderBrowseResults() {
     filtersEl.innerHTML = '';
     const res = S.resume;
     if (!res) { resEl.innerHTML = '<div class="empty">Chargement…</div>'; return; }
-    if (!res.items.length) { resEl.innerHTML = '<div class="empty">Rien à reprendre pour le moment.</div>'; return; }
+    if (!res.items.length) { resEl.innerHTML = '<div class="empty">Rien à reprendre pour le moment.<br/><br/>Explorez <strong>Films</strong> ou <strong>Séries</strong> ci-dessus.</div>'; return; }
     const live = res.items.filter((i) => i.kind === 'live');
     const vod = res.items.filter((i) => i.kind !== 'live');
     let html = '';
     if (vod.length) {
       html += '<div class="poster-grid">' + vod.map((i) => cardHtml(i.kind === 'series' ? 'resume-ep' : 'movie', i, {
-        progressPct: i.durationSecs > 0 ? Math.round((i.positionSecs / i.durationSecs) * 100) : 0,
-        sub: 'À ' + fmtTime(i.positionSecs)
+        badge: i.nextUp ? 'À suivre' : (i.local ? 'Local' : ''),
+        badgeClass: i.nextUp ? 'next-up' : '',
+        progressPct: i.durationSecs > 0 && i.positionSecs > 0 ? Math.round((i.positionSecs / i.durationSecs) * 100) : 0,
+        sub: i.nextUp ? 'Épisode suivant' : ('À ' + fmtTime(i.positionSecs))
       })).join('') + '</div>';
     }
     if (live.length) html += '<div class="sub-lbl">Chaînes récentes</div><div class="live-list">' + live.map(liveRowHtml).join('') + '</div>';
@@ -1707,7 +2217,7 @@ function renderBrowseResults() {
     const fav = S.favorites;
     if (!fav) { resEl.innerHTML = '<div class="empty">Chargement…</div>'; return; }
     if (!fav.movies.length && !fav.series.length && !fav.live.length) {
-      resEl.innerHTML = '<div class="empty">Aucun favori enregistré.</div>';
+      resEl.innerHTML = '<div class="empty">Aucun favori enregistré.<br/><br/>Ouvrez un film ou une série et touchez <strong>☆ Favori</strong>.</div>';
       return;
     }
     let html = '';
@@ -1776,6 +2286,15 @@ function appendBrowseItems(newItems) {
 }
 
 /* --- Playback routing (respects global target: Samsung TV vs PC vs iPhone) --- */
+function toTizenNextEp(nextEp) {
+  if (!nextEp || !nextEp.payload) return undefined;
+  return {
+    payload: nextEp.payload,
+    title: nextEp.titleHint || nextEp.label || 'Épisode suivant',
+    ...(nextEp.startSecs > 0 ? { startSecs: Math.floor(nextEp.startSecs) } : {})
+  };
+}
+
 async function playByTarget(payload, opts = {}) {
   if (S.target === 'phone') {
     if (S.hlsAvailable && canNativeHls()) {
@@ -1785,17 +2304,37 @@ async function playByTarget(payload, opts = {}) {
     }
     return;
   }
-  await withBusy(opts.btn, () => triggerPlay(payload, S.target));
+  await withBusy(opts.btn, () => triggerPlay(payload, S.target, opts));
 }
 
-async function triggerPlay(payload, screenTarget) {
+let pendingLaunchTimer = null;
+async function triggerPlay(payload, screenTarget, opts = {}) {
   const tgt = screenTarget === 'samsung' ? 'samsung' : screenTarget === 'pc' ? 'pc' : (S.target === 'samsung' ? 'samsung' : 'pc');
   try {
-    const r = await post('/api/play', { ...payload, target: tgt });
+    const body = { ...payload, target: tgt };
+    if (tgt === 'samsung' && opts.nextEp) {
+      const nextCmd = toTizenNextEp(opts.nextEp);
+      if (nextCmd) body.nextEp = nextCmd;
+    }
+    const r = await post('/api/play', body);
     closeSheets();
     S.playerView = tgt;
+    if (tgt === 'samsung') S.lastSamsungPayload = payload;
+    else S.pcPayload = payload;
+    S.pendingLaunch = {
+      target: tgt,
+      title: r.title || opts.titleHint || 'Lecture en cours',
+      until: Date.now() + 12000
+    };
+    clearTimeout(pendingLaunchTimer);
+    pendingLaunchTimer = setTimeout(() => {
+      if (S.pendingLaunch && Date.now() >= S.pendingLaunch.until) {
+        S.pendingLaunch = null;
+        if (S.tab === 'player') renderPlayer();
+      }
+    }, 12200);
     const where = tgt === 'samsung' ? 'la TV Samsung' : 'le PC';
-    toast('Lecture lancée sur ' + where + (r.title ? ' : ' + r.title : ''));
+    toast('Lancement sur ' + where + (r.title ? ' : ' + r.title : ''));
     switchTab('player');
   } catch (e) { toast(e.message); }
 }
@@ -2002,7 +2541,7 @@ async function watchInVlc(payload, opts = {}) {
   } catch (e) { toast(e.message); }
 }
 
-/* --- Detail sheets with stale-request protection & scroll reset --- */
+/* --- Detail sheets (thumb-first sticky footer with primary CTA) --- */
 let detailReqSeq = 0;
 
 function openDetailContainer(title, bodyHtml, footHtml = '') {
@@ -2020,45 +2559,70 @@ function openDetailContainer(title, bodyHtml, footHtml = '') {
   openSheet('detailSheet');
 }
 
-function buildDetailPlayButtons(opts) {
-  const { prefix, resumeSecs, resumeVerb } = opts;
-  const playTxt = resumeSecs ? (resumeVerb || 'Reprendre') + ' (' + fmtTime(resumeSecs) + ')' : 'Lire';
-  let html = '';
+function buildPrimaryFooterPlayBtn(prefix, resumeSecs, labelOverride) {
+  const playTxt = labelOverride || (resumeSecs ? 'Reprendre (' + fmtTime(resumeSecs) + ')' : 'Lire');
   if (S.target === 'phone') {
-    if (S.hlsAvailable) html += '<button type="button" class="btn-hls" id="' + prefix + 'Hls" style="margin-bottom:8px">▶ ' + (resumeSecs ? 'Reprendre sur cet iPhone (' + fmtTime(resumeSecs) + ')' : 'Regarder sur cet iPhone') + '</button>';
-    html += '<div class="row-btns"><button type="button" class="btn-sec" id="' + prefix + 'Samsung">📺 Sur la TV</button><button type="button" class="btn-sec" id="' + prefix + 'Pc">🖥 Sur le PC</button></div>';
-    html += '<button type="button" class="btn-vlc" id="' + prefix + 'Vlc" style="margin-bottom:8px">Ouvrir dans VLC</button>';
-  } else if (S.target === 'samsung') {
-    html += '<button type="button" class="btn-primary" id="' + prefix + 'Samsung">📺 ' + playTxt + ' sur la TV Samsung</button>';
-    html += '<div class="row-btns">' +
-      '<button type="button" class="btn-sec" id="' + prefix + 'Pc">🖥 Sur le PC</button>' +
-      (S.hlsAvailable ? '<button type="button" class="btn-hls" id="' + prefix + 'Hls">▶ Sur iPhone</button>' : '<button type="button" class="btn-vlc" id="' + prefix + 'Vlc">Ouvrir dans VLC</button>') +
-    '</div>';
-    if (S.hlsAvailable) html += '<button type="button" class="btn-vlc" id="' + prefix + 'Vlc" style="margin-bottom:8px">Ouvrir dans VLC</button>';
-  } else {
-    html += '<button type="button" class="btn-primary" id="' + prefix + 'Pc">🖥 ' + playTxt + ' sur le PC</button>';
-    html += '<div class="row-btns">' +
-      '<button type="button" class="btn-sec" id="' + prefix + 'Samsung">📺 TV Samsung</button>' +
-      (S.hlsAvailable ? '<button type="button" class="btn-hls" id="' + prefix + 'Hls">▶ Sur iPhone</button>' : '<button type="button" class="btn-vlc" id="' + prefix + 'Vlc">Ouvrir dans VLC</button>') +
-    '</div>';
-    if (S.hlsAvailable) html += '<button type="button" class="btn-vlc" id="' + prefix + 'Vlc" style="margin-bottom:8px">Ouvrir dans VLC</button>';
+    if (S.hlsAvailable) {
+      return '<button type="button" class="btn-hls" id="' + prefix + 'Primary" style="margin-bottom:8px">▶ ' + playTxt + ' sur cet iPhone</button>';
+    }
+    return '<button type="button" class="btn-vlc" id="' + prefix + 'Primary" style="margin-bottom:8px">▶ ' + playTxt + ' dans VLC</button>';
   }
+  if (S.target === 'samsung') {
+    return '<button type="button" class="btn-primary" id="' + prefix + 'Primary">📺 ' + playTxt + ' sur la TV Samsung</button>';
+  }
+  return '<button type="button" class="btn-primary" id="' + prefix + 'Primary">🖥 ' + playTxt + ' sur le PC</button>';
+}
+
+function buildAltScreenButtons(prefix) {
+  const btns = [];
+  if (S.target !== 'samsung') btns.push('<button type="button" class="btn-sec" id="' + prefix + 'Samsung">📺 Sur la TV</button>');
+  if (S.target !== 'pc') btns.push('<button type="button" class="btn-sec" id="' + prefix + 'Pc">🖥 Sur le PC</button>');
+  if (S.target !== 'phone' && S.hlsAvailable) btns.push('<button type="button" class="btn-hls" id="' + prefix + 'Hls">▶ Sur iPhone</button>');
+  btns.push('<button type="button" class="btn-vlc" id="' + prefix + 'Vlc">Ouvrir dans VLC</button>');
+  let html = '<div class="row-btns">' + btns.slice(0, 2).join('') + '</div>';
+  if (btns.length === 3) html += '<div style="margin-bottom:8px">' + btns[2] + '</div>';
+  else if (btns.length >= 4) html += '<div class="row-btns">' + btns.slice(2, 4).join('') + '</div>';
   return html;
 }
 
+function fromStartLabel() {
+  if (S.target === 'phone') return '↺ Depuis le début (iPhone)';
+  if (S.target === 'samsung') return '↺ Depuis le début (TV Samsung)';
+  return '↺ Depuis le début (PC)';
+}
+
+function playFromStart(payload, titleHint, btn) {
+  if (S.target === 'phone') {
+    if (S.hlsAvailable && canNativeHls()) return watchInSafari(payload, { titleHint, startSecs: 0 });
+    return withBusy(btn, () => watchInVlc(payload));
+  }
+  return withBusy(btn, () => triggerPlay({ ...payload, fromStart: true }, S.target, { titleHint }));
+}
+
 function openResumeEpisodeSheet(item) {
-  const payload = { type: 'episode', id: item.id, seriesId: item.seriesId };
+  const payload = { type: 'episode', id: item.id, seriesId: item.seriesId || undefined };
   let html = '<div class="detail-head">';
   if (item.image) html += '<img class="detail-poster" src="' + esc(item.image) + '" data-fb-kind="hide" alt="" />';
-  html += '<div class="detail-meta"><h3>' + esc(item.title) + '</h3><div class="sub">Reprise à ' + fmtTime(item.positionSecs) + '</div></div></div>';
-  html += buildDetailPlayButtons({ prefix: 're', resumeSecs: item.positionSecs, resumeVerb: 'Reprendre' });
-  html += '<button type="button" class="btn-sec" id="reOpenSeries" style="width:100%">Voir tous les épisodes de la série</button>';
-  openDetailContainer(item.title, html, '<button type="button" class="btn-sec" style="width:100%" data-close-sheet>Fermer</button>');
-  $('reSamsung').onclick = () => void withBusy($('reSamsung'), () => triggerPlay(payload, 'samsung'));
-  $('rePc').onclick = () => void withBusy($('rePc'), () => triggerPlay(payload, 'pc'));
-  if ($('reHls')) $('reHls').onclick = () => void watchInSafari(payload, { titleHint: item.title, startSecs: item.positionSecs || 0 });
-  $('reVlc').onclick = () => void withBusy($('reVlc'), () => watchInVlc(payload));
-  $('reOpenSeries').onclick = () => void openSeriesDetail(item.seriesId);
+  html += '<div class="detail-meta"><h3>' + esc(item.title) + '</h3>' +
+    '<div class="sub">' + (item.nextUp ? 'Épisode suivant prêt' : ('Reprise à ' + fmtTime(item.positionSecs))) + '</div>' +
+    (item.nextUp ? '<span class="badge">✨ À suivre</span>' : (item.local ? '<span class="badge badge-ok">Local • Hors-ligne</span>' : '')) +
+    '</div></div>';
+  html += buildAltScreenButtons('re');
+  if (item.positionSecs > 0) {
+    html += '<button type="button" class="btn-sec" style="width:100%;margin-bottom:8px" id="reStart">' + fromStartLabel() + '</button>';
+  }
+  if (item.seriesId) {
+    html += '<button type="button" class="btn-sec" id="reOpenSeries" style="width:100%">Voir tous les épisodes de la série</button>';
+  }
+  const footHtml = buildPrimaryFooterPlayBtn('re', item.nextUp ? 0 : item.positionSecs);
+  openDetailContainer(item.title, html, footHtml);
+  $('rePrimary').onclick = () => void playByTarget(payload, { titleHint: item.title, startSecs: item.nextUp ? 0 : (item.positionSecs || 0), btn: $('rePrimary') });
+  if ($('reSamsung')) $('reSamsung').onclick = () => void withBusy($('reSamsung'), () => triggerPlay(payload, 'samsung', { titleHint: item.title }));
+  if ($('rePc')) $('rePc').onclick = () => void withBusy($('rePc'), () => triggerPlay(payload, 'pc', { titleHint: item.title }));
+  if ($('reHls')) $('reHls').onclick = () => void watchInSafari(payload, { titleHint: item.title, startSecs: item.nextUp ? 0 : (item.positionSecs || 0) });
+  if ($('reVlc')) $('reVlc').onclick = () => void withBusy($('reVlc'), () => watchInVlc(payload));
+  if ($('reStart')) $('reStart').onclick = () => void playFromStart(payload, item.title, $('reStart'));
+  if ($('reOpenSeries') && item.seriesId) $('reOpenSeries').onclick = () => void openSeriesDetail(item.seriesId);
 }
 
 function openLibraryMovie(libId) {
@@ -2068,14 +2632,27 @@ function openLibraryMovie(libId) {
   let html = '<div class="detail-head">';
   if (m.image) html += '<img class="detail-poster" src="' + esc(m.image) + '" data-fb-kind="hide" alt="" />';
   html += '<div class="detail-meta"><h3>' + esc(m.title) + '</h3><div class="sub">' + esc(fmtSize(m.sizeBytes)) + '</div><span class="badge badge-ok">Fichier local • Hors-ligne</span></div></div>';
-  html += buildDetailPlayButtons({ prefix: 'lib', resumeSecs: m.resumeSecs, resumeVerb: 'Reprendre' });
-  if (m.resumeSecs) html += '<button type="button" class="btn-sec" style="width:100%" id="libStartBtn">Depuis le début (' + (S.target === 'samsung' ? 'TV Samsung' : 'PC') + ')</button>';
-  openDetailContainer(m.title, html, '<button type="button" class="btn-sec" style="width:100%" data-close-sheet>Fermer</button>');
-  $('libSamsung').onclick = () => void withBusy($('libSamsung'), () => triggerPlay(payload, 'samsung'));
-  $('libPc').onclick = () => void withBusy($('libPc'), () => triggerPlay(payload, 'pc'));
+  html += buildAltScreenButtons('lib');
+  let footHtml = buildPrimaryFooterPlayBtn('lib', m.resumeSecs);
+  if (m.resumeSecs) footHtml += '<button type="button" class="btn-sec" style="width:100%" id="libStartBtn">' + fromStartLabel() + '</button>';
+  openDetailContainer(m.title, html, footHtml);
+  $('libPrimary').onclick = () => void playByTarget(payload, { titleHint: m.title, startSecs: m.resumeSecs || 0, btn: $('libPrimary') });
+  if ($('libSamsung')) $('libSamsung').onclick = () => void withBusy($('libSamsung'), () => triggerPlay(payload, 'samsung', { titleHint: m.title }));
+  if ($('libPc')) $('libPc').onclick = () => void withBusy($('libPc'), () => triggerPlay(payload, 'pc', { titleHint: m.title }));
   if ($('libHls')) $('libHls').onclick = () => void watchInSafari(payload, { titleHint: m.title, startSecs: m.resumeSecs || 0 });
-  $('libVlc').onclick = () => void withBusy($('libVlc'), () => watchInVlc(payload));
-  if ($('libStartBtn')) $('libStartBtn').onclick = () => void withBusy($('libStartBtn'), () => triggerPlay({ ...payload, fromStart: true }, S.target === 'samsung' ? 'samsung' : 'pc'));
+  if ($('libVlc')) $('libVlc').onclick = () => void withBusy($('libVlc'), () => watchInVlc(payload));
+  if ($('libStartBtn')) $('libStartBtn').onclick = () => void playFromStart(payload, m.title, $('libStartBtn'));
+}
+
+function stripSeriesPrefix(epTitle, seriesTitle) {
+  if (!epTitle || !seriesTitle) return epTitle || '';
+  const cleanEp = String(epTitle).trim();
+  const cleanSer = String(seriesTitle).trim();
+  if (cleanEp.toLowerCase().startsWith(cleanSer.toLowerCase())) {
+    const rest = cleanEp.slice(cleanSer.length).replace(/^[\\s\\-:–—]+/, '').trim();
+    if (rest.length >= 2) return rest;
+  }
+  return cleanEp;
 }
 
 function openLibrarySeries(idx) {
@@ -2087,10 +2664,11 @@ function openLibrarySeries(idx) {
   if (s.image) html += '<img class="detail-poster" src="' + esc(s.image) + '" data-fb-kind="hide" alt="" />';
   html += '<div class="detail-meta"><h3>' + esc(s.title) + '</h3><div class="sub">' + s.episodes.length + ' épisode(s) • ' + esc(fmtSize(s.totalSizeBytes)) + '</div><span class="badge badge-ok">Hors-ligne</span></div></div>';
   html += '<div class="ep-list">' + s.episodes.map((ep, i) => {
+    const shortTitle = stripSeriesPrefix(ep.title, s.title);
     const tag = ep.resumeSecs ? '<span class="mode-tag">' + fmtTime(ep.resumeSecs) + '</span>' : ep.watched ? '<span class="mode-tag ok">✓ Vu</span>' : '';
     return '<div class="row-wrap in-sheet"><div class="row-head">' +
       '<button type="button" class="ep-row" data-lib-ep-idx="' + i + '">' +
-        '<span class="ep-title">' + esc(ep.title) + '</span>' +
+        '<span class="ep-title">' + esc(shortTitle) + '</span>' +
         '<span class="ep-meta-tags">' + tag + '<span class="mode-tag' + modeCls + '" data-auto-mode="1">' + modeLbl + '</span></span>' +
       '</button>' +
       '<button type="button" class="more-btn" data-toggle-drawer aria-label="Plus d’options">⋯</button>' +
@@ -2101,13 +2679,32 @@ function openLibrarySeries(idx) {
         '<button type="button" class="act-mini vlc" data-lib-ep-vlc="' + i + '">VLC</button>' +
       '</div></div>';
   }).join('') + '</div>';
-  openDetailContainer(s.title, html, '<button type="button" class="btn-sec" style="width:100%" data-close-sheet>Fermer</button>');
+
+  // Smart primary footer button: in-progress episode, else first unwatched, else first
+  const primaryIdx = (() => {
+    const inProg = s.episodes.findIndex((e) => e.resumeSecs > 0);
+    if (inProg >= 0) return inProg;
+    const unwatched = s.episodes.findIndex((e) => !e.watched);
+    return unwatched >= 0 ? unwatched : 0;
+  })();
+  const primaryEp = s.episodes[primaryIdx];
+  const primaryShort = primaryEp ? stripSeriesPrefix(primaryEp.title, s.title) : '';
+  const footHtml = primaryEp
+    ? buildPrimaryFooterPlayBtn('libSer', primaryEp.resumeSecs, (primaryEp.resumeSecs ? 'Reprendre ' : 'Lire ') + primaryShort.slice(0, 26))
+    : '';
+  openDetailContainer(s.title, html, footHtml);
 
   const buildNext = (i) => {
     const nxt = s.episodes[i + 1];
     if (!nxt) return null;
-    return { payload: { type: 'library', id: nxt.libraryId }, label: nxt.title, startSecs: nxt.resumeSecs || 0, nextEp: buildNext(i + 1) };
+    return { payload: { type: 'library', id: nxt.libraryId }, label: stripSeriesPrefix(nxt.title, s.title), titleHint: nxt.title, startSecs: nxt.resumeSecs || 0, nextEp: buildNext(i + 1) };
   };
+  if ($('libSerPrimary') && primaryEp) {
+    $('libSerPrimary').onclick = () => void playByTarget(
+      { type: 'library', id: primaryEp.libraryId },
+      { titleHint: primaryEp.title, startSecs: primaryEp.resumeSecs || 0, nextEp: buildNext(primaryIdx), btn: $('libSerPrimary') }
+    );
+  }
   const body = $('detailBody');
   bindBrowseHandlers(body);
   body.querySelectorAll('[data-lib-ep-idx]').forEach((b) => {
@@ -2116,12 +2713,13 @@ function openLibrarySeries(idx) {
     b.onclick = () => void playByTarget({ type: 'library', id: ep.libraryId }, { titleHint: ep.title, startSecs: ep.resumeSecs || 0, nextEp: buildNext(i), btn: b });
   });
   body.querySelectorAll('[data-lib-ep-samsung]').forEach((b) => {
-    const ep = s.episodes[Number(b.dataset.libEpSamsung)];
-    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'library', id: ep.libraryId }, 'samsung'));
+    const i = Number(b.dataset.libEpSamsung);
+    const ep = s.episodes[i];
+    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'library', id: ep.libraryId }, 'samsung', { titleHint: ep.title, nextEp: buildNext(i) }));
   });
   body.querySelectorAll('[data-lib-ep-pc]').forEach((b) => {
     const ep = s.episodes[Number(b.dataset.libEpPc)];
-    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'library', id: ep.libraryId }, 'pc'));
+    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'library', id: ep.libraryId }, 'pc', { titleHint: ep.title }));
   });
   body.querySelectorAll('[data-lib-ep-hls]').forEach((b) => {
     const i = Number(b.dataset.libEpHls);
@@ -2154,25 +2752,32 @@ async function openMovieDetail(id) {
     if (m.imdbId) html += '<a class="imdb-link" href="https://www.imdb.com/title/' + encodeURIComponent(m.imdbId) + '/" target="_blank" rel="noopener noreferrer">IMDb ↗</a>';
     html += '</div></div></div>';
 
-    html += buildDetailPlayButtons({ prefix: 'm', resumeSecs: m.resumeSecs, resumeVerb: 'Reprendre' });
-    if (m.resumeSecs) html += '<button type="button" class="btn-sec" style="width:100%;margin-bottom:8px" id="mStart">Depuis le début (' + (S.target === 'samsung' ? 'TV Samsung' : 'PC') + ')</button>';
-    html += '<div class="row-btns"><button type="button" class="btn-sec" id="mFav"' + (m.local ? ' style="grid-column:1/-1"' : '') + '>' + (m.favorite ? '★ Retirer favori' : '☆ Favori') + '</button>' +
-      (m.local ? '' : '<button type="button" class="btn-sec" id="mDl">⬇ Télécharger (PC)</button>') + '</div>';
-    if (m.plot) html += '<p class="meta-line">' + esc(m.plot) + '</p>';
+    if (m.plot) html += '<p class="meta-line" style="margin:0 0 10px">' + esc(m.plot) + '</p>';
+    html += buildAltScreenButtons('m');
+    if (m.resumeSecs) html += '<button type="button" class="btn-sec" style="width:100%;margin-bottom:8px" id="mStart">' + fromStartLabel() + '</button>';
     if (m.director) html += '<p class="meta-line"><strong>Réalisation :</strong> ' + esc(m.director) + '</p>';
     if (m.cast) html += '<p class="meta-line"><strong>Casting :</strong> ' + esc(m.cast) + '</p>';
 
-    openDetailContainer(m.title, html, '<button type="button" class="btn-sec" style="width:100%" data-close-sheet>Fermer</button>');
-    $('mSamsung').onclick = () => void withBusy($('mSamsung'), () => triggerPlay(payload, 'samsung'));
-    $('mPc').onclick = () => void withBusy($('mPc'), () => triggerPlay(payload, 'pc'));
+    const dlDisabled = m.local || m.queued;
+    const dlLabel = m.local ? '✓ Téléchargé' : m.queued ? '✓ En file' : '⬇ Télécharger (PC)';
+    const footHtml = buildPrimaryFooterPlayBtn('m', m.resumeSecs) +
+      '<div class="row-btns" style="margin-bottom:0">' +
+        '<button type="button" class="btn-sec" id="mFav"' + (m.local ? ' style="grid-column:1/-1"' : '') + '>' + (m.favorite ? '★ Favori' : '☆ Favori') + '</button>' +
+        (m.local ? '' : '<button type="button" class="btn-sec" id="mDl"' + (dlDisabled ? ' disabled' : '') + '>' + dlLabel + '</button>') +
+      '</div>';
+
+    openDetailContainer(m.title, html, footHtml);
+    $('mPrimary').onclick = () => void playByTarget(payload, { titleHint: m.title, startSecs: m.resumeSecs || 0, btn: $('mPrimary') });
+    if ($('mSamsung')) $('mSamsung').onclick = () => void withBusy($('mSamsung'), () => triggerPlay(payload, 'samsung', { titleHint: m.title }));
+    if ($('mPc')) $('mPc').onclick = () => void withBusy($('mPc'), () => triggerPlay(payload, 'pc', { titleHint: m.title }));
     if ($('mHls')) $('mHls').onclick = () => void watchInSafari(payload, { titleHint: m.title, startSecs: m.resumeSecs || 0 });
-    $('mVlc').onclick = () => void withBusy($('mVlc'), () => watchInVlc(payload));
-    if ($('mStart')) $('mStart').onclick = () => void withBusy($('mStart'), () => triggerPlay({ ...payload, fromStart: true }, S.target === 'samsung' ? 'samsung' : 'pc'));
+    if ($('mVlc')) $('mVlc').onclick = () => void withBusy($('mVlc'), () => watchInVlc(payload));
+    if ($('mStart')) $('mStart').onclick = () => void playFromStart(payload, m.title, $('mStart'));
     $('mFav').onclick = () => void withBusy($('mFav'), async () => {
       try {
         const r = await post('/api/favorite', { kind: 'movie', id, favorite: !m.favorite });
         m.favorite = r.favorite;
-        $('mFav').textContent = m.favorite ? '★ Retirer favori' : '☆ Favori';
+        $('mFav').textContent = m.favorite ? '★ Favori' : '☆ Favori';
         toast(m.favorite ? 'Ajouté aux favoris' : 'Retiré des favoris');
         if (S.section === 'favorites') void loadSection(true);
       } catch (e) { toast(e.message); }
@@ -2196,29 +2801,73 @@ async function openSeriesDetail(id) {
   try {
     const s = await req('/api/series?id=' + id);
     if (mySeq !== detailReqSeq) return;
-    // Smart default season: pick the season with the latest in-progress or next unwatched episode
+
+    // Smart default season:
+    // 1. Season with an in-progress episode
+    // 2. Partially watched season
+    // 3. Next season after the last completed season
+    // 4. First season
     let selSeason = s.seasons[0]?.seasonNumber ?? 1;
     const inProgSeason = s.seasons.find((sn) => sn.episodes.some((ep) => ep.resumeSecs > 0));
-    if (inProgSeason) selSeason = inProgSeason.seasonNumber;
-    else {
+    if (inProgSeason) {
+      selSeason = inProgSeason.seasonNumber;
+    } else {
       const partiallyWatched = s.seasons.find((sn) => sn.episodes.some((ep) => ep.watched) && sn.episodes.some((ep) => !ep.watched));
-      if (partiallyWatched) selSeason = partiallyWatched.seasonNumber;
+      if (partiallyWatched) {
+        selSeason = partiallyWatched.seasonNumber;
+      } else {
+        let lastWatchedIdx = -1;
+        s.seasons.forEach((sn, idx) => {
+          if (sn.episodes.some((ep) => ep.watched)) lastWatchedIdx = idx;
+        });
+        if (lastWatchedIdx >= 0 && s.seasons[lastWatchedIdx + 1]) {
+          selSeason = s.seasons[lastWatchedIdx + 1].seasonNumber;
+        }
+      }
     }
 
+    // Hydrate queued episodes from persistent backend state
     const queuedEps = new Set();
+    s.seasons.forEach((sn) => sn.episodes.forEach((ep) => { if (ep.queued) queuedEps.add(ep.id); }));
+    let plotExpanded = false;
+    let dlSeasonArmed = false;
+    let dlSeasonTimer = null;
+
     const draw = (preserveScroll = false) => {
       const prevScroll = preserveScroll ? $('detailBody').scrollTop : 0;
       const season = s.seasons.find((x) => x.seasonNumber === selSeason) || s.seasons[0];
       const modeCls = S.target === 'phone' ? ' phone' : '';
       const modeLbl = modeTagLabel();
+      dlSeasonArmed = false;
+      clearTimeout(dlSeasonTimer);
+
       let html = '<div class="detail-head">';
       if (s.image) html += '<img class="detail-poster" src="' + esc(s.image) + '" data-fb-kind="hide" alt="" />';
       html += '<div class="detail-meta"><h3>' + esc(s.title) + '</h3><div class="sub">' + [s.year, s.genre, s.rating ? '★ ' + s.rating : null].filter(Boolean).map(esc).join(' • ') + '</div>';
-      html += '<button type="button" class="btn-sec" id="sFav" style="padding:8px 12px;font-size:13px">' + (s.favorite ? '★ Favori' : '☆ Ajouter aux favoris') + '</button></div></div>';
-      if (s.plot) html += '<p class="meta-line" style="margin:0 0 10px">' + esc(s.plot) + '</p>';
-      if (s.seasons.length > 1) {
-        html += '<select class="cat-select" id="seasonSel" aria-label="Saison" style="margin-bottom:8px">' + s.seasons.map((sn) => '<option value="' + sn.seasonNumber + '" ' + (sn.seasonNumber === selSeason ? 'selected' : '') + '>Saison ' + sn.seasonNumber + ' (' + sn.episodes.length + ' ép.)</option>').join('') + '</select>';
+      html += '<button type="button" class="btn-sec" id="sFav" style="padding:8px 12px;font-size:13px">' + (s.favorite ? '★ Favori' : '☆ Favori') + '</button></div></div>';
+
+      if (s.plot) {
+        const longPlot = s.plot.length > 120;
+        html += '<p class="meta-line' + (longPlot && !plotExpanded ? ' plot-clamp' : '') + '" style="margin:0 0 4px">' + esc(s.plot) + '</p>';
+        if (longPlot) {
+          html += '<button type="button" class="plot-toggle" id="sPlotToggle">' + (plotExpanded ? 'Réduire ▲' : 'Lire la suite ▼') + '</button>';
+        }
       }
+
+      if (s.seasons.length > 1) {
+        if (s.seasons.length <= 12) {
+          html += '<div class="season-pills" id="seasonPills">' + s.seasons.map((sn) => {
+            const allWatched = sn.episodes.length > 0 && sn.episodes.every((e) => e.watched);
+            return '<button type="button" class="season-pill' + (sn.seasonNumber === selSeason ? ' active' : '') + '" data-season-num="' + sn.seasonNumber + '">S' + sn.seasonNumber + (allWatched ? ' ✓' : '') + '</button>';
+          }).join('') + '</div>';
+        } else {
+          html += '<select class="cat-select" id="seasonSel" aria-label="Saison" style="margin-bottom:8px">' + s.seasons.map((sn) => '<option value="' + sn.seasonNumber + '" ' + (sn.seasonNumber === selSeason ? 'selected' : '') + '>Saison ' + sn.seasonNumber + ' (' + sn.episodes.length + ' ép.)</option>').join('') + '</select>';
+        }
+      }
+
+      let footHtml = '';
+      let primaryEp = null;
+      let primaryEpIdx = 0;
       if (season) {
         const remaining = season.episodes.filter((ep) => !ep.local && !queuedEps.has(ep.id)).length;
         html += '<button type="button" class="btn-sec" id="dlSeasonBtn" style="width:100%;margin-bottom:10px"' + (remaining === 0 ? ' disabled' : '') + '>' +
@@ -2227,6 +2876,7 @@ async function openSeriesDetail(id) {
         html += '<div class="ep-list">' + season.episodes.map((ep, i) => {
           const isDone = ep.local || queuedEps.has(ep.id);
           const epCode = 'E' + String(ep.episodeNum).padStart(2, '0');
+          const shortTitle = stripSeriesPrefix(ep.title, s.title);
           const statusTag = ep.resumeSecs
             ? '<span class="mode-tag">' + fmtTime(ep.resumeSecs) + '</span>'
             : ep.watched
@@ -2236,20 +2886,33 @@ async function openSeriesDetail(id) {
                 : '';
           return '<div class="row-wrap in-sheet"><div class="row-head">' +
             '<button type="button" class="ep-row" data-ep-idx="' + i + '">' +
-              '<span class="ep-title"><strong>' + epCode + '</strong> — ' + esc(ep.title) + '</span>' +
+              '<span class="ep-title"><strong>' + epCode + '</strong> — ' + esc(shortTitle) + '</span>' +
               '<span class="ep-meta-tags">' + statusTag + '<span class="mode-tag' + modeCls + '" data-auto-mode="1">' + modeLbl + '</span></span>' +
             '</button>' +
+            '<button type="button" class="dl-inline-btn' + (isDone ? ' done' : '') + '" data-ep-dl="' + ep.id + '" aria-label="Télécharger sur PC"' + (isDone ? ' disabled' : '') + '>' + (ep.local ? '✓' : queuedEps.has(ep.id) ? '⏳' : '⬇') + '</button>' +
             '<button type="button" class="more-btn" data-toggle-drawer aria-label="Plus d’options">⋯</button>' +
             '</div><div class="row-drawer">' +
               '<button type="button" class="act-mini tv" data-ep-samsung="' + i + '">📺 TV</button>' +
               '<button type="button" class="act-mini" data-ep-pc="' + i + '">🖥 PC</button>' +
               (S.hlsAvailable ? '<button type="button" class="act-mini phone" data-ep-hls="' + i + '">▶ iPhone</button>' : '') +
               '<button type="button" class="act-mini vlc" data-ep-vlc="' + i + '">VLC</button>' +
-              '<button type="button" class="act-mini ' + (isDone ? 'done' : '') + '" data-ep-dl="' + ep.id + '"' + (isDone ? ' disabled' : '') + '>' + (ep.local ? '✓ Local' : queuedEps.has(ep.id) ? '✓ En file' : '⬇ PC') + '</button>' +
             '</div></div>';
         }).join('') + '</div>';
+
+        const inProgIdx = season.episodes.findIndex((e) => e.resumeSecs > 0);
+        const unwatchedIdx = season.episodes.findIndex((e) => !e.watched);
+        primaryEpIdx = inProgIdx >= 0 ? inProgIdx : (unwatchedIdx >= 0 ? unwatchedIdx : 0);
+        primaryEp = season.episodes[primaryEpIdx] || null;
+        if (primaryEp) {
+          const code = 'S' + String(primaryEp.season).padStart(2, '0') + 'E' + String(primaryEp.episodeNum).padStart(2, '0');
+          const lbl = primaryEp.resumeSecs
+            ? 'Reprendre ' + code + ' (' + fmtTime(primaryEp.resumeSecs) + ')'
+            : 'Lire ' + code;
+          footHtml = buildPrimaryFooterPlayBtn('ser', primaryEp.resumeSecs, lbl);
+        }
       }
-      openDetailContainer(s.title, html, '<button type="button" class="btn-sec" style="width:100%" data-close-sheet>Fermer</button>');
+
+      openDetailContainer(s.title, html, footHtml);
       if (preserveScroll) $('detailBody').scrollTop = prevScroll;
 
       const body = $('detailBody');
@@ -2268,24 +2931,59 @@ async function openSeriesDetail(id) {
         };
       };
 
+      if ($('serPrimary') && primaryEp) {
+        $('serPrimary').onclick = () => void playByTarget(
+          { type: 'episode', id: primaryEp.id, seriesId: id },
+          { titleHint: epFullTitle(primaryEp), startSecs: primaryEp.resumeSecs || 0, nextEp: buildNext(primaryEpIdx), btn: $('serPrimary') }
+        );
+      }
+      if ($('sPlotToggle')) {
+        $('sPlotToggle').onclick = () => { plotExpanded = !plotExpanded; draw(true); };
+      }
       $('sFav').onclick = () => void withBusy($('sFav'), async () => {
         try {
           const r = await post('/api/favorite', { kind: 'series', id, favorite: !s.favorite });
           s.favorite = r.favorite;
-          $('sFav').textContent = s.favorite ? '★ Favori' : '☆ Ajouter aux favoris';
+          $('sFav').textContent = s.favorite ? '★ Favori' : '☆ Favori';
           toast(s.favorite ? 'Ajouté aux favoris' : 'Retiré des favoris');
           if (S.section === 'favorites') void loadSection(true);
         } catch (e) { toast(e.message); }
       });
       if ($('seasonSel')) $('seasonSel').onchange = (e) => { selSeason = Number(e.target.value); draw(false); };
-      if ($('dlSeasonBtn') && season) $('dlSeasonBtn').onclick = () => void withBusy($('dlSeasonBtn'), async () => {
-        try {
-          const r = await post('/api/download', { kind: 'season', seriesId: id, seasonNumber: season.seasonNumber });
-          season.episodes.forEach((ep) => { if (!ep.local) queuedEps.add(ep.id); });
-          toast(r.added > 0 ? r.added + ' épisode(s) ajouté(s) à la file' : 'Déjà téléchargé');
-          draw(true);
-        } catch (e) { toast(e.message); }
-      });
+      if ($('seasonPills')) {
+        $('seasonPills').querySelectorAll('[data-season-num]').forEach((b) => {
+          b.onclick = () => { selSeason = Number(b.dataset.seasonNum); draw(false); };
+        });
+      }
+      if ($('dlSeasonBtn') && season) {
+        $('dlSeasonBtn').onclick = () => {
+          const rem = season.episodes.filter((ep) => !ep.local && !queuedEps.has(ep.id)).length;
+          if (rem > 3 && !dlSeasonArmed) {
+            dlSeasonArmed = true;
+            $('dlSeasonBtn').classList.add('armed');
+            $('dlSeasonBtn').textContent = 'Confirmer : télécharger ' + rem + ' épisodes ?';
+            clearTimeout(dlSeasonTimer);
+            dlSeasonTimer = setTimeout(() => {
+              dlSeasonArmed = false;
+              if ($('dlSeasonBtn')) {
+                $('dlSeasonBtn').classList.remove('armed');
+                $('dlSeasonBtn').textContent = '⬇ Télécharger la saison ' + season.seasonNumber + ' (' + rem + ' ép.)';
+              }
+            }, 3500);
+            return;
+          }
+          dlSeasonArmed = false;
+          clearTimeout(dlSeasonTimer);
+          void withBusy($('dlSeasonBtn'), async () => {
+            try {
+              const r = await post('/api/download', { kind: 'season', seriesId: id, seasonNumber: season.seasonNumber });
+              season.episodes.forEach((ep) => { if (!ep.local) queuedEps.add(ep.id); });
+              toast(r.added > 0 ? r.added + ' épisode(s) ajouté(s) à la file' : 'Déjà téléchargé ou en file');
+              draw(true);
+            } catch (e) { toast(e.message); }
+          });
+        };
+      }
 
       if (season) {
         body.querySelectorAll('[data-ep-idx]').forEach((b) => {
@@ -2297,12 +2995,13 @@ async function openSeriesDetail(id) {
           );
         });
         body.querySelectorAll('[data-ep-samsung]').forEach((b) => {
-          const ep = season.episodes[Number(b.dataset.epSamsung)];
-          b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'episode', id: ep.id, seriesId: id }, 'samsung'));
+          const i = Number(b.dataset.epSamsung);
+          const ep = season.episodes[i];
+          b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'episode', id: ep.id, seriesId: id }, 'samsung', { titleHint: epFullTitle(ep), nextEp: buildNext(i) }));
         });
         body.querySelectorAll('[data-ep-pc]').forEach((b) => {
           const ep = season.episodes[Number(b.dataset.epPc)];
-          b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'episode', id: ep.id, seriesId: id }, 'pc'));
+          b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'episode', id: ep.id, seriesId: id }, 'pc', { titleHint: epFullTitle(ep) }));
         });
         body.querySelectorAll('[data-ep-hls]').forEach((b) => {
           const i = Number(b.dataset.epHls);
@@ -2317,7 +3016,6 @@ async function openSeriesDetail(id) {
           const ep = season.episodes[i];
           b.onclick = () => void withBusy(b, () => watchInVlc({ type: 'episode', id: ep.id, seriesId: id }, { nextEp: buildNext(i) }));
         });
-        // Update episode download button in place without resetting scroll
         body.querySelectorAll('[data-ep-dl]').forEach((b) => {
           b.onclick = async () => {
             const epId = Number(b.dataset.epDl);
@@ -2326,12 +3024,13 @@ async function openSeriesDetail(id) {
               await post('/api/download', { kind: 'series', id: epId, seriesId: id });
               queuedEps.add(epId);
               b.classList.add('done');
-              b.textContent = '✓ En file';
+              b.textContent = '⏳';
               toast('Épisode ajouté à la file');
               const rem = season.episodes.filter((ep) => !ep.local && !queuedEps.has(ep.id)).length;
               const sb = $('dlSeasonBtn');
               if (sb) {
                 sb.disabled = rem === 0;
+                sb.classList.remove('armed');
                 sb.textContent = rem === 0
                   ? '✓ Saison ' + season.seasonNumber + ' téléchargée ou en file'
                   : '⬇ Télécharger la saison ' + season.seasonNumber + ' (' + rem + ' ép.)';
@@ -2410,21 +3109,42 @@ $('vDown').onclick = () => void post('/api/player', { action: 'volumeDelta', val
 $('vUp').onclick = () => void post('/api/player', { action: 'volumeDelta', value: 5, target: 'pc' }).catch((e) => toast(e.message));
 $('vMute').onclick = () => void post('/api/player', { action: 'mute', target: 'pc' }).catch((e) => toast(e.message));
 
-/* --- TV Samsung & PC Player tab (anti-SSE slider bounce + throttled volume + 2-tap Stop) --- */
+/* --- TV Samsung & PC Player tab (optimistic launch + 1-tap iPhone handoff + thumb zone) --- */
 let dragSeek = false, dragVol = false;
 let seekLockUntil = 0, volLockUntil = 0, lastVolSentAt = 0;
 let stopConfirmTimer = null, stopArmed = false;
 
+async function handoffToPhone(screen, payload, title, startSecs) {
+  try {
+    await post('/api/player', { action: 'stop', target: screen });
+  } catch {}
+  S.pendingLaunch = null;
+  setTimeout(() => {
+    void watchInSafari(payload, { titleHint: title, startSecs: startSecs > 5 ? Math.floor(startSecs) : 0 });
+  }, 260);
+}
+
 function renderPlayer() {
   const root = $('tabPlayer');
+  clearPendingIfStarted();
   const screen = getActivePlayerScreen();
   if (!screen) {
     dragSeek = false;
     dragVol = false;
     stopArmed = false;
     clearTimeout(stopConfirmTimer);
+    if (S.pendingLaunch && Date.now() < S.pendingLaunch.until) {
+      const where = S.pendingLaunch.target === 'samsung' ? 'la TV Samsung' : 'le PC';
+      root.innerHTML = '<div class="empty" id="playerPendingRoot" style="margin:auto 0">' +
+        '<div class="pulsing" style="font-size:40px;margin-bottom:10px">' + (S.pendingLaunch.target === 'samsung' ? '📺' : '🖥') + '</div>' +
+        '<strong style="color:var(--text);font-size:15.5px">Démarrage sur ' + where + '…</strong><br/>' +
+        '<div style="margin:8px 0 18px;color:#c7d2fe;font-weight:600">' + esc(S.pendingLaunch.title) + '</div>' +
+        '<button type="button" class="btn-sec" style="max-width:220px;margin:0 auto" id="goBrowse">Retour au catalogue</button></div>';
+      $('goBrowse').onclick = () => switchTab('browse');
+      return;
+    }
     if (!$('playerEmptyRoot')) {
-      root.innerHTML = '<div class="empty" id="playerEmptyRoot"><div style="font-size:38px;margin-bottom:10px">📺</div><strong style="color:var(--text);font-size:15px">Aucune lecture en cours</strong><br/><br/>Sélectionnez un film, une série, une chaîne ou un programme du Guide TV dans le Catalogue.<br/><br/><button type="button" class="btn-primary" style="max-width:220px;margin:0 auto" id="goBrowse">Ouvrir le catalogue</button></div>';
+      root.innerHTML = '<div class="empty" id="playerEmptyRoot" style="margin:auto 0"><div style="font-size:38px;margin-bottom:10px">📺</div><strong style="color:var(--text);font-size:15px">Aucune lecture en cours</strong><br/><br/>Sélectionnez un film, une série, une chaîne ou un programme du Guide TV dans le Catalogue.<br/><br/><button type="button" class="btn-primary" style="max-width:220px;margin:0 auto" id="goBrowse">Ouvrir le catalogue</button></div>';
       $('goBrowse').onclick = () => switchTab('browse');
     }
     return;
@@ -2433,10 +3153,13 @@ function renderPlayer() {
   const isSamsung = screen === 'samsung';
   const bothActive = isSamsungPlayerActive() && isPcPlayerActive();
   const p = isSamsung ? S.tizen.player : S.player;
+  const isVod = isSamsung ? !p.live : (typeof p.durationSecs === 'number' && p.durationSecs > 0);
   const hasDur = isSamsung
     ? (!p.live && typeof p.durationSecs === 'number' && p.durationSecs > 0)
     : (typeof p.durationSecs === 'number' && p.durationSecs > 0);
-  const layoutKey = screen + ':' + (hasDur ? '1' : '0') + ':' + (bothActive ? '2' : '1');
+  const handoffPayload = isSamsung ? (p.payload || S.lastSamsungPayload) : S.pcPayload;
+  const canHandoff = Boolean(S.hlsAvailable && canNativeHls() && handoffPayload);
+  const layoutKey = screen + ':' + (isVod ? 'v' : 'l') + ':' + (hasDur ? '1' : '0') + ':' + (bothActive ? '2' : '1') + ':' + (canHandoff ? 'h' : 'n');
   const existing = $('playerActiveRoot');
 
   if (!existing || existing.dataset.layoutKey !== layoutKey) {
@@ -2445,30 +3168,35 @@ function renderPlayer() {
     stopArmed = false;
     clearTimeout(stopConfirmTimer);
     root.innerHTML = '<div class="player-wrap" id="playerActiveRoot" data-layout-key="' + layoutKey + '">' +
-      (bothActive
-        ? '<div class="player-switch">' +
-            '<button type="button" id="swSamsung" class="' + (isSamsung ? 'active' : '') + '">📺 TV Samsung</button>' +
-            '<button type="button" id="swPc" class="' + (!isSamsung ? 'active' : '') + '">🖥 PC</button>' +
-          '</div>'
-        : '') +
-      '<span class="badge" id="pBadge"></span>' +
-      '<div class="player-title" id="pTitle"></div>' +
-      '<div class="player-meta" id="pMeta"></div>' +
-      (hasDur ? '<div class="seek-wrap"><input type="range" class="range" id="seekBar" min="0" max="1" value="0" aria-label="Progression" /><div class="time-row"><span id="pPos">00:00</span><span id="pDur">00:00</span></div></div>' : '') +
-      '<div class="transport">' +
-        '<button type="button" class="tr-sec" id="trPrev">' + (hasDur ? '−10s' : (isSamsung ? '−30s' : '◀ Préc.')) + '</button>' +
-        '<button type="button" class="tr-main" id="trToggle" aria-label="Lecture / Pause">▶</button>' +
-        '<button type="button" class="tr-sec" id="trNext">' + (hasDur ? '+30s' : (isSamsung ? '+30s' : 'Suiv. ▶')) + '</button>' +
+      '<div class="player-top">' +
+        (bothActive
+          ? '<div class="player-switch">' +
+              '<button type="button" id="swSamsung" class="' + (isSamsung ? 'active' : '') + '">📺 TV Samsung</button>' +
+              '<button type="button" id="swPc" class="' + (!isSamsung ? 'active' : '') + '">🖥 PC</button>' +
+            '</div>'
+          : '') +
+        '<span class="badge" id="pBadge"></span>' +
+        '<div class="player-title" id="pTitle"></div>' +
+        '<div class="player-meta" id="pMeta"></div>' +
       '</div>' +
-      (isSamsung
-        ? '<div style="font-size:12px;color:var(--muted);text-align:center">Volume : télécommande TV ou barre de son</div>'
-        : '<div class="vol-row"><button type="button" class="icon-btn" id="pMuteBtn" aria-label="Muet">🔊</button><input type="range" class="range" id="volBar" min="0" max="100" value="100" aria-label="Volume" /><span id="pVolPct" style="width:40px;text-align:right;font-size:13px">100%</span></div>') +
-      '<div class="player-actions">' +
-        '<button type="button" class="act-chip" id="pAudio">🎵 Audio</button>' +
-        '<button type="button" class="act-chip" id="pSub">💬 Sous-titres</button>' +
-        (!isSamsung && hasDur ? '<button type="button" class="act-chip" id="pPrevCh">⏮ Précédent</button><button type="button" class="act-chip" id="pNextCh">⏭ Suivant</button>' : '') +
-        (!isSamsung ? '<button type="button" class="act-chip" id="pFs">⛶ Plein écran</button>' : '') +
-        '<button type="button" class="act-chip stop" id="pStop">⏹ Arrêter</button>' +
+      '<div class="player-controls">' +
+        (hasDur ? '<div class="seek-wrap"><input type="range" class="range" id="seekBar" min="0" max="1" value="0" aria-label="Progression" /><div class="time-row"><span id="pPos">00:00</span><span id="pDur">00:00</span></div></div>' : '') +
+        '<div class="transport">' +
+          '<button type="button" class="tr-sec" id="trPrev">' + (isVod ? '−10s' : (isSamsung ? '−30s' : '◀ Préc.')) + '</button>' +
+          '<button type="button" class="tr-main" id="trToggle" aria-label="Lecture / Pause">▶</button>' +
+          '<button type="button" class="tr-sec" id="trNext">' + (isVod ? '+30s' : (isSamsung ? '+30s' : 'Suiv. ▶')) + '</button>' +
+        '</div>' +
+        (isSamsung
+          ? '<div style="font-size:12px;color:var(--muted);text-align:center">Volume : télécommande TV ou barre de son</div>'
+          : '<div class="vol-row"><button type="button" class="icon-btn" id="pMuteBtn" aria-label="Muet">🔊</button><input type="range" class="range" id="volBar" min="0" max="100" value="100" aria-label="Volume" /><span id="pVolPct" style="width:40px;text-align:right;font-size:13px">100%</span></div>') +
+        '<div class="player-actions">' +
+          '<button type="button" class="act-chip" id="pAudio">🎵 Audio</button>' +
+          '<button type="button" class="act-chip" id="pSub">💬 Sous-titres</button>' +
+          (!isSamsung && hasDur ? '<button type="button" class="act-chip" id="pPrevCh">⏮ Précédent</button><button type="button" class="act-chip" id="pNextCh">⏭ Suivant</button>' : '') +
+          (!isSamsung ? '<button type="button" class="act-chip" id="pFs">⛶ Plein écran</button>' : '') +
+          '<button type="button" class="act-chip stop" id="pStop"' + (isSamsung ? ' style="grid-column:1/-1"' : '') + '>⏹ Arrêter</button>' +
+          (canHandoff ? '<button type="button" class="act-chip handoff" id="pHandoffPhone">📱 Basculer sur cet iPhone</button>' : '') +
+        '</div>' +
       '</div></div>';
 
     if ($('swSamsung')) $('swSamsung').onclick = () => { S.playerView = 'samsung'; renderPlayer(); renderMini(); };
@@ -2520,13 +3248,22 @@ function renderPlayer() {
 
     if ($('pMuteBtn')) $('pMuteBtn').onclick = () => void act('mute');
     $('trToggle').onclick = () => void act('toggle');
-    $('trPrev').onclick = () => void (hasDur ? act('seekDelta', -10) : (isSamsung ? act('seekDelta', -30) : act('previous')));
-    $('trNext').onclick = () => void (hasDur ? act('seekDelta', 30) : (isSamsung ? act('seekDelta', 30) : act('next')));
-    $('pAudio').onclick = () => void act('cycleAudio', undefined, 'Piste audio changée');
-    $('pSub').onclick = () => void act('cycleSubtitle', undefined, 'Sous-titres changés');
+    $('trPrev').onclick = () => void (isVod ? act('seekDelta', -10) : (isSamsung ? act('seekDelta', -30) : act('previous')));
+    $('trNext').onclick = () => void (isVod ? act('seekDelta', 30) : (isSamsung ? act('seekDelta', 30) : act('next')));
+    $('pAudio').onclick = () => void act('cycleAudio', undefined, 'Changement de piste audio demandé');
+    $('pSub').onclick = () => void act('cycleSubtitle', undefined, 'Changement de sous-titres demandé');
     if ($('pPrevCh')) $('pPrevCh').onclick = () => void act('previous');
     if ($('pNextCh')) $('pNextCh').onclick = () => void act('next');
     if ($('pFs')) $('pFs').onclick = () => void act('fullscreen');
+    if ($('pHandoffPhone')) {
+      $('pHandoffPhone').onclick = () => void withBusy($('pHandoffPhone'), () => {
+        const curP = isSamsung ? S.tizen.player : S.player;
+        const hp = isSamsung ? (curP.payload || S.lastSamsungPayload) : S.pcPayload;
+        if (!hp) return Promise.resolve();
+        const curPos = !curP.live && curP.positionSecs > 5 ? curP.positionSecs : 0;
+        return handoffToPhone(screen, hp, curP.title || 'Lecture sur cet iPhone', curPos);
+      });
+    }
     $('pStop').onclick = () => {
       const btn = $('pStop');
       if (!stopArmed) {
@@ -2547,13 +3284,15 @@ function renderPlayer() {
   }
 
   $('pBadge').textContent = isSamsung
-    ? (hasDur ? '📺 En lecture sur la TV Samsung' : '📡 En direct sur la TV Samsung')
-    : (hasDur ? '🖥 En lecture sur le PC' : '📡 En direct sur le PC');
+    ? (isVod ? '📺 En lecture sur la TV Samsung' : '📡 En direct sur la TV Samsung')
+    : (isVod ? '🖥 En lecture sur le PC' : '📡 En direct sur le PC');
   $('pTitle').textContent = p.title || 'Lecture en cours';
   const metaParts = isSamsung
     ? [p.local ? 'Fichier local (4K)' : 'Streaming', p.audioTrack, p.subtitleTrack ? ('ST: ' + p.subtitleTrack) : null]
     : [p.source === 'local' ? 'Fichier local' : 'Streaming', p.audioTrack];
   $('pMeta').textContent = metaParts.filter(Boolean).join(' • ');
+  $('pAudio').textContent = p.audioTrack ? ('🎵 ' + String(p.audioTrack).slice(0, 14)) : '🎵 Audio';
+  $('pSub').textContent = p.subtitleTrack ? ('💬 ' + String(p.subtitleTrack).slice(0, 14)) : '💬 Sous-titres';
   $('trToggle').textContent = p.state === 'playing' ? '⏸' : '▶';
   if ($('pMuteBtn')) $('pMuteBtn').textContent = p.muted ? '🔇' : '🔊';
   if ($('pFs')) $('pFs').classList.toggle('active', Boolean(p.fullscreen));
@@ -2589,6 +3328,8 @@ function renderMini() {
     ? ((p.state === 'playing' ? label + ' • ' : label + ' en pause • ') + fmtTime(p.positionSecs))
     : ('En direct • ' + label);
   $('miniToggle').textContent = p.state === 'playing' ? '⏸' : '▶';
+  const pct = hasDur && p.durationSecs > 0 ? Math.max(0, Math.min(100, Math.round(((p.positionSecs || 0) / p.durationSecs) * 100))) : 0;
+  if ($('miniProgFill')) $('miniProgFill').style.width = pct + '%';
 }
 
 /* --- Persistent 3-panel tab switching (preserves Browse scroll!) --- */
@@ -2691,22 +3432,54 @@ document.addEventListener('click', (e) => {
   if (e.target.closest && e.target.closest('[data-close-sheet]')) closeSheets();
 });
 
-/* --- Search wiring (persistent input: iOS keyboard NEVER drops) --- */
+/* --- Search wiring (scoped, non-flickering, paginated, persistent input) --- */
 let searchReqSeq = 0;
 let searchAbort = null;
 
-async function runSearch(query) {
+async function runSearch(query, resetPage = true) {
   const mySeq = ++searchReqSeq;
-  if (searchAbort) searchAbort.abort();
-  searchAbort = new AbortController();
+  const apiScope = getApiScopeForSearch();
+  if (resetPage) {
+    if (searchAbort) searchAbort.abort();
+    searchAbort = new AbortController();
+    S.searchPage = 1;
+    S.searchLoadingMore = false;
+    $('browseResults').classList.add('loading-fade');
+  } else {
+    if (S.searchLoadingMore) return;
+    S.searchLoadingMore = true;
+    const btn = $('searchMoreBtn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Chargement…'; }
+  }
+  const page = resetPage ? 1 : (S.searchPage + 1);
+  const pageSize = apiScope === 'all' ? 20 : 30;
+  const qs = new URLSearchParams({ q: query, scope: apiScope, page: String(page), pageSize: String(pageSize) });
   try {
-    const res = await req('/api/search?q=' + encodeURIComponent(query), { signal: searchAbort.signal });
+    const res = await req('/api/search?' + qs.toString(), { signal: resetPage ? searchAbort.signal : undefined });
     if (mySeq !== searchReqSeq || S.search.trim() !== query || S.section === 'guide') return;
-    S.searchRes = res;
+    S.searchQueryFetched = query;
+    S.searchScopeFetched = apiScope;
+    if (resetPage || !S.searchRes) {
+      S.searchPage = 1;
+      S.searchRes = res;
+    } else {
+      S.searchPage = page;
+      S.searchRes = {
+        ...res,
+        movies: apiScope === 'movie' ? [...(S.searchRes.movies || []), ...(res.movies || [])] : (res.movies || []),
+        series: apiScope === 'series' ? [...(S.searchRes.series || []), ...(res.series || [])] : (res.series || []),
+        live: apiScope === 'live' ? [...(S.searchRes.live || []), ...(res.live || [])] : (res.live || []),
+        library: apiScope === 'library' ? [...(S.searchRes.library || []), ...(res.library || [])] : (res.library || [])
+      };
+    }
+    S.searchLoadingMore = false;
     renderBrowseResults();
   } catch (err) {
+    S.searchLoadingMore = false;
     if (err && err.name === 'AbortError' && searchAbort?.signal.aborted) return;
     if (mySeq === searchReqSeq) toast(err.message);
+  } finally {
+    if (mySeq === searchReqSeq) $('browseResults').classList.remove('loading-fade');
   }
 }
 
@@ -2737,14 +3510,49 @@ async function runGuideSearch(query) {
   }
 }
 
+function triggerActiveSearch(q) {
+  if (!q) {
+    renderBrowseResults();
+    return;
+  }
+  if (S.section === 'guide') {
+    if (q.length >= 2) void runGuideSearch(q);
+    else renderBrowseResults();
+    return;
+  }
+  const eff = getEffectiveSearchScope();
+  if (eff === 'favorites' && !S.favorites) {
+    void req('/api/favorites').then((d) => { S.favorites = d; renderBrowseResults(); }).catch(() => {});
+  }
+  if (eff === 'resume' && !S.resume) {
+    void req('/api/resume').then((d) => { S.resume = d; renderBrowseResults(); }).catch(() => {});
+  }
+  // Always fetch scoped/totals from backend (gives live counts for scope chips & rescue links)
+  void runSearch(q, true);
+}
+
+$('searchInput').onfocus = () => {
+  S.searchInputFocused = true;
+  renderRecentSearches();
+};
+$('searchInput').onblur = () => {
+  setTimeout(() => {
+    S.searchInputFocused = false;
+    renderRecentSearches();
+  }, 150);
+};
 $('searchInput').oninput = (e) => {
   S.search = e.target.value;
   $('searchClear').classList.toggle('visible', Boolean(S.search));
+  renderRecentSearches();
   clearTimeout(S.searchTimer);
   const q = S.search.trim();
   if (!q) {
     if (searchAbort) searchAbort.abort();
     S.searchRes = null;
+    S.searchScopeOverride = null;
+    S.searchQueryFetched = '';
+    S.searchScopeFetched = '';
     S.guideRes = null;
     S.guideLoading = false;
     S.guideError = null;
@@ -2766,32 +3574,54 @@ $('searchInput').oninput = (e) => {
     S.searchTimer = setTimeout(() => void runGuideSearch(q), 340);
     return;
   }
-  S.searchRes = null;
-  renderBrowseResults();
-  S.searchTimer = setTimeout(() => void runSearch(q), 260);
+  // Keep previous results visible (non-destructive loading-fade) instead of flickering
+  const eff = getEffectiveSearchScope();
+  if (eff === 'favorites' || eff === 'resume') {
+    renderBrowseResults();
+  } else {
+    renderScopeChips();
+    $('browseResults').classList.add('loading-fade');
+  }
+  S.searchTimer = setTimeout(() => {
+    S.searchTimer = null;
+    triggerActiveSearch(q);
+  }, 240);
 };
+
 $('searchForm').onsubmit = (e) => {
   e.preventDefault();
+  const hadPendingTimer = Boolean(S.searchTimer);
   clearTimeout(S.searchTimer);
+  S.searchTimer = null;
   const q = S.search.trim();
   $('searchInput').blur();
   if (!q) return;
+  addRecentSearch(q);
   if (S.section === 'guide') {
-    if (q.length >= 2) void runGuideSearch(q);
-  } else {
-    void runSearch(q);
+    if (q.length >= 2 && (hadPendingTimer || !S.guideRes)) void runGuideSearch(q);
+    return;
+  }
+  const apiScope = getApiScopeForSearch();
+  if (hadPendingTimer || S.searchQueryFetched !== q || S.searchScopeFetched !== apiScope) {
+    triggerActiveSearch(q);
   }
 };
+
 $('searchClear').onclick = () => {
   clearTimeout(S.searchTimer);
+  S.searchTimer = null;
   if (searchAbort) searchAbort.abort();
   S.search = '';
   S.searchRes = null;
+  S.searchScopeOverride = null;
+  S.searchQueryFetched = '';
+  S.searchScopeFetched = '';
   S.guideRes = null;
   S.guideLoading = false;
   S.guideError = null;
   $('searchInput').value = '';
   $('searchClear').classList.remove('visible');
+  renderRecentSearches();
   renderBrowseResults();
 };
 
@@ -2802,28 +3632,36 @@ $('targetPhone').onclick = () => setTarget('phone');
 $('sectionPills').querySelectorAll('.pill').forEach((p) => {
   p.onclick = () => {
     clearTimeout(S.searchTimer);
+    S.searchTimer = null;
     if (searchAbort) searchAbort.abort();
-    const prevQ = S.search.trim();
+    const activeQ = S.search.trim();
+    S.userPickedSection = true;
     S.section = p.dataset.sec;
     S.selectedCat = '';
-    S.searchRes = null;
+    S.searchScopeOverride = null;
     S.guideRes = null;
     S.guideLoading = false;
     S.guideError = null;
     $('tabBrowse').scrollTop = 0;
-    if (S.section === 'guide') {
-      updateSectionPills();
-      if (prevQ.length >= 2) {
-        void runGuideSearch(prevQ);
-      } else {
-        renderBrowseResults();
-        $('searchInput').focus();
+    updateSectionPills();
+    scrollActivePillIntoView();
+
+    // Preserve active search query when switching sections (e.g. Films → Séries → Guide)
+    if (activeQ) {
+      if (S.section === 'guide') {
+        if (activeQ.length >= 2) void runGuideSearch(activeQ);
+        else renderBrowseResults();
+        return;
       }
+      triggerActiveSearch(activeQ);
       return;
     }
-    S.search = '';
-    $('searchInput').value = '';
-    $('searchClear').classList.remove('visible');
+
+    if (S.section === 'guide') {
+      renderBrowseResults();
+      $('searchInput').focus();
+      return;
+    }
     void loadSection(true);
   };
 });
@@ -2831,7 +3669,12 @@ $('sectionPills').querySelectorAll('.pill').forEach((p) => {
 $('refreshBannerBtn').onclick = () => {
   $('refreshBanner').classList.remove('show');
   $('tabBrowse').scrollTop = 0;
-  void loadSection(true);
+  const q = S.search.trim();
+  if (q) {
+    triggerActiveSearch(q);
+  } else {
+    void loadSection(true);
+  }
 };
 
 /* --- Tabbar, mini-player, HLS, VLC, Refresh & Power wiring --- */
@@ -3019,9 +3862,41 @@ $('brandReconnect').onclick = () => {
   };
 }
 
+/* --- Smart initial landing: Reprendre (if non-empty) → Bibliothèque (if non-empty) → Films --- */
+async function bootInitialSection() {
+  try {
+    const [resumeData, libData] = await Promise.all([
+      req('/api/resume').catch(() => null),
+      req('/api/library').catch(() => null)
+    ]);
+    if (resumeData) S.resume = resumeData;
+    if (libData) S.library = libData;
+    if (S.userPickedSection || S.search.trim()) return;
+    const hasResume = Boolean(resumeData && Array.isArray(resumeData.items) && resumeData.items.length > 0);
+    const hasLib = Boolean(libData && (libData.movies.length || libData.series.length || libData.others.length));
+    if (hasResume) {
+      S.section = 'resume';
+      updateSectionPills();
+      renderBrowseResults();
+      return;
+    }
+    if (hasLib) {
+      S.section = 'library';
+      updateSectionPills();
+      renderBrowseResults();
+      return;
+    }
+    S.section = 'movies';
+    void loadSection(true);
+  } catch {
+    if (!S.userPickedSection) void loadSection(true);
+  }
+}
+
 updateTargetUi();
+updateSectionPills();
 void loadState();
-void loadSection(true);
+void bootInitialSection();
 connectSse();
 renderPlayer();
 </script>

@@ -12,7 +12,7 @@ import type {
   SeriesStream
 } from '@shared/index'
 import { getDb } from './db'
-import { nameSearch } from './searchText'
+import { nameRelevanceOrder, nameSearch } from './searchText'
 
 interface CategoryRow {
   category_id: string
@@ -181,14 +181,16 @@ export function searchSeries(req: SearchSeriesRequest): Page<SeriesStream> {
       .get(...baseParams) as { n: number }
   ).n
 
+  const rel = nameRelevanceOrder('name', req.query)
+  const orderClause = rel ? `${rel.expr}, ${sortCol} ${dir}` : `${sortCol} ${dir}`
   const rows = db
     .prepare(
       `SELECT * FROM series
        WHERE ${match.clause} ${catClause}
-       ORDER BY ${sortCol} ${dir}
+       ORDER BY ${orderClause}
        LIMIT ? OFFSET ?`
     )
-    .all(...baseParams, pageSize, offset) as SeriesRow[]
+    .all(...baseParams, ...(rel?.params ?? []), pageSize, offset) as SeriesRow[]
 
   return { items: rows.map(mapSeries), page, pageSize, total }
 }

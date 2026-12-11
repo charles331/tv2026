@@ -9,6 +9,7 @@ import type { EpgEntry, GuideSearchHit } from '@shared/index'
 import { getDb } from './db'
 import { mapChannel, type ChannelRow } from './liveRepo'
 import { toFtsQuery } from './ftsQuery'
+import { nameSearch, normalizeForSearch } from './searchText'
 
 export interface GuideProgrammeRow {
   channel: string
@@ -72,48 +73,131 @@ export function upcomingCount(nowSecs: number): number {
 }
 
 /**
- * Programmes on air or upcoming whose title/description match `query`, in
- * start order, each with the user's channels carrying it.
+ * Programmes on air or upcoming whose title/description OR channel name match `query`,
+ * plus special prime-time shortcut `"ce soir"` (20:00–22:30 local time), in start order.
  */
 export function searchGuide(
   query: string,
   nowSecs: number,
   limit: number
 ): { hits: GuideSearchHit[]; truncated: boolean } {
-  const match = toFtsQuery(query)
-  if (!match) return { hits: [], truncated: false }
   const db = getDb()
-  const programmes = db
-    .prepare(
-      `SELECT p.id, p.epg_channel_id, p.start_secs, p.end_secs, p.title, p.description
-       FROM epg_fts f JOIN epg_programmes p ON p.id = f.rowid
-       WHERE epg_fts MATCH ? AND p.end_secs > ?
-       ORDER BY p.start_secs, p.title
-       LIMIT ?`
-    )
-    .all(match, nowSecs, limit + 1) as {
+  const normQ = normalizeForSearch(query)
+  if (!normQ) return { hits: [], truncated: false }
+
+  type ProgRow = {
     id: number
     epg_channel_id: string
     start_secs: number
     end_secs: number
     title: string
     description: string | null
-  }[]
-  const truncated = programmes.length > limit
-  const page = programmes.slice(0, limit)
+  }
 
   const channelsFor = db.prepare(
     `SELECT * FROM live_streams WHERE TRIM(epg_channel_id) = ?
      ORDER BY number IS NULL, number, name COLLATE NOCASE`
   )
   const cache = new Map<string, ChannelRow[]>()
-  const hits: GuideSearchHit[] = []
-  for (const p of page) {
-    let rows = cache.get(p.epg_channel_id)
+  const getChannels = (epgId: string): ChannelRow[] => {
+    let rows = cache.get(epgId)
     if (!rows) {
-      rows = channelsFor.all(p.epg_channel_id) as ChannelRow[]
-      cache.set(p.epg_channel_id, rows)
+      rows = channelsFor.all(epgId) as ChannelRow[]
+      cache.set(epgId, rows)
     }
+    return rows
+  }
+
+  // Special shortcut: "ce soir" → tonight's prime-time programmes (20:00–22:30 local time).
+  if (normQ === 'ce soir' || normQ === 'prime' || normQ === 'soiree') {
+    const now = new Date(nowSecs * 1000)
+    const primeStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 20, 0, 0)
+    const primeEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 22, 30, 0)
+    const winStart = Math.floor(primeStart.getTime() / 1000)
+    const winEnd = Math.floor(primeEnd.getTime() / 1000)
+    const rows = db
+      .prepare(
+        `SELECT p.id, p.epg_channel_id, p.start_secs, p.end_secs, p.title, p.description
+         FROM epg_programmes p
+         WHERE p.start_secs >= ? AND p.start_secs <= ? AND p.end_secs > ?
+           AND EXISTS (SELECT 1 FROM live_streams ls WHERE TRIM(ls.epg_channel_id) = p.epg_channel_id)
+         ORDER BY p.start_secs, p.title
+         LIMIT ?`
+      )
+      .all(winStart, winEnd, nowSecs, limit + 1) as ProgRow[]
+    const truncated = rows.length > limit
+    const hits: GuideSearchHit[] = []
+    for (const p of rows.slice(0, limit)) {
+      const chRows = getChannels(p.epg_channel_id)
+      if (chRows.length === 0) continue
+      hits.push({
+        title: p.title,
+        description: p.description,
+        startSecs: p.start_secs,
+        endSecs: p.end_secs,
+        channels: chRows.map(mapChannel)
+      })
+    }
+    return { hits, truncated }
+  }
+
+  const byId = new Map<number, ProgRow>()
+  let truncated = false
+
+  // 1. Match programmes by channel name (e.g. "TF1", "M6", "Arte", "Canal+").
+  const chMatch = nameSearch('name', query)
+  if (chMatch) {
+    const epgIds = (
+      db
+        .prepare(
+          `SELECT DISTINCT TRIM(epg_channel_id) AS epg_id
+           FROM live_streams
+           WHERE epg_channel_id IS NOT NULL AND TRIM(epg_channel_id) != '' AND ${chMatch.clause}
+           LIMIT 25`
+        )
+        .all(...chMatch.params) as { epg_id: string }[]
+    ).map((r) => r.epg_id)
+    if (epgIds.length > 0) {
+      const placeholders = epgIds.map(() => '?').join(', ')
+      const horizonSecs = nowSecs + 18 * 3600
+      const chProgs = db
+        .prepare(
+          `SELECT id, epg_channel_id, start_secs, end_secs, title, description
+           FROM epg_programmes
+           WHERE epg_channel_id IN (${placeholders}) AND end_secs > ? AND start_secs <= ?
+           ORDER BY start_secs, title
+           LIMIT ?`
+        )
+        .all(...epgIds, nowSecs, horizonSecs, limit + 1) as ProgRow[]
+      if (chProgs.length > limit) truncated = true
+      for (const p of chProgs.slice(0, limit)) byId.set(p.id, p)
+    }
+  }
+
+  // 2. Match programmes by FTS5 title & description.
+  const ftsMatch = toFtsQuery(query)
+  if (ftsMatch) {
+    const programmes = db
+      .prepare(
+        `SELECT p.id, p.epg_channel_id, p.start_secs, p.end_secs, p.title, p.description
+         FROM epg_fts f JOIN epg_programmes p ON p.id = f.rowid
+         WHERE epg_fts MATCH ? AND p.end_secs > ?
+         ORDER BY p.start_secs, p.title
+         LIMIT ?`
+      )
+      .all(ftsMatch, nowSecs, limit + 1) as ProgRow[]
+    if (programmes.length > limit) truncated = true
+    for (const p of programmes.slice(0, limit)) byId.set(p.id, p)
+  }
+
+  const merged = [...byId.values()].sort(
+    (a, b) => a.start_secs - b.start_secs || a.title.localeCompare(b.title)
+  )
+  if (merged.length > limit) truncated = true
+
+  const hits: GuideSearchHit[] = []
+  for (const p of merged.slice(0, limit)) {
+    const rows = getChannels(p.epg_channel_id)
     if (rows.length === 0) continue
     hits.push({
       title: p.title,
