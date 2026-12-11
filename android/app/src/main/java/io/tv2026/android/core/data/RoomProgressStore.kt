@@ -3,6 +3,7 @@ package io.tv2026.android.core.data
 import io.tv2026.android.core.db.MediaKind
 import io.tv2026.android.core.db.ProgressDao
 import io.tv2026.android.core.db.ProgressEntity
+import io.tv2026.android.core.db.WatchedEntity
 import io.tv2026.android.core.player.PlayKind
 import io.tv2026.android.core.player.PlayRequest
 import io.tv2026.android.core.player.ProgressStore
@@ -25,6 +26,7 @@ class RoomProgressStore(private val dao: ProgressDao) : ProgressStore {
         val kind = req.mediaKind() ?: return
         val finished = dao.get(kind, req.id)
         dao.delete(kind, req.id)
+        dao.upsertWatched(WatchedEntity(kind, req.id, req.parentId, System.currentTimeMillis()))
         // Watched to the end: earlier half-watched episodes of the series must not
         // come back in "Continuer à regarder".
         if (kind == MediaKind.EPISODE && req.parentId != null) {

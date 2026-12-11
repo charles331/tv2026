@@ -95,7 +95,15 @@ fun HomeScreen(onOpenMovie: (Long) -> Unit, onOpenSeries: (Long) -> Unit, onOpen
                         val key = "${item.kind}:${item.id}"
                         ContinueCard(
                             item,
-                            onPlay = { PlayerActivity.start(context, item.request()) },
+                            // Opens the page (the exact version watched, "Reprendre" ready, episodes
+                            // left…) rather than playing straight away.
+                            onPlay = {
+                                when {
+                                    item.kind == MediaKind.MOVIE -> onOpenMovie(item.id)
+                                    item.parentId != null -> onOpenSeries(item.parentId)
+                                    else -> PlayerActivity.start(context, item.request())
+                                }
+                            },
                             onRemove = {
                                 // Remote: move to the neighbouring card before this one disappears,
                                 // otherwise the focus falls back to the side menu.
@@ -174,7 +182,7 @@ private fun Hint(text: String) {
     Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** Poster with the progress bar; tap resumes, ✕ (or a long press) removes it from the list. */
+/** Poster with the progress bar; tap opens its page, ✕ (or a long press) removes it from the list. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () -> Unit, removeFocus: FocusRequester) {

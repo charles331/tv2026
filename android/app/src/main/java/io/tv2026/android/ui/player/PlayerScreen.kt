@@ -1,5 +1,7 @@
 package io.tv2026.android.ui.player
 
+import androidx.compose.material.icons.filled.SkipNext
+import io.tv2026.android.core.player.PlayRequest
 import io.tv2026.android.ui.common.tvFocus
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
@@ -88,6 +90,9 @@ fun PlayerScreen(
     inPip: Boolean,
     onClose: () -> Unit,
     onSwitchEngine: (PlayerKind) -> Unit,
+    /** Episode after this one (series only): shows "Épisode suivant". */
+    nextEpisode: PlayRequest? = null,
+    onNext: () -> Unit = {},
 ) {
     val ui by controller.state.collectAsStateWithLifecycle()
     val engineKind by engine.kind.collectAsStateWithLifecycle()
@@ -157,7 +162,7 @@ fun PlayerScreen(
             },
         )
 
-        StatusLayer(ui, controller, onClose)
+        StatusLayer(ui, controller, onClose, nextEpisode, onNext)
 
         AnimatedVisibility(controlsVisible, enter = fadeIn(), exit = fadeOut()) {
             Controls(
@@ -168,6 +173,8 @@ fun PlayerScreen(
                 onInteract = { interaction++ },
                 onTracks = { dialog = it },
                 engineKind = engineKind,
+                nextEpisode = nextEpisode,
+                onNext = onNext,
             )
         }
 
@@ -196,7 +203,7 @@ internal fun engineLabel(k: PlayerKind): String = when (k) {
 
 /** Spinner / reconnecting / error / ended, centred over the video. */
 @Composable
-private fun StatusLayer(ui: PlaybackUi, controller: PlaybackController, onClose: () -> Unit) {
+private fun StatusLayer(ui: PlaybackUi, controller: PlaybackController, onClose: () -> Unit, next: PlayRequest?, onNext: () -> Unit) {
     val e = ui.engine
     val busyText = when {
         ui.phase == Phase.WAITING_CONNECTION -> "Connexion au fournisseur…"
@@ -217,9 +224,19 @@ private fun StatusLayer(ui: PlaybackUi, controller: PlaybackController, onClose:
             }
             ui.phase == Phase.ENDED -> Panel {
                 Text("Lecture terminée", color = Color.White)
+                // End of an episode: "Épisode suivant" first, focused, so OK goes on.
+                val nextFocus = remember { FocusRequester() }
+                next?.let { n ->
+                    Text(n.subtitle ?: "", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodyMedium)
+                    LaunchedEffect(n) { runCatching { nextFocus.requestFocus() } }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (next != null) Button(onClick = onNext, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f).focusRequester(nextFocus)) {
+                        Icon(Icons.Default.SkipNext, null); Text("Épisode suivant")
+                    }
                     OutlinedButton(onClick = controller::retry, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Revoir") }
-                    Button(onClick = onClose, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Fermer") }
+                    if (next == null) Button(onClick = onClose, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Fermer") }
+                    else OutlinedButton(onClick = onClose, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Fermer") }
                 }
             }
             busyText != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -248,6 +265,8 @@ private fun Controls(
     onInteract: () -> Unit,
     onTracks: (TrackDialog) -> Unit,
     engineKind: PlayerKind,
+    nextEpisode: PlayRequest?,
+    onNext: () -> Unit,
 ) {
     val e = ui.engine
     val req = ui.request
@@ -311,6 +330,7 @@ private fun Controls(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (nextEpisode != null) TextIconButton(Icons.Default.SkipNext, "Épisode suivant") { onNext() }
                 TextIconButton(Icons.Default.Audiotrack, "Audio", enabled = e.audioTracks.size > 1) { onTracks(TrackDialog.AUDIO) }
                 TextIconButton(Icons.Default.Subtitles, "Sous-titres", enabled = e.subtitleTracks.isNotEmpty()) { onTracks(TrackDialog.SUBTITLES) }
                 TextIconButton(Icons.Default.AspectRatio, e.scale.label) { onTracks(TrackDialog.FORMAT) }

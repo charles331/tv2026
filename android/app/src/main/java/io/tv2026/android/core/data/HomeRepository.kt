@@ -32,7 +32,8 @@ data class ContinueItem(
     val durationMs: Long,
     private val ext: String,
     private val playTitle: String,
-    private val parentId: Long?,
+    /** Series of an episode: "en cours" opens its page. */
+    val parentId: Long?,
 ) {
     val progress: Float get() = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
 

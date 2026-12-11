@@ -27,6 +27,16 @@ data class ProgressEntity(
     val image: String? = null,
 )
 
+/** A film or episode watched to the end (≥ 95 %, or "next episode" near the end). */
+@Entity(tableName = "watched", primaryKeys = ["kind", "media_id"], indices = [androidx.room.Index("parent_id")])
+data class WatchedEntity(
+    val kind: MediaKind,
+    @ColumnInfo(name = "media_id") val mediaId: Long,
+    /** Series id of an episode. */
+    @ColumnInfo(name = "parent_id") val parentId: Long?,
+    @ColumnInfo(name = "watched_at") val watchedAt: Long,
+)
+
 @Dao
 abstract class ProgressDao {
     @Query("SELECT * FROM progress WHERE kind = :kind AND media_id = :id")
@@ -46,6 +56,13 @@ abstract class ProgressDao {
 
     @Query("DELETE FROM progress WHERE kind = :kind AND media_id = :id")
     abstract suspend fun delete(kind: MediaKind, id: Long)
+
+    @Upsert
+    abstract suspend fun upsertWatched(row: WatchedEntity)
+
+    /** Watched episodes of a series, most recent first. */
+    @Query("SELECT * FROM watched WHERE kind = 'EPISODE' AND parent_id = :seriesId ORDER BY watched_at DESC")
+    abstract fun observeWatchedEpisodes(seriesId: Long): Flow<List<WatchedEntity>>
 
     /** After an episode is finished: the older episodes of that series are done too. */
     @Query("DELETE FROM progress WHERE kind = 'EPISODE' AND parent_id = :seriesId AND updated_at <= :before")

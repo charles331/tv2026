@@ -34,3 +34,14 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_${table}_is_primary_$recent` ON `$table` (`is_primary`, `$recent`)")
     }
 }
+
+/** v7: films / episodes watched to the end (the ✓ on episodes, "Épisode suivant"). */
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `watched` (`kind` TEXT NOT NULL, `media_id` INTEGER NOT NULL, " +
+                "`parent_id` INTEGER, `watched_at` INTEGER NOT NULL, PRIMARY KEY(`kind`, `media_id`))",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_watched_parent_id` ON `watched` (`parent_id`)")
+    }
+}

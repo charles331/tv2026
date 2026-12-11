@@ -1,5 +1,9 @@
 package io.tv2026.android.ui.catalog
 
+import androidx.compose.material.icons.filled.CheckCircle
+import io.tv2026.android.core.data.playRequest
+import io.tv2026.android.core.data.episodeAfter
+import io.tv2026.android.core.data.episodesInOrder
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.focus.focusRequester
 import io.tv2026.android.ui.common.tvFocus
@@ -301,8 +305,51 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
     val progressDao = appContainer().database.progressDao()
     val progress by remember(info.seriesId) { progressDao.observeAll(MediaKind.EPISODE) }.collectAsStateWithLifecycle(emptyList())
     val resumeById = progress.associate { it.mediaId to it }
+    val watched by remember(info.seriesId) { progressDao.observeWatchedEpisodes(info.seriesId) }.collectAsStateWithLifecycle(emptyList())
+    val watchedIds = remember(watched) { watched.mapTo(HashSet()) { it.mediaId } }
+    val tv = io.tv2026.android.ui.common.LocalTvMode.current
+    // Where to pick up: the episode in progress (latest), else the one after the last watched,
+    // else the first. Its season is the one shown on arrival.
+    val ordered = remember(info) { info.episodesInOrder() }
+    val inProgress = progress.filter { it.parentId == info.seriesId && ordered.any { e -> e.episodeId == it.mediaId } }
+        .maxByOrNull { it.updatedAt }
+    val target = inProgress?.let { p -> ordered.first { it.episodeId == p.mediaId } }
+        ?: watched.firstOrNull()?.let { info.episodeAfter(it.mediaId) }
+        ?: ordered.firstOrNull()?.takeIf { watched.isEmpty() }
     var seasonIndex by rememberSaveable(info.seriesId) { mutableIntStateOf(0) }
+    var seasonChosen by rememberSaveable(info.seriesId) { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(target?.season) {
+        if (!seasonChosen && target != null) {
+            info.seasons.indexOfFirst { it.seasonNumber == target.season }.takeIf { it >= 0 }?.let { seasonIndex = it }
+            seasonChosen = true
+        }
+    }
     val season = info.seasons.getOrNull(seasonIndex)
+    val resumeRow: @Composable () -> Unit = {
+        target?.let { ep ->
+            val left = ordered.size - ordered.indexOf(ep)
+            val pos = resumeById[ep.episodeId]?.positionMs
+            val label = "S${ep.season} É${ep.episodeNum}"
+            val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+            if (tv) androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Button(
+                    onClick = { PlayerActivity.start(context, info.playRequest(ep)) },
+                    modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f).focusRequester(focus),
+                ) {
+                    Icon(Icons.Default.PlayArrow, null)
+                    Text(
+                        when {
+                            pos != null -> "Reprendre $label à ${formatTime(pos)}"
+                            watched.isNotEmpty() -> "Épisode suivant : $label"
+                            else -> "Lire $label"
+                        },
+                    )
+                }
+                Meta(listOf(ep.title, if (left > 1) "$left épisodes restants" else "Dernier épisode"))
+            }
+        }
+    }
     LazyColumn(modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -312,9 +359,12 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
                     Text(info.name, style = MaterialTheme.typography.titleLarge)
                     Meta(listOfNotNull(info.year?.toString(), info.genre, "${info.seasons.size} saison(s)"))
                     info.rating?.takeIf { it > 0 }?.let { Text("★ %.1f".format(it)) }
+                    // TV: beside the poster (as for films), so focusing it doesn't scroll the page.
+                    if (tv) { androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp)); resumeRow() }
                 }
             }
         }
+        if (!tv && target != null) item { resumeRow() }
         info.plot?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium) } }
         if (info.seasons.isEmpty()) {
             item { Meta(listOf("Aucun épisode disponible.")) }
@@ -338,15 +388,14 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
             items(season?.episodes ?: emptyList(), key = { it.episodeId }) { ep ->
                 Column(
                     Modifier.fillMaxWidth().tvFocus(zoom = 1f).clickable {
-                        PlayerActivity.start(
-                            context,
-                            PlayRequest(PlayKind.EPISODE, ep.episodeId, ep.containerExtension, info.name,
-                                "S${ep.season} É${ep.episodeNum} · ${ep.title}", parentId = info.seriesId, image = info.cover),
-                        )
+                        PlayerActivity.start(context, info.playRequest(ep))
                     },
                 ) {
+                    val seen = ep.episodeId in watchedIds
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
+                        // ✓ = watched to the end; ▶ otherwise.
+                        if (seen) Icon(Icons.Default.CheckCircle, "Vu", tint = MaterialTheme.colorScheme.primary)
+                        else Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
                         Text("${ep.episodeNum}. ${ep.title}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                         DownloadIconButton(rememberDownload(DownloadKind.EPISODE, ep.episodeId)) {
                             episodeRequest(info, ep)
@@ -356,6 +405,7 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
                         formatDuration(ep.durationSecs),
                         ep.containerExtension.uppercase(),
                         resumeById[ep.episodeId]?.let { "reprise à ${formatTime(it.positionMs)}" },
+                        if (seen) "vu" else null,
                     ))
                     ep.plot?.let { Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis) }
                     HorizontalDivider(Modifier.padding(top = 8.dp))

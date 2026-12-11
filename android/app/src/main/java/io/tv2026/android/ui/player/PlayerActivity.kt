@@ -1,5 +1,9 @@
 package io.tv2026.android.ui.player
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
+import io.tv2026.android.core.data.playRequest
+import io.tv2026.android.core.data.episodeAfter
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
@@ -38,7 +42,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-class PlayerViewModel(container: AppContainer, context: Context) : ViewModel() {
+class PlayerViewModel(private val container: AppContainer, context: Context) : ViewModel() {
     private val settings = container.settings
     val engine = SwitchableEngine(settings.player.value, viewModelScope) { kind ->
         when (kind) {
@@ -62,6 +66,27 @@ class PlayerViewModel(container: AppContainer, context: Context) : ViewModel() {
         scope = viewModelScope,
         persistScope = container.appScope,
     )
+
+    /**
+     * The episode after the one playing (next in the season, else first of the next season),
+     * for the "Épisode suivant" button; null for films, the last episode, or offline.
+     */
+    val nextEpisode = kotlinx.coroutines.flow.MutableStateFlow<PlayRequest?>(null)
+
+    init {
+        viewModelScope.launch {
+            controller.state.map { it.request }.distinctUntilChanged().collect { req ->
+                nextEpisode.value = null
+                val seriesId = req?.parentId?.takeIf { req.kind == PlayKind.EPISODE } ?: return@collect
+                nextEpisode.value = runCatching {
+                    val info = container.catalog.seriesInfo(seriesId)
+                    info.episodeAfter(req.id)?.let(info::playRequest)
+                }.getOrNull()
+            }
+        }
+    }
+
+    fun playNext() { nextEpisode.value?.let(controller::openNext) }
 
     /** Switches VLC ↔ ExoPlayer now, resuming at the same position; remembered as the default. */
     fun switchEngine(kind: PlayerKind) {
@@ -96,7 +121,11 @@ class PlayerActivity : ComponentActivity() {
         }
         setContent {
             Tv2026Theme {
-                PlayerScreen(vm.engine, vm.controller, inPip = inPip.value, onClose = ::finish, onSwitchEngine = vm::switchEngine)
+                val next by vm.nextEpisode.collectAsState()
+                PlayerScreen(
+                    vm.engine, vm.controller, inPip = inPip.value, onClose = ::finish, onSwitchEngine = vm::switchEngine,
+                    nextEpisode = next, onNext = vm::playNext,
+                )
             }
         }
         if (savedInstanceState == null) intent.toPlayRequest()?.let(vm.controller::open) ?: finish()

@@ -86,8 +86,16 @@ class PlaybackController(
     private var lastPositionMs = 0L
     private var lastDurationMs = 0L
 
-    fun open(req: PlayRequest) {
-        closeCurrent()
+    fun open(req: PlayRequest) = open(req, nextEpisode = false)
+
+    /**
+     * "Épisode suivant": like [open], but the episode being left counts as watched from
+     * [NEXT_WATCHED_RATIO] (people skip during the end credits, before the 95 % mark).
+     */
+    fun openNext(req: PlayRequest) = open(req, nextEpisode = true)
+
+    private fun open(req: PlayRequest, nextEpisode: Boolean) {
+        closeCurrent(watchedRatio = if (nextEpisode) NEXT_WATCHED_RATIO else WATCHED_RATIO)
         internal.value = PlaybackUi(request = req, phase = Phase.WAITING_CONNECTION)
         openJob = scope.launch {
             try {
@@ -161,14 +169,14 @@ class PlaybackController(
         internal.value = PlaybackUi()
     }
 
-    private fun closeCurrent() {
+    private fun closeCurrent(watchedRatio: Double = WATCHED_RATIO) {
         val req = internal.value.request
         openJob?.cancel(); watchJob?.cancel(); saveJob?.cancel()
         openJob = null; watchJob = null; saveJob = null
         if (req != null && !req.isLive && internal.value.phase != Phase.ENDED) {
             val pos = maxOf(lastPositionMs, engine.snapshot.value.positionMs)
             val dur = maxOf(lastDurationMs, engine.snapshot.value.durationMs)
-            persistScope.launch { saveOrClear(req, pos, dur) }
+            persistScope.launch { saveOrClear(req, pos, dur, watchedRatio) }
         }
         engine.stop()
         releaseLock()
@@ -245,9 +253,9 @@ class PlaybackController(
         token = null
     }
 
-    private suspend fun saveOrClear(req: PlayRequest, positionMs: Long, durationMs: Long) {
+    private suspend fun saveOrClear(req: PlayRequest, positionMs: Long, durationMs: Long, watchedRatio: Double = WATCHED_RATIO) {
         when {
-            durationMs > 0 && positionMs >= durationMs * WATCHED_RATIO -> progress.clear(req)
+            durationMs > 0 && positionMs >= durationMs * watchedRatio -> progress.clear(req)
             positionMs >= MIN_RESUME_MS -> progress.save(req, positionMs, durationMs)
         }
     }
@@ -259,5 +267,6 @@ class PlaybackController(
         const val SAVE_EVERY_MS = 10_000L
         const val MIN_RESUME_MS = 30_000L
         const val WATCHED_RATIO = 0.95
+        const val NEXT_WATCHED_RATIO = 0.85
     }
 }

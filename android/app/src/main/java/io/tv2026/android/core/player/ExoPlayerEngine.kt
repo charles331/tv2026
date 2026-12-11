@@ -123,7 +123,17 @@ class ExoPlayerEngine(context: Context) : PlayerEngine {
         val surface = SurfaceView(c)
         frame.addView(surface, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(frame, FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER))
-        val subtitles = SubtitleView(c).apply { setUserDefaultStyle(); setUserDefaultTextSize() }
+        // White text with a black outline, no box behind it: the system caption style (used
+        // before) is a black background on many TVs, which hides the picture.
+        val subtitles = SubtitleView(c).apply {
+            setStyle(
+                androidx.media3.ui.CaptionStyleCompat(
+                    android.graphics.Color.WHITE, android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT,
+                    androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE, android.graphics.Color.BLACK, null,
+                ),
+            )
+            setUserDefaultTextSize()
+        }
         root.addView(subtitles, FrameLayout.LayoutParams(MATCH, MATCH))
         root.tag = Views(frame, surface, subtitles)
         return root
