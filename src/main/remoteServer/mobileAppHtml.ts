@@ -193,8 +193,10 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   /* Compact 1-row Header with integrated Target Switcher */
   .header {
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    padding: calc(env(safe-area-inset-top) + 6px) 10px 6px; flex-shrink: 0;
+    padding: calc(env(safe-area-inset-top) + 6px) max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
+    flex-shrink: 0;
   }
+  body.hls-open .header { visibility: hidden; }
   .brand {
     display: flex; align-items: center; gap: 5px; font-weight: 800; font-size: 14.5px;
     letter-spacing: -0.02em; min-width: 0; min-height: 44px; padding: 0 4px; border-radius: 10px;
@@ -255,7 +257,8 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   .panels { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
   .panel {
     display: none; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain;
-    -webkit-overflow-scrolling: touch; padding: 2px 12px 14px;
+    -webkit-overflow-scrolling: touch;
+    padding: 2px max(12px, env(safe-area-inset-right)) 14px max(12px, env(safe-area-inset-left));
   }
   .panel.active { display: block; }
   .panel.panel-flex.active { display: flex; flex-direction: column; }
@@ -758,9 +761,19 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   .meta-line strong { color: #cbd5e1; }
   .row-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
 
-  /* Safari HLS Player Sheet */
+  /* Safari HLS Player Sheet (opaque cinema backdrop so header/logo never leaks at top) */
+  #hlsSheet { background: #000; }
+  #hlsSheet .sheet {
+    max-height: calc(100dvh - env(safe-area-inset-top));
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
   .hls-video-box { position: relative; margin-bottom: 8px; border-radius: 12px; overflow: hidden; background: #000; }
-  .hls-video { width: 100%; max-height: 35dvh; display: block; background: #000; }
+  .hls-video { width: 100%; max-height: 38dvh; display: block; background: #000; }
+  @media (orientation: landscape) and (max-height: 520px) {
+    #hlsSheet .sheet { max-height: 100dvh; border-radius: 0; }
+    .hls-video { max-height: 74dvh; }
+  }
   .hls-play-overlay {
     position: absolute; inset: 0; display: none; place-items: center;
     background: rgba(0,0,0,0.45);
@@ -956,6 +969,9 @@ export function renderMobileAppHtml(cspNonce?: string): string {
           <div class="hls-play-overlay" id="hlsPlayOverlay">
             <button type="button" id="hlsOverlayBtn">▶ Lancer la lecture</button>
           </div>
+        </div>
+        <div class="hls-jump-row" style="margin-top:0">
+          <button type="button" class="btn-sec" id="hlsFsBtn">⛶ Plein écran</button>
         </div>
         <div id="hlsSeekWrap" style="display:none">
           <div class="hls-seek-lbl"><span>Aller à un moment</span><span id="hlsTimeSummary">00:00 / 00:00</span></div>
@@ -3358,6 +3374,7 @@ function openSheet(id) {
   }
   $(id).classList.add('open');
   document.body.classList.add('sheet-open');
+  if (id === 'hlsSheet') document.body.classList.add('hls-open');
 }
 let ignoreNextPopstate = 0;
 function closeSheets(fromPopstate = false, keepHistory = false) {
@@ -3365,6 +3382,7 @@ function closeSheets(fromPopstate = false, keepHistory = false) {
   const hlsWasOpen = $('hlsSheet').classList.contains('open');
   SHEET_IDS.forEach((id) => $(id).classList.remove('open'));
   document.body.classList.remove('sheet-open');
+  document.body.classList.remove('hls-open');
   if (hlsWasOpen) stopHlsPlayback(true);
   S.pendingPower = null;
   $('pwrConfirm').style.display = 'none';
@@ -3715,6 +3733,18 @@ $('hlsOverlayBtn').onclick = () => {
   $('hlsPlayOverlay').classList.remove('show');
   $('hlsVideo').play().catch(() => {});
 };
+if ($('hlsFsBtn')) {
+  $('hlsFsBtn').onclick = () => {
+    const hv = $('hlsVideo');
+    if (!hv) return;
+    if (typeof hv.webkitEnterFullscreen === 'function') {
+      try { hv.webkitEnterFullscreen(); return; } catch {}
+    }
+    if (typeof hv.requestFullscreen === 'function') {
+      void hv.requestFullscreen().catch(() => {});
+    }
+  };
+}
 
 {
   const hv = $('hlsVideo');
