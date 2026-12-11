@@ -1,5 +1,7 @@
 package io.tv2026.android.ui.home
 
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 import io.tv2026.android.ui.common.LocalTvMode
 import io.tv2026.android.ui.common.tvFocus
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -69,6 +71,7 @@ fun HomeScreen(onOpenMovie: (Long) -> Unit, onOpenSeries: (Long) -> Unit, onOpen
 
     // At most every 12 h (the repository decides); quiet on failure, Réglages shows errors.
     LaunchedEffect(hasKey) { if (hasKey) home.refreshTrending() }
+    val removeFocus = remember { mutableMapOf<String, FocusRequester>() }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -84,10 +87,19 @@ fun HomeScreen(onOpenMovie: (Long) -> Unit, onOpenSeries: (Long) -> Unit, onOpen
             item(key = title) {
                 Row(title) {
                     items(list, key = { "${it.kind}:${it.id}" }) { item ->
+                        val key = "${item.kind}:${item.id}"
                         ContinueCard(
                             item,
                             onPlay = { PlayerActivity.start(context, item.request()) },
-                            onRemove = { scope.launch { home.removeContinue(item) } },
+                            onRemove = {
+                                // Remote: move to the neighbour's "Retirer" before this one disappears,
+                                // otherwise the focus falls back to the side menu.
+                                val i = list.indexOf(item)
+                                val next = list.getOrNull(i + 1) ?: list.getOrNull(i - 1)
+                                next?.let { removeFocus["${it.kind}:${it.id}"] }?.let { runCatching { it.requestFocus() } }
+                                scope.launch { home.removeContinue(item) }
+                            },
+                            removeFocus = removeFocus.getOrPut(key) { FocusRequester() },
                         )
                     }
                 }
@@ -155,9 +167,11 @@ private fun Hint(text: String) {
 /** Poster with the progress bar; tap resumes, ✕ (or a long press) removes it from the list. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () -> Unit) {
+private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () -> Unit, removeFocus: FocusRequester) {
     var menu by remember { mutableStateOf(false) }
-    Column(Modifier.width(posterWidth()).tvFocus().combinedClickable(onClick = onPlay, onLongClick = { menu = true })) {
+    val tv = LocalTvMode.current
+    Column(Modifier.width(posterWidth()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.tvFocus().combinedClickable(onClick = onPlay, onLongClick = { menu = true })) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
@@ -171,8 +185,9 @@ private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () ->
                 Icons.Default.PlayArrow, "Reprendre", tint = Color.White,
                 modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(50)).background(Color(0x99000000)).padding(6.dp),
             )
-            // Visible remove button (long press does the same).
-            IconButton(
+            // Visible remove button (long press does the same). On TV the remote can't
+            // reach a button inside the card: a separate one is shown below instead.
+            if (!tv) IconButton(
                 onClick = onRemove,
                 modifier = Modifier.align(Alignment.TopEnd).size(36.dp).tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f),
             ) {
@@ -196,6 +211,17 @@ private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () ->
             maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+    if (tv) {
+        androidx.compose.material3.OutlinedButton(
+            onClick = onRemove,
+            modifier = Modifier.fillMaxWidth().focusRequester(removeFocus).tvFocus(RoundedCornerShape(50), 1.05f),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            Icon(Icons.Default.Close, null, Modifier.size(16.dp))
+            Text(" Retirer", style = MaterialTheme.typography.labelMedium)
+        }
+    }
     }
 }
 

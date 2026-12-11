@@ -325,7 +325,18 @@ private fun SeekBar(positionMs: Long, durationMs: Long, onSeek: (Long) -> Unit, 
     var dragging by remember { mutableStateOf<Float?>(null) }
     // Remote: left/right move a target time (shown live); the seek happens once, on release.
     var keyTarget by remember { mutableStateOf<Long?>(null) }
-    val shown = dragging ?: keyTarget?.let { it.toFloat() / durationMs } ?: (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+    // After a seek, keep showing the requested time until the player gets there: otherwise
+    // the bar jumps back to the old position for a moment (the visible glitch).
+    var landing by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(positionMs) {
+        landing?.let { if (kotlin.math.abs(positionMs - it) < 3_000) landing = null }
+    }
+    LaunchedEffect(landing) {
+        if (landing != null) { delay(4_000); landing = null } // give up if the player never gets there
+    }
+    fun seek(to: Long) { landing = to; onSeek(to) }
+    val shown = dragging ?: keyTarget?.let { it.toFloat() / durationMs }
+        ?: landing?.let { it.toFloat() / durationMs } ?: (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
     Column {
         Slider(
             modifier = Modifier
@@ -340,14 +351,14 @@ private fun SeekBar(positionMs: Long, durationMs: Long, onSeek: (Long) -> Unit, 
                         keyTarget = ((keyTarget ?: positionMs) + dir * step).coerceIn(0L, durationMs)
                         onDrag()
                     } else if (e.type == KeyEventType.KeyUp) {
-                        keyTarget?.let(onSeek)
+                        keyTarget?.let { seek(it) }
                         keyTarget = null
                     }
                     true
                 },
             value = shown,
             onValueChange = { dragging = it; onDrag() },
-            onValueChangeFinished = { dragging?.let { onSeek((it * durationMs).toLong()) }; dragging = null },
+            onValueChangeFinished = { dragging?.let { seek((it * durationMs).toLong()) }; dragging = null },
         )
         Row {
             Text(formatTime((shown * durationMs).toLong()), color = Color.White, style = MaterialTheme.typography.labelMedium)
