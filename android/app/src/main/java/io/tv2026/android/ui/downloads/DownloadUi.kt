@@ -1,5 +1,6 @@
 package io.tv2026.android.ui.downloads
 
+import io.tv2026.android.ui.common.tvFocus
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -88,7 +89,7 @@ fun DownloadButton(row: DownloadEntity?, request: () -> DownloadRequest) {
                 actionable -> c.appScope.launch { c.downloads.resume(row.id) }
             }
         },
-        enabled = actionable,
+        enabled = actionable, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)
     ) {
         StateIcon(row)
         Text(downloadLabel(row))
@@ -107,7 +108,7 @@ fun DownloadIconButton(row: DownloadEntity?, request: () -> DownloadRequest) {
                 DownloadStatus.FAILED, DownloadStatus.PAUSED -> c.appScope.launch { c.downloads.resume(row.id) }
                 else -> Unit
             }
-        },
+        }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)
     ) { StateIcon(row) }
 }
 

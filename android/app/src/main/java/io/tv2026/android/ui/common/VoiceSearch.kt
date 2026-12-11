@@ -1,5 +1,6 @@
 package io.tv2026.android.ui.common
 
+import io.tv2026.android.ui.common.tvFocus
 import android.app.Activity
 import android.content.Intent
 import android.speech.RecognizerIntent
@@ -37,7 +38,7 @@ fun VoiceSearchButton(prompt: String, onResult: (String) -> Unit) {
             .putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         runCatching { launcher.launch(intent) }
-    }) {
+    }, modifier = androidx.compose.ui.Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) {
         Icon(Icons.Default.Mic, "Recherche vocale")
     }
 }

@@ -1,5 +1,7 @@
 package io.tv2026.android.ui.catalog
 
+import androidx.compose.ui.focus.focusRequester
+import io.tv2026.android.ui.common.tvFocus
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
@@ -104,7 +106,7 @@ private fun DetailScaffold(title: String, onBack: () -> Unit, content: @Composab
         topBar = {
             TopAppBar(
                 title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour") } },
+                navigationIcon = { IconButton(onClick = onBack, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour") } },
                 windowInsets = WindowInsets(0),
             )
         },
@@ -113,8 +115,12 @@ private fun DetailScaffold(title: String, onBack: () -> Unit, content: @Composab
 
 @Composable
 private fun PlayButtons(resumeMs: Long?, onPlay: () -> Unit, download: @Composable () -> Unit) {
+    // On TV the remote starts on "Lire": OK right away plays the film.
+    val tv = io.tv2026.android.ui.common.LocalTvMode.current
+    val playFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    if (tv) androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { playFocus.requestFocus() } }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = onPlay) {
+        Button(onClick = onPlay, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f).focusRequester(playFocus)) {
             Icon(Icons.Default.PlayArrow, null)
             Text(if (resumeMs != null) "Reprendre à ${formatTime(resumeMs)}" else "Lire")
         }
@@ -169,7 +175,7 @@ fun VersionPicker(options: List<VersionOption>, selected: Long, onSelect: (Long)
     ) {
         Text("Version :", style = MaterialTheme.typography.bodyMedium)
         // Takes the remaining width and truncates, so the count always stays visible.
-        OutlinedButton(onClick = { open = true }, modifier = Modifier.weight(1f, fill = false)) {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f).weight(1f, fill = false)) {
             Text(text(current, options[current]), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false))
             Icon(Icons.Default.ArrowDropDown, null)
@@ -182,14 +188,14 @@ fun VersionPicker(options: List<VersionOption>, selected: Long, onSelect: (Long)
         // to wrap, and 20+ copies scroll.
         AlertDialog(
             onDismissRequest = { open = false },
-            confirmButton = { TextButton(onClick = { open = false }) { Text("Fermer") } },
+            confirmButton = { TextButton(onClick = { open = false }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Fermer") } },
             title = { Text("Choisir la version") },
             text = {
                 LazyColumn {
                     itemsIndexed(options, key = { _, o -> o.id }) { i, o ->
                         val isCurrent = o.id == selected
                         Row(
-                            Modifier.fillMaxWidth()
+                            Modifier.fillMaxWidth().tvFocus(zoom = 1f)
                                 .clickable { open = false; onSelect(o.id) }
                                 .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -248,7 +254,7 @@ private fun MovieBody(info: VodInfo, modifier: Modifier) {
         info.cast?.let { item { Meta(listOf("Avec : $it")) } }
         info.trailer?.let { url ->
             item {
-                OutlinedButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }) {
+                OutlinedButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) {
                     Text("Bande-annonce")
                 }
             }
@@ -306,14 +312,14 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(info.seasons.size) { i ->
-                        FilterChip(i == seasonIndex, { seasonIndex = i }, { Text("Saison ${info.seasons[i].seasonNumber}") })
+                        FilterChip(i == seasonIndex, { seasonIndex = i }, { Text("Saison ${info.seasons[i].seasonNumber}") }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f))
                     }
                 }
             }
             season?.takeIf { it.episodes.isNotEmpty() }?.let { s ->
                 item {
                     val enqueue = rememberEnqueue()
-                    OutlinedButton(onClick = { s.episodes.forEach { enqueue(episodeRequest(info, it)) } }) {
+                    OutlinedButton(onClick = { s.episodes.forEach { enqueue(episodeRequest(info, it)) } }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) {
                         Icon(Icons.Default.Download, null)
                         Text("Télécharger la saison ${s.seasonNumber} (${s.episodes.size})")
                     }
@@ -321,7 +327,7 @@ private fun SeriesBody(info: SeriesInfo, modifier: Modifier) {
             }
             items(season?.episodes ?: emptyList(), key = { it.episodeId }) { ep ->
                 Column(
-                    Modifier.fillMaxWidth().clickable {
+                    Modifier.fillMaxWidth().tvFocus(zoom = 1f).clickable {
                         PlayerActivity.start(
                             context,
                             PlayRequest(PlayKind.EPISODE, ep.episodeId, ep.containerExtension, info.name,

@@ -1,5 +1,9 @@
 package io.tv2026.android.ui.live
 
+import io.tv2026.android.ui.common.rememberTvField
+import io.tv2026.android.ui.common.tvTextField
+import io.tv2026.android.ui.common.tvKeyboard
+import io.tv2026.android.ui.common.tvFocus
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -104,24 +108,32 @@ fun LiveScreen() {
     }
 
     Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            search, { vm.search.value = it },
+        val searchField = rememberTvField()
+        val tv = io.tv2026.android.ui.common.LocalTvMode.current
+        val searchActions: @androidx.compose.runtime.Composable () -> Unit = {
+            if (search.isNotEmpty()) androidx.compose.material3.IconButton(onClick = { vm.search.value = "" }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) {
+                Icon(Icons.Default.Clear, "Effacer")
+            }
+            VoiceSearchButton("Quelle chaîne ?") { vm.search.value = it }
+        }
+        androidx.compose.foundation.layout.Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            singleLine = true, placeholder = { Text("Rechercher une chaîne") },
-            leadingIcon = { Icon(Icons.Default.Search, null) },
-            trailingIcon = {
-                androidx.compose.foundation.layout.Row {
-                    if (search.isNotEmpty()) androidx.compose.material3.IconButton(onClick = { vm.search.value = "" }) {
-                        Icon(Icons.Default.Clear, "Effacer")
-                    }
-                    VoiceSearchButton("Quelle chaîne ?") { vm.search.value = it }
-                }
-            },
-        )
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                search, { vm.search.value = it },
+                Modifier.weight(1f).tvTextField(searchField), readOnly = searchField.readOnly,
+                singleLine = true, keyboardOptions = tvKeyboard(), placeholder = { Text("Rechercher une chaîne") },
+                leadingIcon = { Icon(Icons.Default.Search, null) },
+                // On TV the buttons sit next to the field, where the remote can reach them.
+                trailingIcon = if (tv) null else ({ androidx.compose.foundation.layout.Row { searchActions() } }),
+            )
+            if (tv) searchActions()
+        }
         LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { FilterChip(selected == null, { vm.category.value = null }, { Text("Tout") }) }
+            item { FilterChip(selected == null, { vm.category.value = null }, { Text("Tout") }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f)) }
             items(categories, key = { it.categoryId }) { c ->
-                FilterChip(selected == c.categoryId, { vm.category.value = c.categoryId }, { Text(c.categoryName) })
+                FilterChip(selected == c.categoryId, { vm.category.value = c.categoryId }, { Text(c.categoryName) }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f))
             }
         }
         if (total == 0) {
@@ -143,7 +155,7 @@ fun LiveScreen() {
 @Composable
 private fun ChannelRow(ch: LiveStreamEntity, onWatch: () -> Unit, onInfo: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onWatch).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().tvFocus(zoom = 1f).clickable(onClick = onWatch).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
@@ -154,7 +166,7 @@ private fun ChannelRow(ch: LiveStreamEntity, onWatch: () -> Unit, onInfo: () -> 
             ch.number?.let { Text("Chaîne $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         if (ch.hasArchive) Text("Replay", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-        IconButton(onClick = onInfo) { Icon(Icons.Default.Info, "Programme") }
+        IconButton(onClick = onInfo, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) { Icon(Icons.Default.Info, "Programme") }
     }
 }
 
@@ -168,8 +180,8 @@ private fun EpgDialog(ch: LiveStreamEntity, vm: LiveViewModel, onWatch: () -> Un
     val time = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onWatch) { Text("Regarder") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Fermer") } },
+        confirmButton = { TextButton(onClick = onWatch, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Regarder") } },
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Fermer") } },
         title = { Text(ch.name) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

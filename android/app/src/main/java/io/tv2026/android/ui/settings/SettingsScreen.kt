@@ -1,5 +1,9 @@
 package io.tv2026.android.ui.settings
 
+import io.tv2026.android.ui.common.rememberTvField
+import io.tv2026.android.ui.common.tvTextField
+import io.tv2026.android.ui.common.tvKeyboard
+import io.tv2026.android.ui.common.tvFocus
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -134,20 +138,23 @@ fun SettingsScreen() {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Fournisseur Xtream Codes", style = MaterialTheme.typography.titleMedium)
+                val urlField = rememberTvField()
                 OutlinedTextField(
-                    baseUrl, { baseUrl = it }, Modifier.fillMaxWidth(),
+                    baseUrl, { baseUrl = it }, Modifier.fillMaxWidth().tvTextField(urlField), readOnly = urlField.readOnly,
                     label = { Text("URL du serveur (ex. http://panel.exemple:8080)") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), enabled = !busy,
+                    keyboardOptions = tvKeyboard(KeyboardOptions(keyboardType = KeyboardType.Uri)), enabled = !busy,
                 )
+                val userField = rememberTvField()
                 OutlinedTextField(
-                    username, { username = it }, Modifier.fillMaxWidth(),
-                    label = { Text("Nom d'utilisateur") }, singleLine = true, enabled = !busy,
+                    username, { username = it }, Modifier.fillMaxWidth().tvTextField(userField), readOnly = userField.readOnly,
+                    label = { Text("Nom d'utilisateur") }, singleLine = true, keyboardOptions = tvKeyboard(), enabled = !busy,
                 )
+                val passField = rememberTvField()
                 OutlinedTextField(
-                    password, { password = it }, Modifier.fillMaxWidth(),
+                    password, { password = it }, Modifier.fillMaxWidth().tvTextField(passField), readOnly = passField.readOnly,
                     label = { Text("Mot de passe") },
                     singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), enabled = !busy,
+                    keyboardOptions = tvKeyboard(KeyboardOptions(keyboardType = KeyboardType.Password)), enabled = !busy,
                 )
                 Text(
                     "Le mot de passe est chiffré sur l'appareil (Android Keystore).",
@@ -155,11 +162,11 @@ fun SettingsScreen() {
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val canSave = baseUrl.isNotBlank() && username.isNotBlank() && password.isNotEmpty()
-                    Button(onClick = { vm.save(baseUrl, username, password); password = "" }, enabled = !busy && canSave) {
+                    Button(onClick = { vm.save(baseUrl, username, password); password = "" }, enabled = !busy && canSave, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) {
                         Text("Enregistrer et tester")
                     }
                     if (creds.configured) {
-                        OutlinedButton(onClick = vm::test, enabled = !busy) { Text("Tester") }
+                        OutlinedButton(onClick = vm::test, enabled = !busy, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Tester") }
                     }
                 }
             }
@@ -188,13 +195,14 @@ fun SettingsScreen() {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Catalogue local", style = MaterialTheme.typography.titleMedium)
                     Text("$vod films · $series séries · $live chaînes")
-                    Button(onClick = vm::refreshAll, enabled = !busy) { Text("Tout mettre à jour") }
+                    Button(onClick = vm::refreshAll, enabled = !busy, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Tout mettre à jour") }
                 }
             }
             PlayerSettingsCard()
+            DisplaySettingsCard()
             TmdbSettingsCard()
             DownloadSettingsCard()
-            TextButton(onClick = vm::signOut, enabled = !busy) {
+            TextButton(onClick = vm::signOut, enabled = !busy, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) {
                 Text("Supprimer les identifiants", color = MaterialTheme.colorScheme.error)
             }
         }
@@ -233,17 +241,18 @@ private fun TmdbSettingsCard() {
                             message = home.refreshTrending(force = true).fold({ "Tendances mises à jour." }, { it.message })
                             busy = false
                         }
-                    }) { Text("Actualiser") }
-                    TextButton(enabled = !busy, onClick = { scope.launch { home.clearTmdbKey(); message = null } }) {
+                    }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Actualiser") }
+                    TextButton(enabled = !busy, onClick = { scope.launch { home.clearTmdbKey(); message = null } }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) {
                         Text("Supprimer la clé", color = MaterialTheme.colorScheme.error)
                     }
                 }
             } else {
+                val keyField = rememberTvField()
                 OutlinedTextField(
                     value = key, onValueChange = { key = it }, singleLine = true,
                     label = { Text("Clé API TMDB") },
                     visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().tvTextField(keyField), readOnly = keyField.readOnly, keyboardOptions = tvKeyboard(),
                 )
                 Button(enabled = !busy && key.isNotBlank(), onClick = {
                     busy = true; message = null
@@ -254,9 +263,33 @@ private fun TmdbSettingsCard() {
                         )
                         busy = false
                     }
-                }) { Text(if (busy) "Vérification…" else "Enregistrer") }
+                }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text(if (busy) "Vérification…" else "Enregistrer") }
             }
             message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
+
+@Composable
+private fun DisplaySettingsCard() {
+    val settings = appContainer().settings
+    val current by settings.uiMode.collectAsStateWithLifecycle()
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Affichage", style = MaterialTheme.typography.titleMedium)
+            io.tv2026.android.core.settings.UiMode.entries.forEach { m ->
+                androidx.compose.foundation.layout.Row(
+                    Modifier.fillMaxWidth().tvFocus(zoom = 1f).selectable(m == current) { settings.setUiMode(m) },
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    androidx.compose.material3.RadioButton(m == current, onClick = { settings.setUiMode(m) })
+                    Text(m.label)
+                }
+            }
+            Text(
+                "Automatique : menu latéral et grandes affiches sur Android TV, onglets en bas sur téléphone.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -270,7 +303,7 @@ private fun PlayerSettingsCard() {
             Text("Lecteur vidéo", style = MaterialTheme.typography.titleMedium)
             io.tv2026.android.core.player.PlayerKind.entries.forEach { k ->
                 androidx.compose.foundation.layout.Row(
-                    Modifier.fillMaxWidth().selectable(k == current) { settings.setPlayer(k) },
+                    Modifier.fillMaxWidth().tvFocus(zoom = 1f).selectable(k == current) { settings.setPlayer(k) },
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                 ) {
                     androidx.compose.material3.RadioButton(k == current, onClick = { settings.setPlayer(k) })

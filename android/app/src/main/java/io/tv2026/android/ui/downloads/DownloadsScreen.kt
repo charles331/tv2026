@@ -1,5 +1,6 @@
 package io.tv2026.android.ui.downloads
 
+import io.tv2026.android.ui.common.tvFocus
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -95,12 +96,12 @@ fun DownloadsScreen() {
                 val i = active.indexOf(row)
                 DownloadRow(row, status, onDelete = { confirmDelete = row }) {
                     if (row.status == DownloadStatus.PAUSED || row.status == DownloadStatus.FAILED) {
-                        IconButton({ c.appScope.launch { c.downloads.resume(row.id) } }) { Icon(Icons.Default.Refresh, "Reprendre") }
+                        IconButton({ c.appScope.launch { c.downloads.resume(row.id) } }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) { Icon(Icons.Default.Refresh, "Reprendre") }
                     } else {
-                        IconButton({ c.appScope.launch { c.downloads.pause(row.id) } }) { Icon(Icons.Default.Pause, "Pause") }
+                        IconButton({ c.appScope.launch { c.downloads.pause(row.id) } }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) { Icon(Icons.Default.Pause, "Pause") }
                     }
-                    if (i > 0) IconButton({ c.appScope.launch { c.downloads.moveUp(row.id) } }) { Icon(Icons.Default.KeyboardArrowUp, "Monter") }
-                    if (i < active.lastIndex) IconButton({ c.appScope.launch { c.downloads.moveDown(row.id) } }) { Icon(Icons.Default.KeyboardArrowDown, "Descendre") }
+                    if (i > 0) IconButton({ c.appScope.launch { c.downloads.moveUp(row.id) } }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) { Icon(Icons.Default.KeyboardArrowUp, "Monter") }
+                    if (i < active.lastIndex) IconButton({ c.appScope.launch { c.downloads.moveDown(row.id) } }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) { Icon(Icons.Default.KeyboardArrowDown, "Descendre") }
                 }
             }
         }
@@ -108,7 +109,7 @@ fun DownloadsScreen() {
             item { Section("Téléchargés (${done.size})") }
             items(done, key = { it.id }) { row ->
                 DownloadRow(row, status, onDelete = { confirmDelete = row }, onClick = { play(context, row) }) {
-                    IconButton({ play(context, row) }) { Icon(Icons.Default.PlayArrow, "Lire") }
+                    IconButton({ play(context, row) }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) { Icon(Icons.Default.PlayArrow, "Lire") }
                 }
             }
         }
@@ -128,9 +129,9 @@ fun DownloadsScreen() {
                 )
             },
             confirmButton = {
-                TextButton({ c.appScope.launch { c.downloads.delete(row.id) }; confirmDelete = null }) { Text("Supprimer") }
+                TextButton({ c.appScope.launch { c.downloads.delete(row.id) }; confirmDelete = null }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Supprimer") }
             },
-            dismissButton = { TextButton({ confirmDelete = null }) { Text("Annuler") } },
+            dismissButton = { TextButton({ confirmDelete = null }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Annuler") } },
         )
     }
 }
@@ -174,7 +175,7 @@ private fun DownloadRow(
     onClick: (() -> Unit)? = null,
     actions: @Composable () -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth().let { if (onClick != null) it.clickable(onClick = onClick) else it }) {
+    Card(Modifier.fillMaxWidth().tvFocus(RoundedCornerShape(12.dp), zoom = 1f).let { if (onClick != null) it.clickable(onClick = onClick) else it }) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(48.dp).height(72.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                 row.image?.let { AsyncImage(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
@@ -198,7 +199,7 @@ private fun DownloadRow(
                 }
             }
             actions()
-            IconButton(onDelete) { Icon(Icons.Default.Delete, "Supprimer") }
+            IconButton(onDelete, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) { Icon(Icons.Default.Delete, "Supprimer") }
         }
     }
 }

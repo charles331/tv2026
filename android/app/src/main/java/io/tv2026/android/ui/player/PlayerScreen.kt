@@ -1,5 +1,6 @@
 package io.tv2026.android.ui.player
 
+import io.tv2026.android.ui.common.tvFocus
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -210,15 +211,15 @@ private fun StatusLayer(ui: PlaybackUi, controller: PlaybackController, onClose:
             ui.phase == Phase.FAILED -> Panel {
                 Text(ui.message ?: "Lecture impossible.", color = Color.White)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = controller::retry) { Text("Réessayer") }
-                    OutlinedButton(onClick = onClose) { Text("Fermer") }
+                    Button(onClick = controller::retry, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Réessayer") }
+                    OutlinedButton(onClick = onClose, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Fermer") }
                 }
             }
             ui.phase == Phase.ENDED -> Panel {
                 Text("Lecture terminée", color = Color.White)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = controller::retry) { Text("Revoir") }
-                    Button(onClick = onClose) { Text("Fermer") }
+                    OutlinedButton(onClick = controller::retry, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Revoir") }
+                    Button(onClick = onClose, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Fermer") }
                 }
             }
             busyText != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -260,7 +261,7 @@ private fun Controls(
                 .safeDrawingPadding().padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Fermer", tint = Color.White) }
+            IconButton(onClick = onClose, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Fermer", tint = Color.White) }
             Column(Modifier.weight(1f)) {
                 Text(req?.title ?: "", color = Color.White, style = MaterialTheme.typography.titleMedium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -278,20 +279,20 @@ private fun Controls(
         Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(32.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (canSeek) {
-                IconButton(onClick = { controller.seekBy(-10_000); onInteract() }) {
+                IconButton(onClick = { controller.seekBy(-10_000); onInteract() }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) {
                     Icon(Icons.Default.Replay10, "Reculer de 10 s", tint = Color.White, modifier = Modifier.size(40.dp))
                 }
             }
             IconButton(
                 onClick = { controller.togglePause(); onInteract() },
-                modifier = Modifier.size(72.dp).focusRequester(playFocus),
+                modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f).size(72.dp).focusRequester(playFocus),
             ) {
                 val playing = e.state == EngineState.PLAYING || e.state == EngineState.BUFFERING
                 Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                     if (playing) "Pause" else "Lecture", tint = Color.White, modifier = Modifier.size(56.dp))
             }
             if (canSeek) {
-                IconButton(onClick = { controller.seekBy(30_000); onInteract() }) {
+                IconButton(onClick = { controller.seekBy(30_000); onInteract() }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) {
                     Icon(Icons.Default.Forward30, "Avancer de 30 s", tint = Color.White, modifier = Modifier.size(40.dp))
                 }
             }
@@ -340,7 +341,7 @@ private fun SeekBar(positionMs: Long, durationMs: Long, onSeek: (Long) -> Unit, 
 
 @Composable
 private fun TextIconButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    TextButton(onClick = onClick, enabled = enabled) {
+    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.tvFocus(RoundedCornerShape(20.dp))) {
         Icon(icon, null, tint = if (enabled) Color.White else Color.Gray)
         Spacer(Modifier.width(6.dp))
         Text(label, color = if (enabled) Color.White else Color.Gray)
@@ -358,7 +359,7 @@ private fun ResumeChip(ui: PlaybackUi, controller: PlaybackController) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Reprise à ${formatTime(ui.resumedFromMs)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { controller.restart(); visible = false }) { Text("Recommencer") }
+            TextButton(onClick = { controller.restart(); visible = false }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Recommencer") }
         }
     }
 }
@@ -379,13 +380,13 @@ private fun TrackPicker(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } },
+        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Fermer") } },
         title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 options.forEach { t ->
                     Row(
-                        Modifier.fillMaxWidth().selectable(t.id == selected) { onPick(t.id) }.padding(vertical = 4.dp),
+                        Modifier.fillMaxWidth().tvFocus(zoom = 1f).selectable(t.id == selected) { onPick(t.id) }.padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(t.id == selected, onClick = { onPick(t.id) })

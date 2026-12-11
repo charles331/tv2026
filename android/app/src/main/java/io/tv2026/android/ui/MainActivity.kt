@@ -1,5 +1,7 @@
 package io.tv2026.android.ui
 
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.focusRequester
 import android.content.Intent
 import android.os.Bundle
 import androidx.lifecycle.lifecycleScope
@@ -15,6 +17,26 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import io.tv2026.android.ui.common.LocalTvMode
+import io.tv2026.android.ui.common.tvFocus
+import io.tv2026.android.ui.common.useTvLayout
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
@@ -89,6 +111,7 @@ private enum class Tab(val route: String, val label: String, val icon: ImageVect
     SETTINGS("settings", "Réglages", Icons.Default.Settings),
 }
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun AppRoot(openRequest: MutableState<String?>) {
     val nav = rememberNavController()
@@ -105,29 +128,30 @@ private fun AppRoot(openRequest: MutableState<String?>) {
     val dest = backStack?.destination
     val onTab = Tab.entries.any { t -> dest?.hierarchy?.any { it.route == t.route } == true }
 
-    Scaffold(
-        bottomBar = {
-            if (onTab) {
-                NavigationBar {
-                    Tab.entries.forEach { tab ->
-                        NavigationBarItem(
-                            selected = dest?.hierarchy?.any { it.route == tab.route } == true,
-                            onClick = {
-                                nav.navigate(tab.route) {
-                                    popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = { Icon(tab.icon, null) },
-                            label = { Text(tab.label, maxLines = 1, softWrap = false) },
-                        )
-                    }
-                }
-            }
-        },
-    ) { padding ->
-        NavHost(nav, startDestination = start, modifier = Modifier.padding(padding)) {
+    val uiMode by appContainer().settings.uiMode.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val tv = remember(uiMode) { useTvLayout(uiMode, context) }
+    fun isCurrent(tab: Tab) = dest?.hierarchy?.any { it.route == tab.route } == true
+    val currentTab = Tab.entries.firstOrNull { isCurrent(it) }
+    // TV: after a tab change, the focus goes to that tab in the menu (instead of
+    // falling back to the first item when the old page disappears). Coming back
+    // from a detail page keeps the focus where Compose restores it (the poster).
+    val tabFocus = remember { Tab.entries.associateWith { FocusRequester() } }
+    var lastTab by remember { mutableStateOf<Tab?>(null) }
+    LaunchedEffect(currentTab, onTab) {
+        val previous = lastTab
+        if (onTab) lastTab = currentTab
+        if (tv && onTab && previous != null && previous != currentTab && currentTab != null) {
+            runCatching { tabFocus.getValue(currentTab).requestFocus() }
+        }
+    }
+    fun goTo(tab: Tab) = nav.navigate(tab.route) {
+        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
+    val host: @Composable (Modifier) -> Unit = { m ->
+        NavHost(nav, startDestination = start, modifier = m) {
             composable(Tab.HOME.route) {
                 HomeScreen(
                     onOpenMovie = { id -> nav.navigate("movie/$id") },
@@ -152,6 +176,62 @@ private fun AppRoot(openRequest: MutableState<String?>) {
             composable("show/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
                 SeriesDetailScreen(it.arguments!!.getLong("id")) { nav.popBackStack() }
             }
+        }
+    }
+
+    CompositionLocalProvider(LocalTvMode provides tv) {
+        if (tv) {
+            // TV: side menu, and margins so the TV's overscan doesn't crop anything.
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Row(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 18.dp)) {
+                    if (onTab) {
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            // The menu is left only towards the page.
+                            modifier = Modifier.focusProperties {
+                                exit = { if (it == FocusDirection.Right) FocusRequester.Default else FocusRequester.Cancel }
+                                // Coming from the page, land on the current tab.
+                                enter = { currentTab?.let(tabFocus::getValue) ?: FocusRequester.Default }
+                            }.focusGroup(),
+                        ) {
+                            Spacer(Modifier.weight(1f))
+                            Tab.entries.forEach { tab ->
+                                NavigationRailItem(
+                                    selected = isCurrent(tab),
+                                    onClick = { goTo(tab) },
+                                    icon = { Icon(tab.icon, null) },
+                                    label = { Text(tab.label, maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.focusRequester(tabFocus.getValue(tab)).tvFocus(RoundedCornerShape(16.dp), inside = true),
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                    // From the page, only "left" goes to the menu (not the ends of a list).
+                    host(
+                        Modifier.weight(1f).fillMaxHeight().focusProperties {
+                            exit = { if (it == FocusDirection.Left) FocusRequester.Default else FocusRequester.Cancel }
+                        }.focusGroup(),
+                    )
+                }
+            }
+        } else {
+            Scaffold(
+                bottomBar = {
+                    if (onTab) {
+                        NavigationBar {
+                            Tab.entries.forEach { tab ->
+                                NavigationBarItem(
+                                    selected = isCurrent(tab),
+                                    onClick = { goTo(tab) },
+                                    icon = { Icon(tab.icon, null) },
+                                    label = { Text(tab.label, maxLines = 1, softWrap = false) },
+                                )
+                            }
+                        }
+                    }
+                },
+            ) { padding -> host(Modifier.padding(padding)) }
         }
     }
 }

@@ -30,8 +30,26 @@ class AppSettings(context: Context) {
         _player.value = value
     }
 
+    private val _uiMode = MutableStateFlow(
+        prefs.getString(K_UI_MODE, null)?.let { runCatching { UiMode.valueOf(it) }.getOrNull() } ?: UiMode.AUTO,
+    )
+    /** Phone or TV layout; AUTO follows the device. */
+    val uiMode: StateFlow<UiMode> = _uiMode.asStateFlow()
+
+    fun setUiMode(value: UiMode) {
+        prefs.edit().putString(K_UI_MODE, value.name).apply()
+        _uiMode.value = value
+    }
+
     private companion object {
         const val K_WIFI_ONLY = "downloads.wifiOnly"
         const val K_PLAYER = "player.engine"
+        const val K_UI_MODE = "ui.mode"
     }
+}
+
+enum class UiMode(val label: String) {
+    AUTO("Automatique"),
+    PHONE("Téléphone"),
+    TV("TV (télécommande)"),
 }

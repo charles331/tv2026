@@ -1,5 +1,7 @@
 package io.tv2026.android.ui.home
 
+import io.tv2026.android.ui.common.LocalTvMode
+import io.tv2026.android.ui.common.tvFocus
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -95,7 +97,7 @@ fun HomeScreen(onOpenMovie: (Long) -> Unit, onOpenSeries: (Long) -> Unit, onOpen
             item {
                 Row("Tendances films") {
                     items(movies, key = { it.streamId }) { v ->
-                        Box(Modifier.width(POSTER_WIDTH)) {
+                        Box(Modifier.width(posterWidth())) {
                             PosterCard(PosterItem(v.streamId, v.displayName.ifEmpty { v.name }, v.streamIcon, v.rating, v.year, v.versionCount)) {
                                 onOpenMovie(v.streamId)
                             }
@@ -108,7 +110,7 @@ fun HomeScreen(onOpenMovie: (Long) -> Unit, onOpenSeries: (Long) -> Unit, onOpen
             item {
                 Row("Tendances séries") {
                     items(shows, key = { it.seriesId }) { s ->
-                        Box(Modifier.width(POSTER_WIDTH)) {
+                        Box(Modifier.width(posterWidth())) {
                             PosterCard(PosterItem(s.seriesId, s.displayName.ifEmpty { s.name }, s.cover, s.rating, s.year, s.versionCount)) {
                                 onOpenSeries(s.seriesId)
                             }
@@ -124,7 +126,7 @@ fun HomeScreen(onOpenMovie: (Long) -> Unit, onOpenSeries: (Long) -> Unit, onOpen
                 if (resume.isEmpty()) Hint("Les films et séries commencés apparaîtront ici, pour reprendre où vous en étiez.")
                 if (!hasKey) {
                     Hint("Pour voir les films et séries tendance de la semaine, ajoutez une clé TMDB (gratuite) dans les Réglages.")
-                    TextButton(onClick = onOpenSettings) { Text("Ouvrir les Réglages") }
+                    TextButton(onClick = onOpenSettings, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Ouvrir les Réglages") }
                 } else if (movies.isEmpty() && shows.isEmpty()) {
                     Hint("Aucune tendance de la semaine trouvée dans votre catalogue. Lancez « Tout mettre à jour » dans les Réglages si ce n'est pas fait.")
                 }
@@ -155,7 +157,7 @@ private fun Hint(text: String) {
 @Composable
 private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    Column(Modifier.width(POSTER_WIDTH).combinedClickable(onClick = onPlay, onLongClick = { menu = true })) {
+    Column(Modifier.width(posterWidth()).tvFocus().combinedClickable(onClick = onPlay, onLongClick = { menu = true })) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
@@ -172,7 +174,7 @@ private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () ->
             // Visible remove button (long press does the same).
             IconButton(
                 onClick = onRemove,
-                modifier = Modifier.align(Alignment.TopEnd).size(36.dp),
+                modifier = Modifier.align(Alignment.TopEnd).size(36.dp).tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f),
             ) {
                 Icon(
                     Icons.Default.Close, "Retirer de la liste", tint = Color.White,
@@ -197,4 +199,5 @@ private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () ->
     }
 }
 
-private val POSTER_WIDTH = 120.dp
+@Composable
+private fun posterWidth() = if (LocalTvMode.current) 150.dp else 120.dp

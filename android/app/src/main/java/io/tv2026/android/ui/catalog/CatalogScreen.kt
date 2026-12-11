@@ -1,5 +1,10 @@
 package io.tv2026.android.ui.catalog
 
+import io.tv2026.android.ui.common.rememberTvField
+import io.tv2026.android.ui.common.tvTextField
+import io.tv2026.android.ui.common.tvKeyboard
+import io.tv2026.android.ui.common.LocalTvMode
+import io.tv2026.android.ui.common.tvFocus
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -115,36 +120,39 @@ fun CatalogScreen(kind: CatalogKind, onOpen: (Long) -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            val searchField = rememberTvField()
+            val tv = LocalTvMode.current
+            val searchActions: @Composable () -> Unit = {
+                if (search.isNotEmpty()) IconButton(onClick = { vm.search.value = "" }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) { Icon(Icons.Default.Clear, "Effacer") }
+                VoiceSearchButton(if (kind == CatalogKind.VOD) "Quel film ?" else "Quelle série ?") { vm.search.value = it }
+            }
             OutlinedTextField(
                 value = search,
                 onValueChange = { vm.search.value = it },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
+                modifier = Modifier.weight(1f).tvTextField(searchField), readOnly = searchField.readOnly,
+                singleLine = true, keyboardOptions = tvKeyboard(),
                 placeholder = { Text(if (kind == CatalogKind.VOD) "Rechercher un film" else "Rechercher une série") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
-                trailingIcon = {
-                    Row {
-                        if (search.isNotEmpty()) IconButton(onClick = { vm.search.value = "" }) { Icon(Icons.Default.Clear, "Effacer") }
-                        VoiceSearchButton(if (kind == CatalogKind.VOD) "Quel film ?" else "Quelle série ?") { vm.search.value = it }
-                    }
-                },
+                // On TV the buttons sit next to the field, where the remote can reach them.
+                trailingIcon = if (tv) null else ({ Row { searchActions() } }),
             )
+            if (tv) searchActions()
             SortMenu(sort) { vm.sort.value = it }
         }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item { FilterChip(selected == null, { vm.category.value = null }, { Text("Tout") }) }
+            item { FilterChip(selected == null, { vm.category.value = null }, { Text("Tout") }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f)) }
             items(categories, key = { it.categoryId }) { c ->
-                FilterChip(selected == c.categoryId, { vm.category.value = c.categoryId }, { Text(c.categoryName) })
+                FilterChip(selected == c.categoryId, { vm.category.value = c.categoryId }, { Text(c.categoryName) }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f))
             }
         }
         when {
             total == 0 -> CenteredMessage("Catalogue vide. Configurez le fournisseur puis « Tout mettre à jour » dans les Réglages.")
             items.itemCount == 0 && search.isNotBlank() -> CenteredMessage("Aucun résultat pour « $search ».")
             else -> LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 110.dp),
+                columns = GridCells.Adaptive(minSize = if (LocalTvMode.current) 150.dp else 110.dp),
                 contentPadding = PaddingValues(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -162,7 +170,7 @@ fun CatalogScreen(kind: CatalogKind, onOpen: (Long) -> Unit) {
 private fun SortMenu(current: SortOrder, onSelect: (SortOrder) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { open = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Trier") }
+        IconButton(onClick = { open = true }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) { Icon(Icons.AutoMirrored.Filled.Sort, "Trier") }
         DropdownMenu(open, { open = false }) {
             listOf(SortOrder.RECENT to "Ajouts récents", SortOrder.NAME to "Titre (A–Z)", SortOrder.RATING to "Note")
                 .forEach { (o, label) ->
@@ -177,7 +185,7 @@ private fun SortMenu(current: SortOrder, onSelect: (SortOrder) -> Unit) {
 
 @Composable
 fun PosterCard(item: PosterItem, onClick: () -> Unit) {
-    Column(Modifier.clickable(onClick = onClick)) {
+    Column(Modifier.tvFocus().clickable(onClick = onClick)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
