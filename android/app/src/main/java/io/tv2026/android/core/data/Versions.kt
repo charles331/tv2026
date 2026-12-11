@@ -43,6 +43,7 @@ object Versions {
         listOf("PL", "POL").forEach { put(it, "PL") }
         listOf("RU", "RUS").forEach { put(it, "RU") }
     }
+    private val AUDIO_KINDS = setOf("MULTI", "VOSTFR", "VO")
     private val QUALITY = mapOf(
         "4K" to "4K", "UHD" to "4K", "2160P" to "4K",
         "FHD" to "FHD", "1080P" to "FHD", "FULLHD" to "FHD",
@@ -102,6 +103,7 @@ object Versions {
             tags += toks
             s = s.substring(m.value.length)
         }
+        val prefixLangs = tags.mapNotNull { LANG[it.uppercase()] }
         // 2. Bracketed groups anywhere: years and tag lists go, the rest stays ("(Director's Cut)").
         s = GROUP.replace(s) { m ->
             val inner = m.groupValues[1].trim()
@@ -131,12 +133,17 @@ object Versions {
         val base = s.replace(SPACES, " ").trim().trim('-', ':', '|', '•').trim().ifEmpty { name.trim() }
 
         // Category language when the title carries none ("FILMS | FRENCH", "VOD EN").
-        val langTags = tags.mapNotNull { LANG[it.uppercase()] }.toMutableList()
+        // A leading language is the audio; a later "(FR)" then is the country of origin
+        // ("IT - Lupin (2021) (FR)" is Italian). MULTI/VOSTFR/VO always count.
+        val langTags = tags.mapNotNull { LANG[it.uppercase()] }
+            .filter { prefixLangs.isEmpty() || it in prefixLangs || it in AUDIO_KINDS }.toMutableList()
         if (langTags.isEmpty() && categoryName != null) {
             categoryName.split(SPLIT).firstNotNullOfOrNull { LANG[it.uppercase()]?.takeIf { _ -> it.length >= 2 } }
                 ?.let { langTags += it }
         }
+        // Category quality likewise ("|FR| FILMS UHD", "|DE| FILME 4K").
         val quality = tags.mapNotNull { QUALITY[it.uppercase()] }.maxByOrNull { QUALITY_SCORE[it] ?: 0 }
+            ?: categoryName?.split(SPLIT)?.mapNotNull { QUALITY[it.uppercase()] }?.maxByOrNull { QUALITY_SCORE[it] ?: 0 }
         val extras = tags.mapNotNull { EXTRA[it.uppercase()] }.distinct()
         return Parsed(base, year ?: providerYear, langTags.distinct(), quality, extras)
     }
@@ -172,42 +179,85 @@ object Versions {
     /**
      * 1. Same provider TMDB id → same title, whatever the language ("Arrival" / "Premier Contact").
      * 2. Same clean title + year → same title, unless that would merge two different TMDB ids.
+     *    Year-less copies join the single year known for that title — except when the same
+     *    exact name appears twice in one category: those are episodes or parts listed as
+     *    films ("TR - Stiller Konussun" ×44), so they stay apart.
+     *
+     * Returns one Output per input, in input order. Kept compact (arrays, shared strings):
+     * real catalogues hold 200k+ films and this runs on phones.
      */
     fun group(items: List<Input>): List<Output> {
-        val parsed = items.map { parse(it.name, it.year, it.categoryName) }
         val n = items.size
+        val base = arrayOfNulls<String>(n)
+        val title = arrayOfNulls<String>(n)
+        val year = IntArray(n)
+        val rankOf = IntArray(n)
+        val labelOf = arrayOfNulls<String>(n)
+        val labels = HashMap<String, String>()
+        for (i in 0 until n) {
+            val it = items[i]
+            val p = parse(it.name, it.year, it.categoryName)
+            base[i] = p.base
+            title[i] = SearchText.normalize(p.base)
+            year[i] = p.year ?: 0
+            rankOf[i] = rank(p)
+            val l = label(p)
+            labelOf[i] = labels.getOrPut(l) { l }
+        }
         val parent = IntArray(n) { it }
-        val tmdb = arrayOfNulls<Long>(n).also { a -> items.forEachIndexed { i, it -> a[i] = it.tmdbId } } // per root
+        val tmdb = LongArray(n) { items[it].tmdbId ?: 0L } // per root; 0 = none
         fun find(x: Int): Int { var r = x; while (parent[r] != r) { parent[r] = parent[parent[r]]; r = parent[r] }; return r }
         fun union(a: Int, b: Int) {
             val ra = find(a); val rb = find(b)
             if (ra == rb) return
             val ta = tmdb[ra]; val tb = tmdb[rb]
-            if (ta != null && tb != null && ta != tb) return // two different films
+            if (ta != 0L && tb != 0L && ta != tb) return // two different films
             parent[rb] = ra
-            tmdb[ra] = ta ?: tb
+            if (ta == 0L) tmdb[ra] = tb
         }
         // 1. TMDB ids.
-        items.indices.groupBy { items[it].tmdbId }.forEach { (id, idx) -> if (id != null) idx.drop(1).forEach { union(idx[0], it) } }
-        // 2. Titles (+ year; a copy without a year joins the single year known for that title).
-        val byTitle = items.indices.groupBy { SearchText.normalize(parsed[it].base) }
-        for ((title, idx) in byTitle) {
-            if (title.isEmpty()) continue
-            val years = idx.mapNotNull { parsed[it].year }.distinct()
-            idx.groupBy { parsed[it].year ?: years.singleOrNull() }.values.forEach { g -> g.drop(1).forEach { union(g[0], it) } }
-        }
-        val groups = items.indices.groupBy { find(it) }
-        val out = ArrayList<Output>(n)
-        for ((root, idx) in groups) {
-            val best = idx.maxBy { rank(parsed[it]) }
-            val key = tmdb[root]?.let { "tmdb:$it" }
-                ?: SearchText.normalize(parsed[best].base).takeIf { it.isNotEmpty() }?.let { t ->
-                    "$t|${idx.firstNotNullOfOrNull { parsed[it].year } ?: ""}"
+        val firstOfTmdb = HashMap<Long, Int>()
+        for (i in 0 until n) { val t = items[i].tmdbId ?: continue; val f = firstOfTmdb.getOrPut(t) { i }; if (f != i) union(f, i) }
+        // 2. Titles (+ year), one run of equal titles at a time.
+        val order = (0 until n).filter { title[it]!!.isNotEmpty() }.sortedBy { title[it] }
+        var start = 0
+        while (start < order.size) {
+            var end = start + 1
+            while (end < order.size && title[order[end]] == title[order[start]]) end++
+            if (end - start > 1) {
+                val run = order.subList(start, end)
+                val years = run.mapNotNullTo(HashSet()) { year[it].takeIf { y -> y != 0 } }
+                val seen = HashSet<String>()
+                val episodes = run.any { year[it] == 0 && !seen.add(items[it].name.trim() + "\u0000" + items[it].categoryName) }
+                val firstOfYear = HashMap<Int, Int>()
+                for (i in run) {
+                    val y = if (year[i] != 0) year[i] else if (episodes) continue else years.singleOrNull() ?: 0
+                    val f = firstOfYear.getOrPut(y) { i }
+                    if (f != i) union(f, i)
                 }
-                ?: "id:${items[best].id}"
+            }
+            start = end
+        }
+        // Per group: size, preferred copy (highest rank), first known year.
+        val size = IntArray(n); val best = IntArray(n) { -1 }; val firstYear = IntArray(n)
+        for (i in 0 until n) {
+            val r = find(i)
+            size[r]++
+            if (best[r] < 0 || rankOf[i] > rankOf[best[r]]) best[r] = i
+            if (firstYear[r] == 0) firstYear[r] = year[i]
+        }
+        val keyOf = arrayOfNulls<String>(n)
+        val out = ArrayList<Output>(n)
+        for (i in 0 until n) {
+            val r = find(i)
+            val b = best[r]
+            val key = keyOf[r] ?: (
+                if (tmdb[r] != 0L) "tmdb:${tmdb[r]}"
+                else if (size[r] > 1 && title[b]!!.isNotEmpty()) "${title[b]}|${firstYear[r].takeIf { it != 0 } ?: ""}"
+                else "id:${items[i].id}"
+            ).also { keyOf[r] = it }
             // Display name: the preferred copy's clean title (French first → the French title).
-            val display = parsed[best].base
-            for (i in idx) out += Output(items[i].id, key, display, label(parsed[i]), rank(parsed[i]), idx.size)
+            out += Output(items[i].id, key, base[b]!!, labelOf[i]!!, rankOf[i], size[r])
         }
         return out
     }

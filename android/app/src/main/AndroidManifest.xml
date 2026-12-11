@@ -17,6 +17,7 @@
     <application
         android:name=".Tv2026App"
         android:allowBackup="false"
+        android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:banner="@drawable/ic_launcher_foreground"

@@ -15,7 +15,10 @@ class Tv2026App : Application() {
         super.onCreate()
         container = AppContainer(this)
         container.downloads.start()
-        container.appScope.launch { runCatching { container.catalog.regroupIfNeeded() } }
+        container.appScope.launch {
+            runCatching { container.catalog.regroupIfNeeded() }
+                .onFailure { android.util.Log.w("TV2026", "Version grouping failed: ${it::class.simpleName}") }
+        }
         // Keep the foreground service up whenever the queue has work.
         container.appScope.launch {
             container.database.downloadDao().observeAll()

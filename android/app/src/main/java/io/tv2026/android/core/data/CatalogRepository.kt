@@ -75,14 +75,20 @@ class CatalogRepository(
         val cats = async { c.getVodCategories() }
         val streams = async { c.getVodStreams() }
         val catRows = cats.await().toEntities(CatalogKind.VOD)
-        val rows = streams.await().map {
+        val list = streams.await()
+        val v = catRows.associate { it.categoryId to it.categoryName }.let { names ->
+            Versions.group(list.map { Versions.Input(it.streamId, it.name, it.year, names[it.categoryId], it.tmdbId) })
+        }
+        val rows = list.mapIndexed { i, it ->
+            val o = v[i]
             VodStreamEntity(
                 streamId = it.streamId, name = it.name, searchName = SearchText.normalize(it.name),
                 streamIcon = it.streamIcon, rating = it.rating, containerExtension = it.containerExtension,
                 categoryId = it.categoryId, year = it.year, addedAt = it.addedAt, tmdbId = it.tmdbId,
+                groupKey = o.groupKey, displayName = o.displayName, versionLabel = o.label, versionRank = o.rank, versionCount = o.count,
             )
         }
-        dao.replaceVod(catRows, groupVod(rows, catRows))
+        dao.replaceVod(catRows, rows)
         RefreshResult(catRows.size, rows.size)
     }
 
@@ -91,41 +97,41 @@ class CatalogRepository(
         val cats = async { c.getSeriesCategories() }
         val list = async { c.getSeries() }
         val catRows = cats.await().toEntities(CatalogKind.SERIES)
-        val rows = list.await().map {
+        val items = list.await()
+        val v = catRows.associate { it.categoryId to it.categoryName }.let { names ->
+            Versions.group(items.map { Versions.Input(it.seriesId, it.name, it.year, names[it.categoryId], it.tmdbId) })
+        }
+        val rows = items.mapIndexed { i, it ->
+            val o = v[i]
             SeriesEntity(
                 seriesId = it.seriesId, name = it.name, searchName = SearchText.normalize(it.name),
                 cover = it.cover, rating = it.rating, categoryId = it.categoryId, year = it.year,
                 lastModified = it.lastModified, plot = it.plot, genre = it.genre, tmdbId = it.tmdbId,
+                groupKey = o.groupKey, displayName = o.displayName, versionLabel = o.label, versionRank = o.rank, versionCount = o.count,
             )
         }
-        dao.replaceSeries(catRows, groupSeries(rows, catRows))
+        dao.replaceSeries(catRows, rows)
         RefreshResult(catRows.size, rows.size)
     }
 
     // ------------------------------------------------------------ versions
 
-    private fun groupVod(rows: List<VodStreamEntity>, cats: List<CategoryEntity>): List<VodStreamEntity> {
-        val catName = cats.associate { it.categoryId to it.categoryName }
-        val out = Versions.group(rows.map { Versions.Input(it.streamId, it.name, it.year, catName[it.categoryId], it.tmdbId) })
-            .associateBy { it.id }
-        return rows.map { r ->
-            out[r.streamId]?.let { o -> r.copy(groupKey = o.groupKey, displayName = o.displayName, versionLabel = o.label, versionRank = o.rank, versionCount = o.count) } ?: r
-        }
-    }
-
-    private fun groupSeries(rows: List<SeriesEntity>, cats: List<CategoryEntity>): List<SeriesEntity> {
-        val catName = cats.associate { it.categoryId to it.categoryName }
-        val out = Versions.group(rows.map { Versions.Input(it.seriesId, it.name, it.year, catName[it.categoryId], it.tmdbId) })
-            .associateBy { it.id }
-        return rows.map { r ->
-            out[r.seriesId]?.let { o -> r.copy(groupKey = o.groupKey, displayName = o.displayName, versionLabel = o.label, versionRank = o.rank, versionCount = o.count) } ?: r
-        }
-    }
-
-    /** After an app update that added grouping: group the cached catalogue without a network refresh. */
+    /**
+     * After an app update that added grouping: group the cached catalogue without a network
+     * refresh. Reads only the five columns grouping needs and writes back only the version
+     * columns — loading 200k full rows at once runs a phone out of memory.
+     */
     suspend fun regroupIfNeeded() {
-        if (dao.vodNeedsGrouping()) dao.rewriteVod(groupVod(dao.allVod(), dao.categoryList(CatalogKind.VOD)))
-        if (dao.seriesNeedsGrouping()) dao.rewriteSeries(groupSeries(dao.allSeries(), dao.categoryList(CatalogKind.SERIES)))
+        if (dao.vodNeedsGrouping()) {
+            val cats = dao.categoryList(CatalogKind.VOD).associate { it.categoryId to it.categoryName }
+            val out = Versions.group(dao.vodGroupingRows().map { Versions.Input(it.id, it.name, it.year, cats[it.categoryId], it.tmdbId) })
+            out.chunked(UPDATE_CHUNK).forEach { dao.setVodVersions(it) }
+        }
+        if (dao.seriesNeedsGrouping()) {
+            val cats = dao.categoryList(CatalogKind.SERIES).associate { it.categoryId to it.categoryName }
+            val out = Versions.group(dao.seriesGroupingRows().map { Versions.Input(it.id, it.name, it.year, cats[it.categoryId], it.tmdbId) })
+            out.chunked(UPDATE_CHUNK).forEach { dao.setSeriesVersions(it) }
+        }
     }
 
     /** All copies of a film, preferred first (a single-element list when it has none). */
@@ -196,6 +202,8 @@ class CatalogRepository(
 
     private companion object {
         val PAGING = PagingConfig(pageSize = 60, prefetchDistance = 30, enablePlaceholders = false)
+        /** Rows per write transaction, so the grid stays readable while regrouping. */
+        const val UPDATE_CHUNK = 5_000
     }
 }
 

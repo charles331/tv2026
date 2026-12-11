@@ -1,6 +1,7 @@
 package io.tv2026.android.core.db
 
 import androidx.paging.PagingSource
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -8,7 +9,17 @@ import androidx.room.Query
 import androidx.room.RawQuery
 import androidx.room.Transaction
 import androidx.sqlite.db.SupportSQLiteQuery
+import io.tv2026.android.core.data.Versions
 import kotlinx.coroutines.flow.Flow
+
+/** The five columns grouping needs (see core/data/Versions.kt), for films and series alike. */
+data class GroupingRow(
+    val id: Long,
+    val name: String,
+    val year: Int?,
+    @ColumnInfo(name = "category_id") val categoryId: String,
+    @ColumnInfo(name = "tmdb_id") val tmdbId: Long?,
+)
 
 @Dao
 abstract class CatalogDao {
@@ -37,8 +48,11 @@ abstract class CatalogDao {
     @Query("SELECT * FROM vod_streams WHERE group_key = (SELECT group_key FROM vod_streams WHERE stream_id = :id) AND group_key != '' ORDER BY version_rank DESC, stream_id")
     abstract fun vodVersions(id: Long): Flow<List<VodStreamEntity>>
 
-    @Query("SELECT * FROM vod_streams")
-    abstract suspend fun allVod(): List<VodStreamEntity>
+    @Query("SELECT stream_id AS id, name, year, category_id, tmdb_id FROM vod_streams")
+    abstract suspend fun vodGroupingRows(): List<GroupingRow>
+
+    @Query("UPDATE vod_streams SET group_key = :key, display_name = :display, version_label = :label, version_rank = :rank, version_count = :count WHERE stream_id = :id")
+    protected abstract suspend fun setVodVersion(id: Long, key: String, display: String, label: String, rank: Int, count: Int)
 
     @Query("SELECT EXISTS(SELECT 1 FROM vod_streams WHERE group_key = '')")
     abstract suspend fun vodNeedsGrouping(): Boolean
@@ -71,8 +85,11 @@ abstract class CatalogDao {
     @Query("SELECT * FROM series WHERE group_key = (SELECT group_key FROM series WHERE series_id = :id) AND group_key != '' ORDER BY version_rank DESC, series_id")
     abstract fun seriesVersions(id: Long): Flow<List<SeriesEntity>>
 
-    @Query("SELECT * FROM series")
-    abstract suspend fun allSeries(): List<SeriesEntity>
+    @Query("SELECT series_id AS id, name, year, category_id, tmdb_id FROM series")
+    abstract suspend fun seriesGroupingRows(): List<GroupingRow>
+
+    @Query("UPDATE series SET group_key = :key, display_name = :display, version_label = :label, version_rank = :rank, version_count = :count WHERE series_id = :id")
+    protected abstract suspend fun setSeriesVersion(id: Long, key: String, display: String, label: String, rank: Int, count: Int)
 
     @Query("SELECT EXISTS(SELECT 1 FROM series WHERE group_key = '')")
     abstract suspend fun seriesNeedsGrouping(): Boolean
@@ -120,10 +137,14 @@ abstract class CatalogDao {
     }
 
     @Transaction
-    open suspend fun rewriteVod(rows: List<VodStreamEntity>) { rows.chunked(CHUNK).forEach { insertVod(it) } }
+    open suspend fun setVodVersions(rows: List<Versions.Output>) {
+        rows.forEach { setVodVersion(it.id, it.groupKey, it.displayName, it.label, it.rank, it.count) }
+    }
 
     @Transaction
-    open suspend fun rewriteSeries(rows: List<SeriesEntity>) { rows.chunked(CHUNK).forEach { insertSeries(it) } }
+    open suspend fun setSeriesVersions(rows: List<Versions.Output>) {
+        rows.forEach { setSeriesVersion(it.id, it.groupKey, it.displayName, it.label, it.rank, it.count) }
+    }
 
     private companion object {
         const val CHUNK = 500

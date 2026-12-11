@@ -91,4 +91,36 @@ class VersionsTest {
         assertNotEquals(out[1]!!.groupKey, out[2]!!.groupKey)
         assertTrue(out[3]!!.groupKey == out[1]!!.groupKey || out[3]!!.groupKey == out[2]!!.groupKey)
     }
+
+    @Test fun `same name twice in one category without a year stays apart`() {
+        val out = Versions.group(listOf(
+            Versions.Input(1, "TR - Stiller Konussun", null, "|TR| DIZI/SERIE"),
+            Versions.Input(2, "TR - Stiller Konussun", null, "|TR| DIZI/SERIE"),
+            Versions.Input(3, "TR - Stiller Konussun", null, "|TR| EXXEN"),
+            Versions.Input(4, "FR - Dune", null, "|FR| FILMS"),
+            Versions.Input(5, "EN - Dune", null, "|EN| MOVIES"),
+        ))
+        assertEquals("episodes keep their own card", 3, out.take(3).map { it.groupKey }.distinct().size)
+        assertTrue(out.take(3).all { it.count == 1 })
+        assertEquals("different categories still group", out[3].groupKey, out[4].groupKey)
+    }
+
+    @Test fun `output follows input order and quality can come from the category`() {
+        val inputs = listOf(
+            Versions.Input(9, "FR - Anniversary (2025)", 2025, "|FR| FILMS UHD"),
+            Versions.Input(3, "EN - Anniversary (2025)", 2025, "|EN| MOVIES"),
+            Versions.Input(5, "Solo", null, null),
+        )
+        val out = Versions.group(inputs)
+        assertEquals(inputs.map { it.id }, out.map { it.id })
+        assertEquals("FR · 4K", out[0].label)
+        assertEquals(2, out[1].count)
+        assertEquals(1, out[2].count)
+    }
+
+    @Test fun `a trailing country does not override the leading language`() {
+        assertEquals("IT · 4K", Versions.label(Versions.parse("IT-[4K] - Lupin (2021) (FR)")))
+        assertEquals("FR · 4K", Versions.label(Versions.parse("4K - Lupin (2021) (FR)")))
+        assertEquals(listOf("FR", "MULTI"), Versions.parse("FR - Dune [MULTI]").langs)
+    }
 }
