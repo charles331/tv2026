@@ -11,16 +11,19 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import io.tv2026.android.core.data.ContinueItem
+import io.tv2026.android.core.db.MediaKind
 import io.tv2026.android.ui.catalog.PosterCard
 import io.tv2026.android.ui.catalog.PosterItem
 import io.tv2026.android.ui.common.appContainer
@@ -71,10 +75,13 @@ fun HomeScreen(onOpenMovie: (Long) -> Unit, onOpenSeries: (Long) -> Unit, onOpen
     ) {
         item { Text("Accueil", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 16.dp)) }
 
-        if (resume.isNotEmpty()) {
-            item {
-                Row("Continuer à regarder") {
-                    items(resume, key = { "${it.kind}:${it.id}" }) { item ->
+        val resumeMovies = resume.filter { it.kind == MediaKind.MOVIE }
+        val resumeEpisodes = resume.filter { it.kind == MediaKind.EPISODE }
+        for ((title, list) in listOf("Films en cours" to resumeMovies, "Séries en cours" to resumeEpisodes)) {
+            if (list.isEmpty()) continue
+            item(key = title) {
+                Row(title) {
+                    items(list, key = { "${it.kind}:${it.id}" }) { item ->
                         ContinueCard(
                             item,
                             onPlay = { PlayerActivity.start(context, item.request()) },
@@ -114,7 +121,7 @@ fun HomeScreen(onOpenMovie: (Long) -> Unit, onOpenSeries: (Long) -> Unit, onOpen
         // Explanations for empty rows.
         item {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (resume.isEmpty()) Hint("Les films et épisodes commencés apparaîtront ici, pour reprendre où vous en étiez.")
+                if (resume.isEmpty()) Hint("Les films et séries commencés apparaîtront ici, pour reprendre où vous en étiez.")
                 if (!hasKey) {
                     Hint("Pour voir les films et séries tendance de la semaine, ajoutez une clé TMDB (gratuite) dans les Réglages.")
                     TextButton(onClick = onOpenSettings) { Text("Ouvrir les Réglages") }
@@ -143,7 +150,7 @@ private fun Hint(text: String) {
     Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** Poster with the progress bar; tap resumes, long press offers to remove it. */
+/** Poster with the progress bar; tap resumes, ✕ (or a long press) removes it from the list. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () -> Unit) {
@@ -162,6 +169,16 @@ private fun ContinueCard(item: ContinueItem, onPlay: () -> Unit, onRemove: () ->
                 Icons.Default.PlayArrow, "Reprendre", tint = Color.White,
                 modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(50)).background(Color(0x99000000)).padding(6.dp),
             )
+            // Visible remove button (long press does the same).
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.align(Alignment.TopEnd).size(36.dp),
+            ) {
+                Icon(
+                    Icons.Default.Close, "Retirer de la liste", tint = Color.White,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0x99000000)).padding(3.dp).size(18.dp),
+                )
+            }
             LinearProgressIndicator(
                 progress = { item.progress },
                 modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),

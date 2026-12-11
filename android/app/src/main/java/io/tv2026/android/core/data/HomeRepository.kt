@@ -67,7 +67,11 @@ class HomeRepository(
                     MediaKind.EPISODE -> r.parentId?.takeIf { r.ext.isNotEmpty() && seenSeries.add(it) }
                         ?.let { episodeItem(r, catalogDao.series(it)) }
                 }
-            }.take(MAX_CONTINUE)
+            }.let { all ->
+                // Up to MAX_CONTINUE of each kind (films / series are shown in separate rows).
+                all.filter { it.kind == MediaKind.MOVIE }.take(MAX_CONTINUE) +
+                    all.filter { it.kind == MediaKind.EPISODE }.take(MAX_CONTINUE)
+            }
         }
 
     private fun movieItem(r: ProgressEntity, v: VodStreamEntity?): ContinueItem? {
@@ -122,7 +126,7 @@ class HomeRepository(
     }
 
     private companion object {
-        const val RECENT_SCAN = 100
+        const val RECENT_SCAN = 200
         const val MAX_CONTINUE = 20
         const val MAX_TRENDING = 30
         /** 5 pages × 20 = the top 100 of the week; usually 30+ are in a big catalogue. */
