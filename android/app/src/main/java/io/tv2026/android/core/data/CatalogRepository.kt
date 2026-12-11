@@ -79,10 +79,10 @@ class CatalogRepository(
             VodStreamEntity(
                 streamId = it.streamId, name = it.name, searchName = SearchText.normalize(it.name),
                 streamIcon = it.streamIcon, rating = it.rating, containerExtension = it.containerExtension,
-                categoryId = it.categoryId, year = it.year, addedAt = it.addedAt,
+                categoryId = it.categoryId, year = it.year, addedAt = it.addedAt, tmdbId = it.tmdbId,
             )
         }
-        dao.replaceVod(catRows, rows)
+        dao.replaceVod(catRows, groupVod(rows, catRows))
         RefreshResult(catRows.size, rows.size)
     }
 
@@ -95,12 +95,42 @@ class CatalogRepository(
             SeriesEntity(
                 seriesId = it.seriesId, name = it.name, searchName = SearchText.normalize(it.name),
                 cover = it.cover, rating = it.rating, categoryId = it.categoryId, year = it.year,
-                lastModified = it.lastModified, plot = it.plot, genre = it.genre,
+                lastModified = it.lastModified, plot = it.plot, genre = it.genre, tmdbId = it.tmdbId,
             )
         }
-        dao.replaceSeries(catRows, rows)
+        dao.replaceSeries(catRows, groupSeries(rows, catRows))
         RefreshResult(catRows.size, rows.size)
     }
+
+    // ------------------------------------------------------------ versions
+
+    private fun groupVod(rows: List<VodStreamEntity>, cats: List<CategoryEntity>): List<VodStreamEntity> {
+        val catName = cats.associate { it.categoryId to it.categoryName }
+        val out = Versions.group(rows.map { Versions.Input(it.streamId, it.name, it.year, catName[it.categoryId], it.tmdbId) })
+            .associateBy { it.id }
+        return rows.map { r ->
+            out[r.streamId]?.let { o -> r.copy(groupKey = o.groupKey, displayName = o.displayName, versionLabel = o.label, versionRank = o.rank, versionCount = o.count) } ?: r
+        }
+    }
+
+    private fun groupSeries(rows: List<SeriesEntity>, cats: List<CategoryEntity>): List<SeriesEntity> {
+        val catName = cats.associate { it.categoryId to it.categoryName }
+        val out = Versions.group(rows.map { Versions.Input(it.seriesId, it.name, it.year, catName[it.categoryId], it.tmdbId) })
+            .associateBy { it.id }
+        return rows.map { r ->
+            out[r.seriesId]?.let { o -> r.copy(groupKey = o.groupKey, displayName = o.displayName, versionLabel = o.label, versionRank = o.rank, versionCount = o.count) } ?: r
+        }
+    }
+
+    /** After an app update that added grouping: group the cached catalogue without a network refresh. */
+    suspend fun regroupIfNeeded() {
+        if (dao.vodNeedsGrouping()) dao.rewriteVod(groupVod(dao.allVod(), dao.categoryList(CatalogKind.VOD)))
+        if (dao.seriesNeedsGrouping()) dao.rewriteSeries(groupSeries(dao.allSeries(), dao.categoryList(CatalogKind.SERIES)))
+    }
+
+    /** All copies of a film, preferred first (a single-element list when it has none). */
+    fun vodVersions(id: Long): Flow<List<VodStreamEntity>> = dao.vodVersions(id)
+    fun seriesVersions(id: Long): Flow<List<SeriesEntity>> = dao.seriesVersions(id)
 
     suspend fun refreshLive(): RefreshResult = coroutineScope {
         val c = client()
@@ -127,10 +157,10 @@ class CatalogRepository(
     fun liveCount(): Flow<Int> = dao.liveCount()
 
     fun vodPager(categoryId: String?, search: String, sort: SortOrder): Flow<PagingData<VodStreamEntity>> =
-        Pager(PAGING) { dao.vodPaging(CatalogQuery.build("vod_streams", categoryId, search, sort, "added_at")) }.flow
+        Pager(PAGING) { dao.vodPaging(CatalogQuery.build("vod_streams", categoryId, search, sort, "added_at", groupIdColumn = "stream_id")) }.flow
 
     fun seriesPager(categoryId: String?, search: String, sort: SortOrder): Flow<PagingData<SeriesEntity>> =
-        Pager(PAGING) { dao.seriesPaging(CatalogQuery.build("series", categoryId, search, sort, "last_modified")) }.flow
+        Pager(PAGING) { dao.seriesPaging(CatalogQuery.build("series", categoryId, search, sort, "last_modified", groupIdColumn = "series_id")) }.flow
 
     fun livePager(categoryId: String?, search: String): Flow<PagingData<LiveStreamEntity>> =
         Pager(PAGING) {

@@ -68,7 +68,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
 /** What a poster grid shows — common to movies and series. */
-data class PosterItem(val id: Long, val name: String, val image: String?, val rating: Double?, val year: Int?)
+data class PosterItem(
+    val id: Long, val name: String, val image: String?, val rating: Double?, val year: Int?,
+    /** Copies of this title in the catalogue (languages, qualities). */
+    val versions: Int = 1,
+)
 
 private data class Filter(val categoryId: String?, val search: String, val sort: SortOrder)
 
@@ -86,11 +90,11 @@ class CatalogViewModel(private val repo: CatalogRepository, val kind: CatalogKin
             .flatMapLatest { f ->
                 if (kind == CatalogKind.VOD) {
                     repo.vodPager(f.categoryId, f.search, f.sort).map { pd ->
-                        pd.map { PosterItem(it.streamId, it.name, it.streamIcon, it.rating, it.year) }
+                        pd.map { PosterItem(it.streamId, it.displayName.ifEmpty { it.name }, it.streamIcon, it.rating, it.year, it.versionCount) }
                     }
                 } else {
                     repo.seriesPager(f.categoryId, f.search, f.sort).map { pd ->
-                        pd.map { PosterItem(it.seriesId, it.name, it.cover, it.rating, it.year) }
+                        pd.map { PosterItem(it.seriesId, it.displayName.ifEmpty { it.name }, it.cover, it.rating, it.year, it.versionCount) }
                     }
                 }
             }
@@ -185,6 +189,14 @@ fun PosterCard(item: PosterItem, onClick: () -> Unit) {
                     Modifier.align(Alignment.TopEnd).padding(4.dp).clip(RoundedCornerShape(4.dp))
                         .background(Color(0xCC000000)).padding(horizontal = 4.dp, vertical = 1.dp),
                     style = MaterialTheme.typography.labelSmall, color = Color(0xFFFACC15),
+                )
+            }
+            if (item.versions > 1) {
+                Text(
+                    "${item.versions} versions",
+                    Modifier.align(Alignment.BottomStart).padding(4.dp).clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xCC000000)).padding(horizontal = 4.dp, vertical = 1.dp),
+                    style = MaterialTheme.typography.labelSmall, color = Color.White,
                 )
             }
         }

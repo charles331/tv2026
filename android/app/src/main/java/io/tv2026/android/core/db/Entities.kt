@@ -20,7 +20,7 @@ data class CategoryEntity(
 @Entity(
     tableName = "vod_streams",
     primaryKeys = ["stream_id"],
-    indices = [Index("category_id"), Index("added_at"), Index("search_name")],
+    indices = [Index("category_id"), Index("added_at"), Index("search_name"), Index("group_key")],
 )
 data class VodStreamEntity(
     @ColumnInfo(name = "stream_id") val streamId: Long,
@@ -32,12 +32,23 @@ data class VodStreamEntity(
     @ColumnInfo(name = "category_id") val categoryId: String,
     val year: Int?,
     @ColumnInfo(name = "added_at") val addedAt: Long?,
+    /** TMDB id from the provider, when sent: the strongest "same title" signal. */
+    @ColumnInfo(name = "tmdb_id") val tmdbId: Long? = null,
+    /** Copies of the same title share a key (see core/data/Versions.kt); '' = not grouped yet. */
+    @ColumnInfo(name = "group_key", defaultValue = "") val groupKey: String = "",
+    /** Clean title of the group, e.g. "Dune" (the year has its own column). */
+    @ColumnInfo(name = "display_name", defaultValue = "") val displayName: String = "",
+    /** This copy's version label, e.g. "FR · 4K". */
+    @ColumnInfo(name = "version_label", defaultValue = "") val versionLabel: String = "",
+    /** Higher = preferred (French first, then quality). */
+    @ColumnInfo(name = "version_rank", defaultValue = "0") val versionRank: Int = 0,
+    @ColumnInfo(name = "version_count", defaultValue = "1") val versionCount: Int = 1,
 )
 
 @Entity(
     tableName = "series",
     primaryKeys = ["series_id"],
-    indices = [Index("category_id"), Index("last_modified"), Index("search_name")],
+    indices = [Index("category_id"), Index("last_modified"), Index("search_name"), Index("group_key")],
 )
 data class SeriesEntity(
     @ColumnInfo(name = "series_id") val seriesId: Long,
@@ -50,6 +61,17 @@ data class SeriesEntity(
     @ColumnInfo(name = "last_modified") val lastModified: Long?,
     val plot: String?,
     val genre: String?,
+    /** TMDB id from the provider, when sent: the strongest "same title" signal. */
+    @ColumnInfo(name = "tmdb_id") val tmdbId: Long? = null,
+    /** Copies of the same title share a key (see core/data/Versions.kt); '' = not grouped yet. */
+    @ColumnInfo(name = "group_key", defaultValue = "") val groupKey: String = "",
+    /** Clean title of the group, e.g. "Dune" (the year has its own column). */
+    @ColumnInfo(name = "display_name", defaultValue = "") val displayName: String = "",
+    /** This copy's version label, e.g. "FR · 4K". */
+    @ColumnInfo(name = "version_label", defaultValue = "") val versionLabel: String = "",
+    /** Higher = preferred (French first, then quality). */
+    @ColumnInfo(name = "version_rank", defaultValue = "0") val versionRank: Int = 0,
+    @ColumnInfo(name = "version_count", defaultValue = "1") val versionCount: Int = 1,
 )
 
 @Entity(

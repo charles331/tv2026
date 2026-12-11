@@ -14,6 +14,9 @@ import kotlinx.coroutines.flow.Flow
 abstract class CatalogDao {
     // ------------------------------------------------------------ categories
 
+    @Query("SELECT * FROM categories WHERE kind = :kind")
+    abstract suspend fun categoryList(kind: CatalogKind): List<CategoryEntity>
+
     @Query("SELECT * FROM categories WHERE kind = :kind ORDER BY position")
     abstract fun categories(kind: CatalogKind): Flow<List<CategoryEntity>>
 
@@ -30,6 +33,15 @@ abstract class CatalogDao {
 
     @Query("SELECT * FROM vod_streams WHERE stream_id = :id")
     abstract suspend fun vod(id: Long): VodStreamEntity?
+
+    @Query("SELECT * FROM vod_streams WHERE group_key = (SELECT group_key FROM vod_streams WHERE stream_id = :id) AND group_key != '' ORDER BY version_rank DESC, stream_id")
+    abstract fun vodVersions(id: Long): Flow<List<VodStreamEntity>>
+
+    @Query("SELECT * FROM vod_streams")
+    abstract suspend fun allVod(): List<VodStreamEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM vod_streams WHERE group_key = '')")
+    abstract suspend fun vodNeedsGrouping(): Boolean
 
     @Query("SELECT COUNT(*) FROM vod_streams")
     abstract fun vodCount(): Flow<Int>
@@ -55,6 +67,15 @@ abstract class CatalogDao {
 
     @Query("SELECT * FROM series WHERE series_id = :id")
     abstract suspend fun series(id: Long): SeriesEntity?
+
+    @Query("SELECT * FROM series WHERE group_key = (SELECT group_key FROM series WHERE series_id = :id) AND group_key != '' ORDER BY version_rank DESC, series_id")
+    abstract fun seriesVersions(id: Long): Flow<List<SeriesEntity>>
+
+    @Query("SELECT * FROM series")
+    abstract suspend fun allSeries(): List<SeriesEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM series WHERE group_key = '')")
+    abstract suspend fun seriesNeedsGrouping(): Boolean
 
     @Query("SELECT COUNT(*) FROM series")
     abstract fun seriesCount(): Flow<Int>
@@ -97,6 +118,12 @@ abstract class CatalogDao {
         deleteLive()
         rows.chunked(CHUNK).forEach { insertLive(it) }
     }
+
+    @Transaction
+    open suspend fun rewriteVod(rows: List<VodStreamEntity>) { rows.chunked(CHUNK).forEach { insertVod(it) } }
+
+    @Transaction
+    open suspend fun rewriteSeries(rows: List<SeriesEntity>) { rows.chunked(CHUNK).forEach { insertSeries(it) } }
 
     private companion object {
         const val CHUNK = 500

@@ -19,9 +19,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -36,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -119,14 +124,71 @@ private fun PlayButtons(resumeMs: Long?, onPlay: () -> Unit, download: @Composab
 @Composable
 fun MovieDetailScreen(streamId: Long, onBack: () -> Unit) {
     val repo = appContainer().catalog
-    val load = rememberLoad(streamId) { repo.vodInfo(streamId) }
-    val title = (load as? Load.Ready)?.data?.name ?: ""
+    val versions by remember(streamId) { repo.vodVersions(streamId) }.collectAsStateWithLifecycle(emptyList())
+    // Starts on the copy that was tapped (the preferred one of the grid's filter).
+    var selected by rememberSaveable(streamId) { mutableLongStateOf(streamId) }
+    val load = rememberLoad(selected) { repo.vodInfo(selected) }
+    val title = versions.firstOrNull()?.displayName?.takeIf { it.isNotEmpty() } ?: (load as? Load.Ready)?.data?.name ?: ""
     DetailScaffold(title, onBack) { mod ->
-        when (load) {
-            Load.Loading -> CenteredMessage("Chargement…", mod, loading = true)
-            is Load.Error -> CenteredMessage(load.message, mod)
-            is Load.Ready -> MovieBody(load.data, mod)
+        Column(mod.fillMaxSize()) {
+            VersionPicker(
+                versions.map { VersionOption(it.streamId, it.versionLabel, it.containerExtension, it.name) },
+                selected,
+            ) { selected = it }
+            val body = Modifier.weight(1f)
+            when (load) {
+                Load.Loading -> CenteredMessage("Chargement…", body, loading = true)
+                is Load.Error -> CenteredMessage(load.message, body)
+                is Load.Ready -> MovieBody(load.data, body)
+            }
         }
+    }
+}
+
+/** One copy of a title, for the picker. */
+data class VersionOption(val id: Long, val label: String, val ext: String?, val providerName: String)
+
+/**
+ * "Version : FR · 4K ▾" — shown only when the provider lists several copies.
+ * Each entry also shows the provider's own title, so nothing is hidden by the grouping.
+ */
+@Composable
+fun VersionPicker(options: List<VersionOption>, selected: Long, onSelect: (Long) -> Unit) {
+    if (options.size < 2) return
+    var open by remember { mutableStateOf(false) }
+    fun text(i: Int, o: VersionOption) = listOfNotNull(
+        o.label.ifEmpty { "Version ${i + 1}" },
+        o.ext?.takeIf { it.isNotBlank() }?.uppercase(),
+    ).joinToString(" · ")
+    val current = options.indexOfFirst { it.id == selected }.coerceAtLeast(0)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Version :", style = MaterialTheme.typography.bodyMedium)
+        Box {
+            OutlinedButton(onClick = { open = true }) {
+                Text(text(current, options[current]))
+                Icon(Icons.Default.ArrowDropDown, null)
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                options.forEachIndexed { i, o ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(text(i, o), style = MaterialTheme.typography.bodyMedium)
+                                Text(o.providerName, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        },
+                        leadingIcon = if (o.id == selected) ({ Icon(Icons.Default.Check, null) }) else null,
+                        onClick = { open = false; onSelect(o.id) },
+                    )
+                }
+            }
+        }
+        Text("${options.size} disponibles", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -176,13 +238,22 @@ private fun MovieBody(info: VodInfo, modifier: Modifier) {
 @Composable
 fun SeriesDetailScreen(seriesId: Long, onBack: () -> Unit) {
     val repo = appContainer().catalog
-    val load = rememberLoad(seriesId) { repo.seriesInfo(seriesId) }
-    val title = (load as? Load.Ready)?.data?.name ?: ""
+    val versions by remember(seriesId) { repo.seriesVersions(seriesId) }.collectAsStateWithLifecycle(emptyList())
+    var selected by rememberSaveable(seriesId) { mutableLongStateOf(seriesId) }
+    val load = rememberLoad(selected) { repo.seriesInfo(selected) }
+    val title = versions.firstOrNull()?.displayName?.takeIf { it.isNotEmpty() } ?: (load as? Load.Ready)?.data?.name ?: ""
     DetailScaffold(title, onBack) { mod ->
-        when (load) {
-            Load.Loading -> CenteredMessage("Chargement…", mod, loading = true)
-            is Load.Error -> CenteredMessage(load.message, mod)
-            is Load.Ready -> SeriesBody(load.data, mod)
+        Column(mod.fillMaxSize()) {
+            VersionPicker(
+                versions.map { VersionOption(it.seriesId, it.versionLabel, null, it.name) },
+                selected,
+            ) { selected = it }
+            val body = Modifier.weight(1f)
+            when (load) {
+                Load.Loading -> CenteredMessage("Chargement…", body, loading = true)
+                is Load.Error -> CenteredMessage(load.message, body)
+                is Load.Ready -> SeriesBody(load.data, body)
+            }
         }
     }
 }

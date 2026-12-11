@@ -168,9 +168,9 @@ class XtreamClientTest {
     @Test
     fun vodStreams_coerceAndSkipInvalid() = runTest {
         enqueue(200, """[
-            {"stream_id":"101","name":"Film A (2021)","rating":"7.4","container_extension":"mp4","category_id":2397,"added":"1700000000","stream_icon":""},
+            {"stream_id":"101","name":"Film A (2021)","rating":"7.4","container_extension":"mp4","category_id":2397,"added":"1700000000","stream_icon":"","tmdb":"329865"},
             {"name":"no id"},
-            {"stream_id":102,"name":"Film B","rating":"","container_extension":null}
+            {"stream_id":102,"name":"Film B","rating":"","container_extension":null,"tmdb":""}
         ]""")
         val list = client.getVodStreams()
         assertEquals(2, list.size)
@@ -179,6 +179,7 @@ class XtreamClientTest {
         assertEquals("mp4", a.containerExtension); assertEquals("2397", a.categoryId)
         assertEquals(2021, a.year); assertEquals(1700000000L, a.addedAt); assertNull(a.streamIcon)
         assertNull(list[1].rating); assertEquals("mkv", list[1].containerExtension)
+        assertEquals(329865L, a.tmdbId); assertNull("empty tmdb is unknown", list[1].tmdbId)
     }
 
     @Test

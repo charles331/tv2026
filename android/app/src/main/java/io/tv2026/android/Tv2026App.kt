@@ -15,6 +15,7 @@ class Tv2026App : Application() {
         super.onCreate()
         container = AppContainer(this)
         container.downloads.start()
+        container.appScope.launch { runCatching { container.catalog.regroupIfNeeded() } }
         // Keep the foreground service up whenever the queue has work.
         container.appScope.launch {
             container.database.downloadDao().observeAll()

@@ -310,6 +310,7 @@ class XtreamClient(
             categoryId = s.str("category_id") ?: fallbackCategoryId ?: "",
             year = extractYear(name, null),
             addedAt = s.long("added"),
+            tmdbId = tmdbOf(s),
         )
     }
 
@@ -351,6 +352,7 @@ class XtreamClient(
             lastModified = s.long("last_modified"),
             plot = s.str("plot"),
             genre = s.str("genre"),
+            tmdbId = tmdbOf(s),
         )
     }
 
@@ -440,6 +442,9 @@ class XtreamClient(
                 .build()
     }
 }
+
+/** `tmdb` (lists) or `tmdb_id`; panels send "", "0" or a string number when unknown. */
+private fun tmdbOf(o: JsonObject): Long? = (o.long("tmdb") ?: o.long("tmdb_id"))?.takeIf { it > 0 }
 
 private fun categoryParam(categoryId: String?): Map<String, String> =
     if (categoryId.isNullOrEmpty()) emptyMap() else mapOf("category_id" to categoryId)

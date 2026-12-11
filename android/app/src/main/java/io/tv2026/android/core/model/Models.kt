@@ -50,6 +50,8 @@ data class VodStream(
     val categoryId: String,
     val year: Int?,
     val addedAt: Long?,
+    /** TMDB id when the provider sends one: identifies the film whatever its title's language. */
+    val tmdbId: Long? = null,
 )
 
 data class VodInfo(
@@ -82,6 +84,7 @@ data class SeriesStream(
     val lastModified: Long?,
     val plot: String?,
     val genre: String?,
+    val tmdbId: Long? = null,
 )
 
 data class Episode(
