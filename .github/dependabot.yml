@@ -61,6 +61,10 @@ updates:
       # notes come out EMPTY (tested). Bump together with those plugins.
       - dependency-name: "conventional-changelog-conventionalcommits"
         update-types: ["version-update:semver-major"]
+      # semantic-release 26 requires Node >= 26.13 while CI/Release run on Node 22 LTS.
+      # Bump the major together with the workflow Node version.
+      - dependency-name: "semantic-release"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
