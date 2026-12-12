@@ -1008,6 +1008,10 @@ describe('Phone -> Samsung TV cast bridge & Guide TV search', () => {
     expect(html).toContain('id="targetPhone"')
     expect(html).toContain('data-sec="guide"')
     expect(html).toContain('/api/guide/search')
+    expect(html).toContain('id="scopeChips"')
+    expect(html).toContain('id="recentSearches"')
+    expect(html).toContain('id="remoteVolHint"')
+    expect(html).toContain('Basculer sur cet iPhone')
     expect(html).not.toMatch(/\bonerror\s*=\s*["']/i)
   })
 
@@ -1590,5 +1594,277 @@ describe('Remote playback activity tracking (PC "Qui regarde quoi")', () => {
       body: JSON.stringify({ offline: true })
     })
     expect(lock.isBusy()).toBe(false)
+  })
+
+  it('supports scoped search with totals & library hits, next-up resume, persistent download queue state, and nextEp/handoff payloads', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-ux-api-'))
+    tmpDirs.push(dir)
+    const server = new RemoteServer(dir, '127.0.0.1')
+    servers.push(server)
+
+    const enqueueDownload = vi.fn(async () => ({ ok: true as const, item: { id: 'dl-1' } }))
+    const searchSeriesSpy = vi.fn(() => ({
+      total: 42,
+      page: 1,
+      pageSize: 10,
+      items: [
+        {
+          seriesId: 99,
+          name: 'Fallout',
+          cover: null,
+          categoryId: '1',
+          rating: 8.6,
+          year: '2024',
+          plot: null,
+          genre: null,
+          lastModified: 0
+        }
+      ]
+    }))
+    const searchVodSpy = vi.fn(() => ({
+      total: 3,
+      page: 1,
+      pageSize: 1,
+      items: [
+        {
+          streamId: 500,
+          name: 'Mission: Impossible - Fallout',
+          streamIcon: null,
+          categoryId: '1',
+          rating: 7.7,
+          year: '2018',
+          addedAt: 0,
+          containerExtension: 'mp4'
+        }
+      ]
+    }))
+
+    const cachedSeries = {
+      seriesId: 99,
+      name: 'Fallout',
+      cover: 'https://img.example/fallout.jpg',
+      plot: 'Post-apocalyptic series',
+      rating: 8.6,
+      year: '2024',
+      genre: 'Sci-Fi',
+      seasons: [
+        {
+          seasonNumber: 1,
+          name: 'Saison 1',
+          episodes: [
+            {
+              episodeId: 9901,
+              season: 1,
+              episodeNum: 1,
+              title: 'The End',
+              containerExtension: 'mkv',
+              durationSecs: 3600,
+              image: null
+            },
+            {
+              episodeId: 9902,
+              season: 1,
+              episodeNum: 2,
+              title: 'The Target',
+              containerExtension: 'mkv',
+              durationSecs: 3500,
+              image: null
+            },
+            {
+              episodeId: 9903,
+              season: 1,
+              episodeNum: 3,
+              title: 'The Head',
+              containerExtension: 'mkv',
+              durationSecs: 3400,
+              image: null
+            }
+          ]
+        }
+      ]
+    }
+
+    server.attach(
+      makeDeps({
+        searchSeries: searchSeriesSpy,
+        searchVodStreams: searchVodSpy,
+        listLibrary: () => [
+          {
+            id: 10,
+            kind: 'movie',
+            source: 'extra',
+            streamId: null,
+            seriesId: null,
+            seriesName: null,
+            season: null,
+            episode: null,
+            title: 'Fallout (NAS 4K)',
+            image: null,
+            filePath: '/nas/fallout.mkv',
+            sizeBytes: 4_000_000_000,
+            addedAt: 1,
+            containerExtension: 'mkv'
+          }
+        ],
+        listProgress: () => [
+          {
+            kind: 'series',
+            itemId: 9901,
+            seriesId: 99,
+            name: 'Fallout S01E01',
+            image: null,
+            positionSecs: 3550,
+            durationSecs: 3600,
+            watched: true,
+            updatedAt: 200
+          }
+        ],
+        getCachedSeriesInfo: (seriesId) => (seriesId === 99 ? cachedSeries : null),
+        getSeriesInfo: async (seriesId) => (seriesId === 99 ? cachedSeries : cachedSeries),
+        getVodStream: (id) =>
+          id === 500
+            ? {
+                streamId: 500,
+                name: 'Mission: Impossible - Fallout',
+                streamIcon: null,
+                categoryId: '1',
+                rating: 7.7,
+                year: '2018',
+                addedAt: 0,
+                containerExtension: 'mp4'
+              }
+            : null,
+        listActiveDownloads: () => [
+          { kind: 'movie', streamId: 500, status: 'downloading' },
+          { kind: 'series', streamId: 9902, status: 'queued' }
+        ],
+        enqueueDownload
+      })
+    )
+
+    const initial = await server.configure({ enabled: true, port: 0 })
+    const pairRes = await fetch(`${initial.baseUrl}/pair-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: initial.pairingPin, bearer: true })
+    })
+    const cookie = (pairRes.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+    const { sessionToken } = (await pairRes.json()) as { sessionToken: string }
+    const bearer = `Bearer ${sessionToken}`
+
+    // 1. Scoped search: scope=series returns series + live totals across all scopes (including library!)
+    const sRes = await fetch(`${initial.baseUrl}/api/search?q=fallout&scope=series&page=1&pageSize=10`, {
+      headers: { Cookie: cookie }
+    })
+    expect(sRes.status).toBe(200)
+    const sJson = (await sRes.json()) as {
+      movies: unknown[]
+      series: Array<{ id: number; title: string }>
+      live: unknown[]
+      library: unknown[]
+      totals: { movies: number; series: number; live: number; library: number }
+      scope: string
+    }
+    expect(sJson.scope).toBe('series')
+    expect(sJson.series).toHaveLength(1)
+    expect(sJson.series[0]?.title).toBe('Fallout')
+    expect(sJson.movies).toHaveLength(0)
+    expect(sJson.library).toHaveLength(0)
+    expect(sJson.totals).toEqual({ movies: 3, series: 42, live: 0, library: 1 })
+    expect(searchSeriesSpy).toHaveBeenCalledWith(expect.objectContaining({ query: 'fallout', page: 1, pageSize: 10 }))
+
+    // Scope=library returns the local NAS match
+    const lRes = await fetch(`${initial.baseUrl}/api/search?q=fallout&scope=library`, {
+      headers: { Cookie: cookie }
+    })
+    const lJson = (await lRes.json()) as { library: Array<{ libraryId: number; title: string }> }
+    expect(lJson.library).toHaveLength(1)
+    expect(lJson.library[0]?.title).toBe('Fallout (NAS 4K)')
+
+    // 2. /api/resume auto-suggests S01E02 (nextUp: true) after S01E01 is watched
+    const rRes = await fetch(`${initial.baseUrl}/api/resume`, { headers: { Cookie: cookie } })
+    expect(rRes.status).toBe(200)
+    const rJson = (await rRes.json()) as {
+      items: Array<{ id: number; seriesId: number | null; title: string; nextUp?: boolean }>
+    }
+    expect(rJson.items).toHaveLength(1)
+    expect(rJson.items[0]).toMatchObject({ id: 9902, seriesId: 99, title: 'Fallout S01E02', nextUp: true })
+
+    // 3. /api/movie & /api/series expose persistent queued state; season download skips already-queued episodes
+    const mRes = await fetch(`${initial.baseUrl}/api/movie?id=500`, { headers: { Cookie: cookie } })
+    expect(((await mRes.json()) as { queued: boolean }).queued).toBe(true)
+
+    const serRes = await fetch(`${initial.baseUrl}/api/series?id=99`, { headers: { Cookie: cookie } })
+    const serJson = (await serRes.json()) as {
+      seasons: Array<{ episodes: Array<{ id: number; queued: boolean }> }>
+    }
+    expect(serJson.seasons[0]?.episodes.map((e) => ({ id: e.id, queued: e.queued }))).toEqual([
+      { id: 9901, queued: false },
+      { id: 9902, queued: true },
+      { id: 9903, queued: false }
+    ])
+
+    const dlSeasonRes = await fetch(`${initial.baseUrl}/api/download`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'season', seriesId: 99, seasonNumber: 1 })
+    })
+    expect(dlSeasonRes.status).toBe(200)
+    // Episode 9902 is already queued, so only 9901 and 9903 are added!
+    expect(((await dlSeasonRes.json()) as { added: number; skipped: number })).toMatchObject({
+      added: 2,
+      skipped: 1
+    })
+    expect(enqueueDownload).toHaveBeenCalledTimes(2)
+
+    // 4. POST /api/play (target: samsung) forwards nextEp & exposes payload on /api/state for handoff
+    await fetch(`${initial.baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ waitMs: 0 })
+    })
+    const playRes = await fetch(`${initial.baseUrl}/api/play`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'episode',
+        id: 9901,
+        seriesId: 99,
+        target: 'samsung',
+        nextEp: { payload: { type: 'episode', id: 9902, seriesId: 99 }, title: 'Fallout S01E02', startSecs: 0 }
+      })
+    })
+    expect(playRes.status).toBe(200)
+
+    const pollCmdRes = await fetch(`${initial.baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        waitMs: 0,
+        player: {
+          active: true,
+          state: 'playing',
+          title: 'Fallout S01E01',
+          live: false,
+          local: false,
+          positionSecs: 120,
+          durationSecs: 3600
+        }
+      })
+    })
+    const pollJson = (await pollCmdRes.json()) as {
+      commands: Array<{ type: string; nextEp?: { payload: { id: number }; title: string } }>
+    }
+    expect(pollJson.commands[0]?.type).toBe('play')
+    expect(pollJson.commands[0]?.nextEp).toMatchObject({
+      payload: { type: 'episode', id: 9902, seriesId: 99 },
+      title: 'Fallout S01E02'
+    })
+
+    const stateRes = await fetch(`${initial.baseUrl}/api/state`, { headers: { Cookie: cookie } })
+    const stateJson = (await stateRes.json()) as {
+      tizen: { player: { payload: { type: string; id: number; seriesId?: number } | null } }
+    }
+    expect(stateJson.tizen.player.payload).toEqual({ type: 'episode', id: 9901, seriesId: 99 })
   })
 })

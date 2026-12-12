@@ -34,6 +34,7 @@ import { remoteServer } from '../remoteServer/RemoteServer'
 import type {
   AppSettings,
   ConnectionTestResult,
+  LibraryRefreshResult,
   M3uConfigInput,
   PlayMediaKind,
   PlayRequest,
@@ -41,15 +42,13 @@ import type {
   XtreamCredentials
 } from '@shared/index'
 import { existsSync } from 'fs'
-import { statfs } from 'fs/promises'
+import { access, statfs } from 'fs/promises'
 import { normalizeForSearch } from '../store/searchText'
 import {
   isPathInside,
   isReadOnlyLibraryPath,
   normalizeLanUncPath,
-  pathKey,
-  pruneAnchor,
-  shouldPrune
+  pathKey
 } from '../library/libraryLogic'
 import { buildMovieIndex, resolveLibraryFile, scanLibrary } from '../library/scanLibrary'
 import { removeLibraryFile } from '../library/removeLibraryFile'
@@ -971,22 +970,22 @@ export const handlers: IpcHandlers = {
 
   [InvokeChannels.LIBRARY_LIST]: async () => {
     const { downloadDir, extraLibraryDirs } = settingsRepo.getSettings()
-    const folderMissing = !!downloadDir && !existsSync(downloadDir)
-    const missingExtraDirs = extraLibraryDirs.filter((d) => !existsSync(d))
-    const busy = libraryBusyKeys()
-    // Drop entries whose file is gone — never while their folder is unreachable.
-    const gone = libraryRepo
-      .listLibraryItems()
-      .filter(
-        (it) =>
-          !busy.has(pathKey(it.filePath)) &&
-          shouldPrune(
-            existsSync(it.filePath),
-            existsSync(pruneAnchor(it.filePath, downloadDir, process.platform, extraLibraryDirs))
-          )
-      )
-      .map((it) => it.id)
-    libraryRepo.removeLibraryItems(gone)
+    const checkDir = async (dir: string): Promise<boolean> => {
+      try {
+        await access(dir)
+        return true
+      } catch {
+        return false
+      }
+    }
+    // Check only the configured root folders asynchronously (NEVER per-file existsSync over SMB).
+    const [dlReachable, extraReachable] = await Promise.all([
+      downloadDir ? checkDir(downloadDir) : Promise.resolve(true),
+      Promise.all(extraLibraryDirs.map(async (d) => ({ dir: d, ok: await checkDir(d) })))
+    ])
+    const folderMissing = !!downloadDir && !dlReachable
+    const missingExtraDirs = extraReachable.filter((x) => !x.ok).map((x) => x.dir)
+
     const items = libraryRepo.listLibraryItems().map((it) =>
       isReadOnlyLibraryPath(it.filePath, downloadDir, extraLibraryDirs)
         ? { ...it, readOnly: true }
@@ -1019,31 +1018,7 @@ export const handlers: IpcHandlers = {
         'Aucun dossier configuré (Réglages → Téléchargements).'
       )
     }
-    // Series names read in file names → the catalogue series, when unique.
-    const seriesByName = new Map<string, { seriesId: number; image: string | null }[]>()
-    for (const s of seriesRepo.listSeriesNames()) {
-      const key = normalizeForSearch(s.name)
-      const list = seriesByName.get(key) ?? []
-      list.push({ seriesId: s.seriesId, image: s.cover })
-      seriesByName.set(key, list)
-    }
-    const result = await scanLibrary({
-      downloadDir,
-      extraDirs: extraLibraryDirs,
-      busyKeys: libraryBusyKeys(),
-      movieIndex: buildMovieIndex(catalogRepo.listMovieCandidates()),
-      findSeries: (name) => {
-        const found = seriesByName.get(normalizeForSearch(name)) ?? []
-        return found.length === 1 ? found[0]! : null
-      },
-      repo: {
-        list: libraryRepo.listLibraryItems,
-        upsert: libraryRepo.upsertLibraryItem,
-        updateSize: libraryRepo.updateLibraryItemSize,
-        remove: libraryRepo.removeLibraryItems
-      }
-    })
-    appLog.info('library', `Actualiser : ${result.added} ajouté(s), ${result.removed} retiré(s)`)
+    const result = await refreshLibraryCatalog('manuel')
     return ok(result)
   },
 
@@ -1287,6 +1262,59 @@ export const handlers: IpcHandlers = {
   // ---------------- phone remote-control server (LAN) ----------------
   [InvokeChannels.REMOTE_SERVER_STATUS]: () => ok(remoteServer.getStatus()),
   [InvokeChannels.REMOTE_SERVER_REGENERATE_TOKEN]: () => ok(remoteServer.regenerateToken())
+}
+
+let inFlightLibraryScan: Promise<LibraryRefreshResult> | null = null
+
+/**
+ * Scan all configured library roots (downloadDir + read-only NAS extra folders)
+ * into SQLite. Deduplicated: concurrent callers (startup scan + manual Actualiser)
+ * share the same in-flight scan instead of walking SMB twice.
+ */
+export function refreshLibraryCatalog(trigger: 'démarrage' | 'manuel' = 'manuel'): Promise<LibraryRefreshResult> {
+  if (inFlightLibraryScan) return inFlightLibraryScan
+  const run = (async (): Promise<LibraryRefreshResult> => {
+    const t0 = Date.now()
+    const { downloadDir, extraLibraryDirs } = settingsRepo.getSettings()
+    if (!downloadDir && extraLibraryDirs.length === 0) {
+      return { added: 0, removed: 0, folderMissing: false }
+    }
+    const seriesByName = new Map<string, { seriesId: number; image: string | null }[]>()
+    for (const s of seriesRepo.listSeriesNames()) {
+      const key = normalizeForSearch(s.name)
+      const list = seriesByName.get(key) ?? []
+      list.push({ seriesId: s.seriesId, image: s.cover })
+      seriesByName.set(key, list)
+    }
+    const result = await scanLibrary({
+      downloadDir,
+      extraDirs: extraLibraryDirs,
+      busyKeys: libraryBusyKeys(),
+      movieIndex: buildMovieIndex(catalogRepo.listMovieCandidates()),
+      findSeries: (name) => {
+        const found = seriesByName.get(normalizeForSearch(name)) ?? []
+        return found.length === 1 ? found[0]! : null
+      },
+      repo: {
+        list: libraryRepo.listLibraryItems,
+        upsert: libraryRepo.upsertLibraryItem,
+        updateSize: libraryRepo.updateLibraryItemSize,
+        remove: libraryRepo.removeLibraryItems,
+        runInTransaction: libraryRepo.runLibraryTransaction
+      }
+    })
+    const elapsedMs = Date.now() - t0
+    appLog.info(
+      'library',
+      `Actualiser (${trigger}) : ${result.added} ajouté(s), ${result.removed} retiré(s) en ${elapsedMs} ms`
+    )
+    return result
+  })()
+  inFlightLibraryScan = run
+  void run.finally(() => {
+    if (inFlightLibraryScan === run) inFlightLibraryScan = null
+  })
+  return run
 }
 
 /** Files being played, recorded or downloaded right now (pathKey). */

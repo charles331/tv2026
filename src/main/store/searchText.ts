@@ -44,3 +44,23 @@ export function nameSearch(
     params: words.map((w) => `%${w}%`)
   }
 }
+
+/**
+ * ORDER BY relevance bucket for a title search:
+ *  0 = exact normalized match ("dark" → "Dark")
+ *  1 = starts with normalized query ("dark" → "Dark Matter")
+ *  2 = contains normalized phrase at word boundary ("dark" → "The Dark Knight")
+ *  3 = contains all words anywhere
+ */
+export function nameRelevanceOrder(
+  column: string,
+  query: string
+): { expr: string; params: string[] } | null {
+  const words = normalizeForSearch(query).split(' ').filter(Boolean).slice(0, MAX_WORDS)
+  if (words.length === 0) return null
+  const phrase = words.join(' ')
+  return {
+    expr: `CASE WHEN ${SEARCH_NORM_FN}(${column}) = ? THEN 0 WHEN ${SEARCH_NORM_FN}(${column}) LIKE ? THEN 1 WHEN ${SEARCH_NORM_FN}(${column}) LIKE ? THEN 2 ELSE 3 END`,
+    params: [phrase, `${phrase}%`, `% ${phrase}%`]
+  }
+}
