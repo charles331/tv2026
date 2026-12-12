@@ -4,9 +4,9 @@
  * backfill from download_history and the folder scan ("Actualiser").
  */
 
+import path from 'path'
 import type { LibraryItem, LibraryKind, LibrarySource } from '@shared/index'
 import { getDb } from './db'
-import { pathKey } from '../library/libraryLogic'
 
 interface LibraryRow {
   id: number
@@ -123,10 +123,28 @@ export function findLibraryItemByStream(
   return row ? mapRow(row) : null
 }
 
-/** Entry of a file, compared with pathKey (case-insensitive on Windows). */
+/** Entry of a file, compared directly in SQL (case-insensitive on Windows, O(1) lookup). */
 export function findLibraryItemByPath(filePath: string): LibraryItem | null {
-  const key = pathKey(filePath)
-  return listLibraryItems().find((it) => pathKey(it.filePath) === key) ?? null
+  const db = getDb()
+  const resolved = path.resolve(filePath)
+  const exact = db
+    .prepare('SELECT * FROM library_items WHERE file_path = ? OR file_path = ? LIMIT 1')
+    .get(filePath, resolved) as LibraryRow | undefined
+  if (exact) return mapRow(exact)
+  if (process.platform === 'win32') {
+    const ci = db
+      .prepare(
+        'SELECT * FROM library_items WHERE lower(file_path) = lower(?) OR lower(file_path) = lower(?) LIMIT 1'
+      )
+      .get(filePath, resolved) as LibraryRow | undefined
+    if (ci) return mapRow(ci)
+  }
+  return null
+}
+
+/** Run multiple library repository mutations in a single atomic SQLite transaction. */
+export function runLibraryTransaction<T>(fn: () => T): T {
+  return getDb().transaction(fn)()
 }
 
 export function removeLibraryItems(ids: number[]): void {

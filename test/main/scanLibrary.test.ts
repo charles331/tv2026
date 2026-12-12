@@ -164,4 +164,37 @@ describe('scanLibrary', () => {
       await rm(serverDir, { recursive: true, force: true })
     }
   })
+
+  it('batches all DB mutations inside a single runInTransaction call', async () => {
+    let txCalls = 0
+    let insideTx = false
+    const upsertsInTx: boolean[] = []
+    const repo = {
+      list: () => [],
+      upsert: () => {
+        upsertsInTx.push(insideTx)
+      },
+      updateSize: () => undefined,
+      remove: () => undefined,
+      runInTransaction: <T,>(fn: () => T): T => {
+        txCalls++
+        insideTx = true
+        try {
+          return fn()
+        } finally {
+          insideTx = false
+        }
+      }
+    }
+    const res = await scanLibrary({
+      downloadDir: root,
+      busyKeys: new Set(),
+      movieIndex: new Map(),
+      findSeries: () => null,
+      repo
+    })
+    expect(res.added).toBe(2)
+    expect(txCalls).toBe(1)
+    expect(upsertsInTx).toEqual([true, true])
+  })
 })

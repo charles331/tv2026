@@ -24,6 +24,7 @@ import { downloadManager } from './downloads/DownloadManager'
 import { playerController } from './player/PlayerController'
 import { createProgressSink } from './player/progressTracker'
 import { addRecording, backfillLibraryOnce } from './library/libraryFeed'
+import { refreshLibraryCatalog } from './ipc/handlers'
 import { reminderScheduler } from './reminders/ReminderScheduler'
 import { remoteServer } from './remoteServer/RemoteServer'
 import { wireRemoteServer } from './remoteServer/wire'
@@ -402,6 +403,16 @@ if (!gotLock) {
     // check only DETECTS: download + visible install are user-driven, and the
     // lifecycle streams to the renderer via UPDATE_STATUS events.
     initAutoUpdates(makeEmitter(getWindows))
+
+    // Run one quiet background library scan shortly after startup so SQLite stays
+    // fresh (including Synology NAS folders) without blocking launch or UI navigation.
+    const startupScanTimer = setTimeout(() => {
+      if (isAppQuitting()) return
+      void refreshLibraryCatalog('démarrage').catch((e) => {
+        appLog.warn('library', `Scan au démarrage ignoré : ${(e as Error).message}`)
+      })
+    }, 2500)
+    startupScanTimer.unref?.()
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
