@@ -328,6 +328,14 @@ export function getMasterConnectionId(): string {
   return (list.find((c) => c.isMaster) ?? list[0])?.id ?? DEFAULT_SOURCE_ID
 }
 
+/** Human-readable log suffix (` [Name]`) when multiple connections exist, else empty string. */
+export function getConnectionLogTag(sourceId?: string | null): string {
+  const list = loadConnections()
+  if (list.length <= 1) return ''
+  const hit = findConnection(list, sourceId)
+  return ` [${hit.name}]`
+}
+
 /**
  * Resolve a `SourceScope` (`'master' | 'mix' | specific id`) into concrete SQL `source_id`s.
  * Always returns at least 1 id (falls back to Master).

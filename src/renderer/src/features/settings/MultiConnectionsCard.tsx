@@ -216,18 +216,37 @@ export function MultiConnectionsCard({
     async (profile: IptvConnectionProfile) => {
       setBusyId(`refresh:${profile.id}`)
       setStatusMessage(null)
+      const parts: string[] = []
+      const errors: string[] = []
       try {
-        const parts: string[] = []
-        const vod = unwrap(await api().catalog.refresh({ force: true, sourceId: profile.id }))
-        parts.push(`${vod.streams} films`)
-        const ser = unwrap(await api().series.refresh({ force: true, sourceId: profile.id }))
-        parts.push(`${ser.series} séries`)
-        const liv = unwrap(await api().live.refresh({ force: true, sourceId: profile.id }))
-        parts.push(`${liv.channels} chaînes`)
-        setStatusMessage(`« ${profile.name} » à jour : ${parts.join(', ')}.`)
-        onChanged?.(true)
-      } catch (e) {
-        setStatusMessage(`Erreur d’actualisation (${profile.name}) : ${describeError(e)}`)
+        try {
+          const vod = unwrap(await api().catalog.refresh({ force: true, sourceId: profile.id }))
+          parts.push(`${vod.streams} films`)
+        } catch (e) {
+          errors.push(`Films : ${describeError(e)}`)
+        }
+        try {
+          const ser = unwrap(await api().series.refresh({ force: true, sourceId: profile.id }))
+          parts.push(`${ser.series} séries`)
+        } catch (e) {
+          errors.push(`Séries : ${describeError(e)}`)
+        }
+        try {
+          const liv = unwrap(await api().live.refresh({ force: true, sourceId: profile.id }))
+          parts.push(`${liv.channels} chaînes`)
+        } catch (e) {
+          errors.push(`Direct : ${describeError(e)}`)
+        }
+        if (parts.length > 0) onChanged?.(true)
+        if (errors.length === 0) {
+          setStatusMessage(`« ${profile.name} » à jour : ${parts.join(', ')}.`)
+        } else if (parts.length > 0) {
+          setStatusMessage(
+            `« ${profile.name} » partiellement à jour (${parts.join(', ')}) — erreur ${errors.join(' ; ')}`
+          )
+        } else {
+          setStatusMessage(`Erreur d’actualisation (${profile.name}) : ${errors.join(' ; ')}`)
+        }
       } finally {
         setBusyId(null)
       }

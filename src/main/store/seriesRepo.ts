@@ -138,14 +138,28 @@ export function upsertSeries(series: SeriesStream[], sourceId = DEFAULT_SOURCE_I
        updated_at    = excluded.updated_at`
   )
   const tx = db.transaction((items: SeriesStream[]) => {
+    const knownCatsBySource = new Map<string, Set<string>>()
+    const getKnownCats = (sid: string): Set<string> => {
+      let set = knownCatsBySource.get(sid)
+      if (!set) {
+        const rows = db
+          .prepare('SELECT category_id FROM series_categories WHERE source_id = ?')
+          .all(sid) as { category_id: string }[]
+        set = new Set(rows.map((r) => r.category_id))
+        knownCatsBySource.set(sid, set)
+      }
+      return set
+    }
     for (const s of items) {
+      const sid = s.sourceId ?? sourceId
+      const catId = s.categoryId && getKnownCats(sid).has(s.categoryId) ? s.categoryId : null
       stmt.run({
-        sourceId: s.sourceId ?? sourceId,
+        sourceId: sid,
         seriesId: s.seriesId,
         name: s.name,
         cover: s.cover,
         rating: s.rating,
-        categoryId: s.categoryId || null,
+        categoryId: catId,
         year: s.year,
         lastModified: s.lastModified,
         plot: s.plot,

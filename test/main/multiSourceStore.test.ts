@@ -227,6 +227,59 @@ describe('SQLite v13 multi-source isolation (Master + Child)', () => {
     expect(m3uRepo.getStreamUrl('live', 7, undefined, 'default')).toBe('https://master.example/7.m3u8')
   })
 
+  it('gracefully coerces orphan/unlisted provider categoryIds to null without throwing FOREIGN KEY constraint failed', () => {
+    catalogRepo.upsertStreams(
+      [
+        {
+          streamId: 5001,
+          name: 'Orphan Cat Movie',
+          streamIcon: null,
+          rating: 7.5,
+          containerExtension: 'mkv',
+          categoryId: '999999-missing',
+          year: 2025,
+          addedAt: 1000
+        }
+      ],
+      'default'
+    )
+    expect(catalogRepo.getStream(5001, 'default')?.categoryId).toBe('')
+
+    seriesRepo.upsertSeries(
+      [
+        {
+          seriesId: 5002,
+          name: 'Orphan Cat Series',
+          cover: null,
+          rating: 8.0,
+          categoryId: '999999-missing',
+          year: 2025,
+          lastModified: 1000,
+          plot: null,
+          genre: null
+        }
+      ],
+      'default'
+    )
+    expect(seriesRepo.getSeries(5002, 'default')?.categoryId).toBe('')
+
+    liveRepo.upsertChannels(
+      [
+        {
+          streamId: 5003,
+          name: 'Orphan Cat Live Channel',
+          icon: null,
+          number: 99,
+          epgChannelId: null,
+          categoryId: '999999-missing',
+          hasArchive: false
+        }
+      ],
+      'default'
+    )
+    expect(liveRepo.getChannel(5003, 'default')?.categoryId).toBe('')
+  })
+
   it('scopes RemoteServer /api/state, /api/search, and /api/movie by source without polluting Master', async () => {
     // Re-seed both sources for RemoteServer test
     catalogRepo.upsertCategories([{ categoryId: 'cat-1', categoryName: 'Action Child', parentId: 0 }], 'child-1')

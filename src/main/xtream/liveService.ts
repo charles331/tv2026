@@ -12,7 +12,7 @@ import { parseXmltvByteStream } from './xmltv'
 import { appLog } from '../log/logger'
 import { withRefreshLog } from './refreshLog'
 import { isM3uSource, refreshM3uAll, resolveM3uEpgUrl } from '../m3u/m3uService'
-import { getMasterConnectionId } from '../secrets/connectionsStore'
+import { getConnectionLogTag, getMasterConnectionId } from '../secrets/connectionsStore'
 
 function resolveSid(sourceId?: string): string {
   return sourceId || getMasterConnectionId()
@@ -36,7 +36,7 @@ export async function refreshLive(force: boolean, sourceId?: string): Promise<Re
 
   return withRefreshLog(
     'live',
-    'Liste des chaînes',
+    `Liste des chaînes${getConnectionLogTag(sid)}`,
     async () => {
       if (isM3uSource(sid)) {
         await refreshM3uAll(force, sid)
@@ -218,7 +218,7 @@ async function downloadGuide(sourceId: string): Promise<number> {
   const stored = epgRepo.replaceGuide(kept, Date.now(), sourceId)
   appLog.info(
     'live',
-    `Guide des programmes [${sourceId}] mis à jour : ${stored} programmes à venir (${seen} dans le fichier) en ${Math.round((Date.now() - started) / 100) / 10} s`
+    `Guide des programmes${getConnectionLogTag(sourceId)} mis à jour : ${stored} programmes à venir (${seen} dans le fichier) en ${Math.round((Date.now() - started) / 100) / 10} s`
   )
   return stored
 }

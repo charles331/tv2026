@@ -22,7 +22,7 @@ import { getXtreamClient, XtreamError } from './index'
 import { fetchTmdbMovie } from '../tmdb/TmdbClient'
 import { getTmdbKey } from '../secrets/tmdbKey'
 import { isM3uSource, refreshM3uAll, resolveStreamUrl } from '../m3u/m3uService'
-import { getMasterConnectionId } from '../secrets/connectionsStore'
+import { getConnectionLogTag, getMasterConnectionId } from '../secrets/connectionsStore'
 import { connectionLockPool } from '../lock/ConnectionLock'
 
 function resolveSid(sourceId?: string): string {
@@ -51,7 +51,7 @@ export async function refreshCatalog(
 
   return withRefreshLog(
     'catalog',
-    'Catalogue des films',
+    `Catalogue des films${getConnectionLogTag(sid)}`,
     async () => {
       if (isM3uSource(sid)) {
         await refreshM3uAll(force, sid)

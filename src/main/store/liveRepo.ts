@@ -129,15 +129,29 @@ export function upsertChannels(channels: LiveStream[], sourceId = DEFAULT_SOURCE
        updated_at     = excluded.updated_at`
   )
   const tx = db.transaction((items: LiveStream[]) => {
+    const knownCatsBySource = new Map<string, Set<string>>()
+    const getKnownCats = (sid: string): Set<string> => {
+      let set = knownCatsBySource.get(sid)
+      if (!set) {
+        const rows = db
+          .prepare('SELECT category_id FROM live_categories WHERE source_id = ?')
+          .all(sid) as { category_id: string }[]
+        set = new Set(rows.map((r) => r.category_id))
+        knownCatsBySource.set(sid, set)
+      }
+      return set
+    }
     for (const s of items) {
+      const sid = s.sourceId ?? sourceId
+      const catId = s.categoryId && getKnownCats(sid).has(s.categoryId) ? s.categoryId : null
       stmt.run({
-        sourceId: s.sourceId ?? sourceId,
+        sourceId: sid,
         streamId: s.streamId,
         name: s.name,
         icon: s.icon,
         number: s.number,
         epgChannelId: s.epgChannelId,
-        categoryId: s.categoryId || null,
+        categoryId: catId,
         hasArchive: s.hasArchive ? 1 : 0,
         now
       })

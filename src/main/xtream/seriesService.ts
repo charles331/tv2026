@@ -9,7 +9,7 @@ import { seriesRepo } from '../store'
 import { getXtreamClient, XtreamError } from './index'
 import { withRefreshLog } from './refreshLog'
 import { isM3uSource, refreshM3uAll } from '../m3u/m3uService'
-import { getMasterConnectionId } from '../secrets/connectionsStore'
+import { getConnectionLogTag, getMasterConnectionId } from '../secrets/connectionsStore'
 
 function resolveSid(sourceId?: string): string {
   return sourceId || getMasterConnectionId()
@@ -36,7 +36,7 @@ export async function refreshSeries(
 
   return withRefreshLog(
     'series',
-    'Catalogue des séries',
+    `Catalogue des séries${getConnectionLogTag(sid)}`,
     async () => {
       if (isM3uSource(sid)) {
         await refreshM3uAll(force, sid)

@@ -151,15 +151,29 @@ export function upsertStreams(streams: VodStream[], sourceId = DEFAULT_SOURCE_ID
        updated_at          = excluded.updated_at`
   )
   const tx = db.transaction((items: VodStream[]) => {
+    const knownCatsBySource = new Map<string, Set<string>>()
+    const getKnownCats = (sid: string): Set<string> => {
+      let set = knownCatsBySource.get(sid)
+      if (!set) {
+        const rows = db
+          .prepare('SELECT category_id FROM vod_categories WHERE source_id = ?')
+          .all(sid) as { category_id: string }[]
+        set = new Set(rows.map((r) => r.category_id))
+        knownCatsBySource.set(sid, set)
+      }
+      return set
+    }
     for (const s of items) {
+      const sid = s.sourceId ?? sourceId
+      const catId = s.categoryId && getKnownCats(sid).has(s.categoryId) ? s.categoryId : null
       stmt.run({
-        sourceId: s.sourceId ?? sourceId,
+        sourceId: sid,
         streamId: s.streamId,
         name: s.name,
         streamIcon: s.streamIcon,
         rating: s.rating,
         containerExtension: s.containerExtension,
-        categoryId: s.categoryId || null,
+        categoryId: catId,
         year: s.year,
         addedAt: s.addedAt,
         now
