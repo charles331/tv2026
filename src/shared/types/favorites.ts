@@ -8,6 +8,7 @@
 export type FavoriteKind = 'movie' | 'series' | 'live'
 
 export interface FavoriteItem {
+  sourceId?: string
   kind: FavoriteKind
   /** stream_id (movie/live) or series_id. */
   itemId: number
@@ -28,6 +29,7 @@ export interface FavoriteItem {
 
 /** Request to add (pin) a favorite — carries the snapshot fields. */
 export interface AddFavoriteRequest {
+  sourceId?: string
   kind: FavoriteKind
   itemId: number
   name: string
@@ -38,6 +40,7 @@ export interface AddFavoriteRequest {
 
 /** Identify a favorite for read/remove. */
 export interface FavoriteRef {
+  sourceId?: string
   kind: FavoriteKind
   itemId: number
 }

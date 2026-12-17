@@ -84,12 +84,12 @@ export function ChannelGuide({
       setError(null)
       setEpg(null)
       try {
-        setEpg(unwrap(await api().live.fullEpg(channel.streamId)))
+        setEpg(unwrap(await api().live.fullEpg(channel.streamId, channel.sourceId)))
       } catch (e) {
         setError(describeError(e))
       }
     },
-    [channel.streamId]
+    [channel.streamId, channel.sourceId]
   )
 
   useEffect(() => {

@@ -12,12 +12,12 @@ import { downloadManager } from '../downloads/DownloadManager'
 import { downloadSubfolder, sanitizeFileName } from '../downloads/helpers'
 import { assertPathWithin } from '../ipc/validate'
 import { resolveLibraryFile } from '../library/scanLibrary'
-import { connectionLock } from '../lock/ConnectionLock'
+import { connectionLockPool } from '../lock/ConnectionLock'
 import { appLog } from '../log/logger'
 import { resolveStreamTarget } from '../m3u/m3uService'
 import { playerController } from '../player/PlayerController'
 import * as credentials from '../secrets/credentials'
-import * as m3uConfig from '../secrets/m3uConfig'
+import * as connectionsStore from '../secrets/connectionsStore'
 import {
   catalogRepo,
   downloadsRepo,
@@ -38,77 +38,74 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
   remoteServer.attach({
     platform: process.platform,
     emit,
-    getForbiddenUrlTokens: () => {
-      const tokens: string[] = []
-      const creds = credentials.getCredentials()
-      if (creds) {
-        if (creds.username) tokens.push(creds.username)
-        if (creds.password) tokens.push(creds.password)
-      }
-      const m3u = m3uConfig.getM3uConfig()
-      if (m3u && m3u.inputKind === 'url') {
-        try {
-          const u = new URL(m3u.location)
-          if (u.username) tokens.push(u.username)
-          if (u.password) tokens.push(u.password)
-          for (const [k, v] of u.searchParams.entries()) {
-            if (/^(?:username|user|password|pass|token|key|auth|secret)$/i.test(k) && v.length >= 3) {
-              tokens.push(v)
-            }
-          }
-        } catch {
-          // ignore unparseable URL
-        }
-      }
-      return tokens
-    },
+    getForbiddenUrlTokens: () => connectionsStore.getAllForbiddenTokens(),
     log: (level, message) => appLog[level]('remote', message),
+
+    listConnections: () =>
+      connectionsStore.listConnectionProfiles().map((c) => ({
+        id: c.id,
+        name: c.name,
+        isMaster: c.isMaster,
+        includeInMix: c.includeInMix,
+        maxConnections: c.maxConnectionsOverride ?? c.maxConnections
+      })),
+    getMasterConnectionId: () => connectionsStore.getMasterConnectionId(),
+    resolveSourceIds: (scope) => connectionsStore.resolveSourceIds(scope),
+    getDefaultSourceScope: () => settingsRepo.getSettings().defaultSourceScope,
 
     listLibrary: libraryRepo.listLibraryItems,
     getLibraryItem: libraryRepo.getLibraryItem,
     findLibraryByStream: libraryRepo.findLibraryItemByStream,
     resolveLibraryFile,
-    getCompletedDownloadPath: downloadsRepo.getCompletedPath,
+    getCompletedDownloadPath: (id, kind, sourceId) =>
+      downloadsRepo.getCompletedPath(id, kind, sourceId),
     listCompletedMovieIds: downloadsRepo.listCompletedStreamIds,
 
-    listVodCategories: catalogRepo.listCategories,
-    listVodStreams: catalogRepo.listStreams,
-    searchVodStreams: catalogRepo.searchStreams,
-    getVodStream: catalogRepo.getStream,
-    getVodInfo: (id) => getVodInfo(id).catch(() => catalogRepo.getCachedVodInfo(id)),
-    catalogCounts: catalogRepo.catalogCounts,
+    listVodCategories: (sourceIds) => catalogRepo.listCategories(sourceIds),
+    listVodStreams: (req, sourceIds) => catalogRepo.listStreams(req, sourceIds),
+    searchVodStreams: (req, sourceIds) => catalogRepo.searchStreams(req, sourceIds),
+    getVodStream: (id, sourceId) => catalogRepo.getStream(id, sourceId),
+    getVodInfo: (id, sourceId) =>
+      getVodInfo(id, sourceId).catch(() => catalogRepo.getCachedVodInfo(id, undefined, sourceId)),
+    catalogCounts: (sourceIds) => catalogRepo.catalogCounts(sourceIds),
 
-    listSeriesCategories: seriesRepo.listCategories,
-    listSeries: seriesRepo.listSeries,
-    searchSeries: seriesRepo.searchSeries,
-    getSeries: seriesRepo.getSeries,
-    getSeriesInfo: (id) => getSeriesInfo(id),
-    getCachedSeriesInfo: (id) => seriesRepo.getCachedSeriesInfo(id),
-    seriesCounts: seriesRepo.seriesCounts,
+    listSeriesCategories: (sourceIds) => seriesRepo.listCategories(sourceIds),
+    listSeries: (req, sourceIds) => seriesRepo.listSeries(req, sourceIds),
+    searchSeries: (req, sourceIds) => seriesRepo.searchSeries(req, sourceIds),
+    getSeries: (id, sourceId) => seriesRepo.getSeries(id, sourceId),
+    getSeriesInfo: (id, sourceId) => getSeriesInfo(id, sourceId),
+    getCachedSeriesInfo: (id, sourceId) =>
+      seriesRepo.getCachedSeriesInfo(id, undefined, sourceId),
+    seriesCounts: (sourceIds) => seriesRepo.seriesCounts(sourceIds),
 
-    listLiveCategories: liveRepo.listCategories,
-    listLiveChannels: liveRepo.listChannels,
-    searchLiveChannels: liveRepo.searchChannels,
-    getLiveChannel: liveRepo.getChannel,
-    liveCounts: liveRepo.liveCounts,
+    listLiveCategories: (sourceIds) => liveRepo.listCategories(sourceIds),
+    listLiveChannels: (req, sourceIds) => liveRepo.listChannels(req, sourceIds),
+    searchLiveChannels: (req, sourceIds) => liveRepo.searchChannels(req, sourceIds),
+    getLiveChannel: (id, sourceId) => liveRepo.getChannel(id, sourceId),
+    liveCounts: (sourceIds) => liveRepo.liveCounts(sourceIds),
 
-    refreshMovies: () => refreshCatalog(true),
-    refreshSeries: () => refreshSeries(true),
-    refreshLive: () => refreshLive(true),
-    searchGuide: (query, limit) => searchGuide(query, limit),
-    refreshGuide: () => refreshGuide(),
+    refreshMovies: (sourceId) => refreshCatalog(true, sourceId),
+    refreshSeries: (sourceId) => refreshSeries(true, sourceId),
+    refreshLive: (sourceId) => refreshLive(true, sourceId),
+    searchGuide: (query, limit, sourceIds) => searchGuide(query, limit, sourceIds),
+    refreshGuide: (sourceId) => refreshGuide(sourceId),
 
     listFavorites: favoritesRepo.listFavorites,
     addFavorite: favoritesRepo.addFavorite,
-    removeFavorite: favoritesRepo.removeFavorite,
+    removeFavorite: (kind, itemId, sourceId) => favoritesRepo.removeFavorite(kind, itemId, sourceId),
 
     listProgress: progressRepo.listProgress,
-    getProgress: progressRepo.getProgress,
+    getProgress: (kind, itemId, sourceId) => progressRepo.getProgress(kind, itemId, sourceId),
     saveProgress: progressRepo.saveProgress,
 
     listActiveDownloads: () =>
-      downloadManager.list().map((d) => ({ kind: d.kind, streamId: d.streamId, status: d.status })),
-    enqueueDownload: async ({ kind, streamId, seriesId }) => {
+      downloadManager.list().map((d) => ({
+        sourceId: d.sourceId,
+        kind: d.kind,
+        streamId: d.streamId,
+        status: d.status
+      })),
+    enqueueDownload: async ({ kind, streamId, seriesId, sourceId }) => {
       const settings = settingsRepo.getSettings()
       if (!settings.downloadDir) {
         return {
@@ -116,11 +113,16 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
           message: 'Aucun dossier de téléchargement configuré dans TV2026 (Réglages → Téléchargements).'
         }
       }
-      if (!credentials.getCredentialsStatus().hasCredentials) {
+      const sid = sourceId || connectionsStore.getMasterConnectionId()
+      const hasCreds =
+        connectionsStore.getXtreamCredentialsFor(sid) !== null ||
+        connectionsStore.getM3uConfigFor(sid) !== null ||
+        credentials.getCredentialsStatus().hasCredentials
+      if (!hasCreds) {
         return { ok: false, message: 'Aucun identifiant IPTV configuré.' }
       }
       if (kind === 'movie') {
-        const movie = catalogRepo.getStream(streamId)
+        const movie = catalogRepo.getStream(streamId, sid)
         if (!movie) return { ok: false, message: 'Film introuvable dans le catalogue.' }
         const rawExt = movie.containerExtension.replace(/[^a-z0-9]/gi, '').toLowerCase()
         const ext = /^(?:mkv|mp4|avi|ts|m4v|mov|webm|flv|mpg|mpeg|wmv)$/.test(rawExt) ? rawExt : 'mkv'
@@ -128,6 +130,7 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
         const destDir = join(settings.downloadDir, downloadSubfolder('movie'))
         const destPath = assertPathWithin(join(destDir, safeName), settings.downloadDir)
         const item = downloadManager.add({
+          sourceId: sid,
           streamId: movie.streamId,
           kind: 'movie',
           name: movie.name,
@@ -140,7 +143,7 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
       }
 
       if (!seriesId) return { ok: false, message: 'Identifiant de série requis.' }
-      const info = await getSeriesInfo(seriesId)
+      const info = await getSeriesInfo(seriesId, sid)
       const ep = info.seasons.flatMap((s) => s.episodes).find((e) => e.episodeId === streamId)
       if (!ep) return { ok: false, message: 'Épisode introuvable.' }
       const rawExt = ep.containerExtension.replace(/[^a-z0-9]/gi, '').toLowerCase()
@@ -151,6 +154,7 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
       const destDir = join(settings.downloadDir, downloadSubfolder('series'))
       const destPath = assertPathWithin(join(destDir, safeName), settings.downloadDir)
       const item = downloadManager.add({
+        sourceId: sid,
         streamId: ep.episodeId,
         kind: 'series',
         name,
@@ -204,12 +208,20 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
     resolveMediaStream: (req) => resolveStreamTarget(req),
 
     streamLock: {
-      current: () => connectionLock.current(),
-      acquire: () => connectionLock.acquire('playback'),
-      release: (token) => connectionLock.release(token)
+      current: (sourceId) => connectionLockPool.forSource(sourceId).current(),
+      acquire: (sourceId) => connectionLockPool.forSource(sourceId).acquire('playback'),
+      release: (token, sourceId) => connectionLockPool.forSource(sourceId).release(token),
+      hasFreeSlot: (sourceId) => {
+        const lock = connectionLockPool.forSource(sourceId)
+        return lock.activeCount < lock.getCapacity()
+      }
     },
 
-    getXtreamCredentials: () =>
-      settingsRepo.getSettings().sourceType === 'xtream' ? credentials.getCredentials() : null
+    getXtreamCredentials: () => {
+      const masterId = connectionsStore.getMasterConnectionId()
+      return connectionsStore.getSourceTypeFor(masterId) === 'xtream'
+        ? connectionsStore.getXtreamCredentialsFor(masterId)
+        : null
+    }
   })
 }

@@ -24,6 +24,7 @@ import {
 } from '../../components/ui'
 import { formatBytes, formatClock, formatDuration, formatRating, trailerUrl } from '../../lib/format'
 import { FavoriteButton } from '../favorites/FavoriteButton'
+import { SourceBadge } from '../../components/SourceScopeBar'
 import { FileQualityPill, LowQualityTag, formatMbps, type FilePillState } from './quality'
 
 /**
@@ -43,7 +44,7 @@ export function MovieDetail({
 }): ReactElement {
   const { add, downloadedStreamIds, items } = useDownloads()
   const progressStore = useProgress()
-  const watchProgress = progressStore.get('movie', stream.streamId)
+  const watchProgress = progressStore.get('movie', stream.streamId, stream.sourceId)
   const resumeAt = resumeStart(watchProgress)
   const [info, setInfo] = useState<VodInfo | null>(null)
   const [loading, setLoading] = useState(true)
@@ -62,7 +63,7 @@ export function MovieDetail({
   useEffect(() => {
     let alive = true
     api()
-      .downloads.localPath(stream.streamId)
+      .downloads.localPath(stream.streamId, 'movie', stream.sourceId)
       .then((r) => {
         if (alive) setOnDisk(r.ok && r.data.path != null)
       })
@@ -70,7 +71,7 @@ export function MovieDetail({
     return () => {
       alive = false
     }
-  }, [stream.streamId, completedCount])
+  }, [stream.streamId, stream.sourceId, completedCount])
   const inQueue = items.some(
     (it) =>
       it.streamId === stream.streamId &&
@@ -92,7 +93,7 @@ export function MovieDetail({
     (manual: boolean) => {
       setFileState({ kind: 'checking' })
       api()
-        .catalog.checkFile(stream.streamId, manual)
+        .catalog.checkFile(stream.streamId, manual, stream.sourceId)
         .then((r) => {
           const res = unwrap(r)
           if (res.status === 'ok') publishFileCheck(stream.streamId, res)
@@ -100,7 +101,7 @@ export function MovieDetail({
         })
         .catch((e) => setFileState({ kind: 'error', message: describeError(e) }))
     },
-    [stream.streamId]
+    [stream.streamId, stream.sourceId]
   )
 
   // "Analyser": real resolution + codec (mpv reads the first frame, a few seconds).
@@ -108,7 +109,7 @@ export function MovieDetail({
     setAnalyzing(true)
     setAnalyzeError(null)
     api()
-      .catalog.analyzeFile(stream.streamId)
+      .catalog.analyzeFile(stream.streamId, stream.sourceId)
       .then((r) => {
         const res = unwrap(r)
         if (res.status === 'ok') {
@@ -120,7 +121,7 @@ export function MovieDetail({
       })
       .catch((e) => setAnalyzeError(describeError(e)))
       .finally(() => setAnalyzing(false))
-  }, [stream.streamId])
+  }, [stream.streamId, stream.sourceId])
 
   useEffect(() => {
     checkFile(false)
@@ -141,11 +142,11 @@ export function MovieDetail({
     setLoading(true)
     setError(null)
     api()
-      .catalog.getInfo(stream.streamId)
+      .catalog.getInfo(stream.streamId, stream.sourceId)
       .then((r) => setInfo(unwrap(r)))
       .catch((e) => setError(describeError(e)))
       .finally(() => setLoading(false))
-  }, [stream.streamId])
+  }, [stream.streamId, stream.sourceId])
 
   useEffect(() => {
     load()
@@ -183,6 +184,7 @@ export function MovieDetail({
     setActionMessage(null)
     try {
       await add({
+        sourceId: stream.sourceId,
         streamId: stream.streamId,
         name: info?.name ?? stream.name,
         containerExtension: info?.containerExtension ?? stream.containerExtension,
@@ -251,13 +253,17 @@ export function MovieDetail({
             </div>
 
             <div className="min-w-0 flex-1 pt-16 sm:pt-20">
-              <h2 className="text-2xl font-semibold tracking-tight text-white">{displayName(title)}</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-2xl font-semibold tracking-tight text-white">{displayName(title)}</h2>
+                <SourceBadge sourceId={stream.sourceId} />
+              </div>
               <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-gray-400">
                 {year != null && <span>{year}</span>}
                 <FocusButton
                   type="button"
                   onClick={() =>
                     void progressStore.setWatched({
+                      sourceId: stream.sourceId,
                       kind: 'movie',
                       itemId: stream.streamId,
                       watched: !watchProgress?.watched,
@@ -381,6 +387,7 @@ export function MovieDetail({
                 <FavoriteButton
                   size="lg"
                   req={{
+                    sourceId: stream.sourceId,
                     kind: 'movie',
                     itemId: stream.streamId,
                     name: title,

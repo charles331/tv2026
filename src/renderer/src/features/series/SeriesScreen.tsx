@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react'
+import { useEffect, useState, type ReactElement } from 'react'
 import { displayName } from '@shared/displayName'
 import type {
   FavoriteItem,
@@ -10,6 +10,8 @@ import type {
 import { api, unwrap } from '../../lib/ipc'
 import { useAsync, useDebounced } from '../../lib/hooks'
 import { useFavorites, FAVORITES_CATEGORY_ID } from '../../lib/favorites'
+import { useConnections } from '../../lib/connections'
+import { SourceScopeBar } from '../../components/SourceScopeBar'
 import { FavoritesView } from '../favorites/FavoritesView'
 import { useProgress, CONTINUE_CATEGORY_ID } from '../../lib/progress'
 import { ContinueView } from '../progress/ContinueView'
@@ -51,6 +53,7 @@ function toSidebarCategories(cats: SeriesCategory[]): VodCategory[] {
 /** Build a minimal SeriesStream from a favorite snapshot (to open the detail). */
 function favToSeries(f: FavoriteItem): SeriesStream {
   return {
+    sourceId: f.sourceId,
     seriesId: f.itemId,
     name: f.name,
     cover: f.image,
@@ -83,6 +86,7 @@ export function SeriesScreen({
   const [sortBy, sortDir] = sort.split(':') as [SortBy, 'asc' | 'desc']
 
   const favorites = useFavorites()
+  const { scope } = useConnections()
   const isFavorites = categoryId === FAVORITES_CATEGORY_ID
   // "Reprendre": started but not finished. Like Favoris, it is a list of its
   // own (no catalogue query, no search / sort).
@@ -90,16 +94,23 @@ export function SeriesScreen({
   const isContinue = categoryId === CONTINUE_CATEGORY_ID
   const isPinned = isFavorites || isContinue
 
+  useEffect(() => {
+    setCategoryId((prev) =>
+      prev === FAVORITES_CATEGORY_ID || prev === CONTINUE_CATEGORY_ID ? prev : null
+    )
+  }, [scope])
+
   const categoriesState = useAsync<SeriesCategory[]>(
-    () => api().series.listCategories().then(unwrap),
-    []
+    () => api().series.listCategories(scope).then(unwrap),
+    [scope]
   )
 
   const feed = useSeriesFeed({
     categoryId: isPinned ? null : categoryId,
     query: isPinned ? '' : query,
     sortBy,
-    sortDir
+    sortDir,
+    sourceScope: scope
   })
 
   // Remote control: once the first page is there, the grid takes the selection.
@@ -138,7 +149,7 @@ export function SeriesScreen({
       <div className="flex min-w-0 flex-1 flex-col">
         <FocusZone
           focusKey="series-toolbar"
-          className="flex items-center gap-3 border-b border-white/10 px-5 py-3"
+          className="flex flex-wrap items-center gap-3 border-b border-white/10 px-5 py-3"
         >
           <div className="relative max-w-md flex-1">
             <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">
@@ -153,6 +164,7 @@ export function SeriesScreen({
               disabled={isPinned}
             />
           </div>
+          <SourceScopeBar />
           <SelectMenu
             focusKey="series-sort"
             value={sort}

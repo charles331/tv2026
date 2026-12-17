@@ -14,7 +14,7 @@ import { InvokeChannels, EventChannels, err } from '@shared/index'
 import { scrubSecrets } from '../log/scrub'
 import { handlers } from './handlers'
 import { ValidationError } from './validate'
-import { connectionLock } from '../lock/ConnectionLock'
+import { connectionLockPool } from '../lock/ConnectionLock'
 
 let registered = false
 
@@ -86,7 +86,8 @@ export function makeEmitter(getWindows: () => BrowserWindow[]) {
  */
 export function wireConnectionLockEvents(getWindows: () => BrowserWindow[]): () => void {
   const emit = makeEmitter(getWindows)
-  return connectionLock.onBusyChange((state) => {
+  return connectionLockPool.onBusyChange(() => {
+    const state = connectionLockPool.aggregateState()
     // A sub-second file probe is invisible to the user: report it as idle so the
     // UI doesn't flash a "connexion occupée" state on every movie page opened.
     if (state.reason === 'probe') {

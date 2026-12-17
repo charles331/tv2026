@@ -3,6 +3,7 @@
  * series_categories, series, series_info_cache. Mirrors catalogRepo.
  */
 
+import { DEFAULT_SOURCE_ID } from '@shared/index'
 import type {
   ListSeriesRequest,
   Page,
@@ -15,6 +16,7 @@ import { getDb } from './db'
 import { nameRelevanceOrder, nameSearch } from './searchText'
 
 interface CategoryRow {
+  source_id: string
   category_id: string
   category_name: string
   parent_id: number
@@ -22,6 +24,7 @@ interface CategoryRow {
 }
 
 interface SeriesRow {
+  source_id: string
   series_id: number
   name: string
   cover: string | null
@@ -33,8 +36,18 @@ interface SeriesRow {
   genre: string | null
 }
 
+function normalizeSourceIds(sourceIds?: readonly string[]): string[] {
+  if (!sourceIds) return [DEFAULT_SOURCE_ID]
+  return [...new Set(sourceIds.filter(Boolean))]
+}
+
+function sourceInClause(col: string, sourceIds: readonly string[]): string {
+  return `${col} IN (${sourceIds.map(() => '?').join(', ')})`
+}
+
 function mapCategory(r: CategoryRow): SeriesCategory {
   return {
+    sourceId: r.source_id,
     categoryId: r.category_id,
     categoryName: r.category_name,
     parentId: r.parent_id,
@@ -44,6 +57,7 @@ function mapCategory(r: CategoryRow): SeriesCategory {
 
 function mapSeries(r: SeriesRow): SeriesStream {
   return {
+    sourceId: r.source_id,
     seriesId: r.series_id,
     name: r.name,
     cover: r.cover,
@@ -58,48 +72,61 @@ function mapSeries(r: SeriesRow): SeriesStream {
 
 // --- categories ---
 
-export function upsertCategories(categories: SeriesCategory[]): void {
+export function upsertCategories(
+  categories: SeriesCategory[],
+  sourceId = DEFAULT_SOURCE_ID
+): void {
   const db = getDb()
   const now = Date.now()
   const stmt = db.prepare(
-    `INSERT INTO series_categories (category_id, category_name, parent_id, updated_at)
-     VALUES (@categoryId, @categoryName, @parentId, @now)
-     ON CONFLICT(category_id) DO UPDATE SET
+    `INSERT INTO series_categories (source_id, category_id, category_name, parent_id, updated_at)
+     VALUES (@sourceId, @categoryId, @categoryName, @parentId, @now)
+     ON CONFLICT(source_id, category_id) DO UPDATE SET
        category_name = excluded.category_name,
        parent_id     = excluded.parent_id,
        updated_at    = excluded.updated_at`
   )
   const tx = db.transaction((items: SeriesCategory[]) => {
     for (const c of items) {
-      stmt.run({ categoryId: c.categoryId, categoryName: c.categoryName, parentId: c.parentId, now })
+      stmt.run({
+        sourceId: c.sourceId ?? sourceId,
+        categoryId: c.categoryId,
+        categoryName: c.categoryName,
+        parentId: c.parentId,
+        now
+      })
     }
   })
   tx(categories)
 }
 
-export function listCategories(): SeriesCategory[] {
+export function listCategories(sourceIds?: readonly string[]): SeriesCategory[] {
+  const ids = normalizeSourceIds(sourceIds)
+  if (ids.length === 0) return []
   const rows = getDb()
     .prepare(
-      `SELECT c.category_id, c.category_name, c.parent_id,
-              (SELECT COUNT(*) FROM series s WHERE s.category_id = c.category_id) AS series_count
+      `SELECT c.source_id, c.category_id, c.category_name, c.parent_id,
+              (SELECT COUNT(*) FROM series s
+               WHERE s.source_id = c.source_id AND s.category_id = c.category_id) AS series_count
        FROM series_categories c
+       WHERE ${sourceInClause('c.source_id', ids)}
        ORDER BY c.category_name COLLATE NOCASE`
     )
-    .all() as CategoryRow[]
+    .all(...ids) as CategoryRow[]
   return rows.map(mapCategory)
 }
 
 // --- series ---
 
-export function upsertSeries(series: SeriesStream[]): void {
+export function upsertSeries(series: SeriesStream[], sourceId = DEFAULT_SOURCE_ID): void {
   const db = getDb()
   const now = Date.now()
   const stmt = db.prepare(
     `INSERT INTO series
-       (series_id, name, cover, rating, category_id, year, last_modified, plot, genre, updated_at)
+       (source_id, series_id, name, cover, rating, category_id, year, last_modified, plot, genre, updated_at)
      VALUES
-       (@seriesId, @name, @cover, @rating, @categoryId, @year, @lastModified, @plot, @genre, @now)
-     ON CONFLICT(series_id) DO UPDATE SET
+       (@sourceId, @seriesId, @name, @cover, @rating, @categoryId, @year, @lastModified, @plot, @genre, @now)
+     ON CONFLICT(source_id, series_id) DO UPDATE SET
        name          = excluded.name,
        cover         = excluded.cover,
        rating        = excluded.rating,
@@ -113,6 +140,7 @@ export function upsertSeries(series: SeriesStream[]): void {
   const tx = db.transaction((items: SeriesStream[]) => {
     for (const s of items) {
       stmt.run({
+        sourceId: s.sourceId ?? sourceId,
         seriesId: s.seriesId,
         name: s.name,
         cover: s.cover,
@@ -136,17 +164,27 @@ const SORT_COLUMNS: Record<NonNullable<ListSeriesRequest['sortBy']>, string> = {
   year: 'year'
 }
 
-export function listSeries(req: ListSeriesRequest): Page<SeriesStream> {
+export function listSeries(
+  req: ListSeriesRequest,
+  sourceIds?: readonly string[]
+): Page<SeriesStream> {
   const db = getDb()
   const page = Math.max(1, req.page)
   const pageSize = Math.min(200, Math.max(1, req.pageSize))
+  const ids = normalizeSourceIds(sourceIds)
+  if (ids.length === 0) return { items: [], page, pageSize, total: 0 }
   const offset = (page - 1) * pageSize
   const sortKey = req.sortBy ?? 'name'
   const sortCol = Object.hasOwn(SORT_COLUMNS, sortKey) ? SORT_COLUMNS[sortKey] : 'name COLLATE NOCASE'
   const dir = req.sortDir === 'desc' ? 'DESC' : 'ASC'
 
-  const where = req.categoryId ? 'WHERE category_id = ?' : ''
-  const params = req.categoryId ? [req.categoryId] : []
+  const clauses = [sourceInClause('source_id', ids)]
+  const params: (string | number)[] = [...ids]
+  if (req.categoryId) {
+    clauses.push('category_id = ?')
+    params.push(req.categoryId)
+  }
+  const where = `WHERE ${clauses.join(' AND ')}`
 
   const total = (
     db.prepare(`SELECT COUNT(*) AS n FROM series ${where}`).get(...params) as { n: number }
@@ -159,10 +197,15 @@ export function listSeries(req: ListSeriesRequest): Page<SeriesStream> {
   return { items: rows.map(mapSeries), page, pageSize, total }
 }
 
-export function searchSeries(req: SearchSeriesRequest): Page<SeriesStream> {
+export function searchSeries(
+  req: SearchSeriesRequest,
+  sourceIds?: readonly string[]
+): Page<SeriesStream> {
   const db = getDb()
   const page = Math.max(1, req.page)
   const pageSize = Math.min(200, Math.max(1, req.pageSize))
+  const ids = normalizeSourceIds(sourceIds)
+  if (ids.length === 0) return { items: [], page, pageSize, total: 0 }
   const offset = (page - 1) * pageSize
   // Accent-insensitive, words in any order (see searchText.ts).
   const match = nameSearch('name', req.query)
@@ -172,12 +215,13 @@ export function searchSeries(req: SearchSeriesRequest): Page<SeriesStream> {
   const dir = req.sortDir === 'desc' ? 'DESC' : 'ASC'
 
   const catClause = req.categoryId ? 'AND category_id = ?' : ''
-  const baseParams: (string | number)[] = [...match.params]
+  const srcClause = sourceInClause('source_id', ids)
+  const baseParams: (string | number)[] = [...ids, ...match.params]
   if (req.categoryId) baseParams.push(req.categoryId)
 
   const total = (
     db
-      .prepare(`SELECT COUNT(*) AS n FROM series WHERE ${match.clause} ${catClause}`)
+      .prepare(`SELECT COUNT(*) AS n FROM series WHERE ${srcClause} AND ${match.clause} ${catClause}`)
       .get(...baseParams) as { n: number }
   ).n
 
@@ -186,7 +230,7 @@ export function searchSeries(req: SearchSeriesRequest): Page<SeriesStream> {
   const rows = db
     .prepare(
       `SELECT * FROM series
-       WHERE ${match.clause} ${catClause}
+       WHERE ${srcClause} AND ${match.clause} ${catClause}
        ORDER BY ${orderClause}
        LIMIT ? OFFSET ?`
     )
@@ -195,34 +239,42 @@ export function searchSeries(req: SearchSeriesRequest): Page<SeriesStream> {
   return { items: rows.map(mapSeries), page, pageSize, total }
 }
 
-export function getSeries(seriesId: number): SeriesStream | null {
+export function getSeries(seriesId: number, sourceId = DEFAULT_SOURCE_ID): SeriesStream | null {
   const row = getDb()
-    .prepare('SELECT * FROM series WHERE series_id = ?')
-    .get(seriesId) as SeriesRow | undefined
+    .prepare('SELECT * FROM series WHERE source_id = ? AND series_id = ?')
+    .get(sourceId, seriesId) as SeriesRow | undefined
   return row ? mapSeries(row) : null
 }
 
 // --- info cache ---
 
-export function cacheSeriesInfo(info: SeriesInfo): void {
+export function cacheSeriesInfo(info: SeriesInfo, sourceId = DEFAULT_SOURCE_ID): void {
+  const sid = info.sourceId ?? sourceId
   getDb()
     .prepare(
-      `INSERT INTO series_info_cache (series_id, info_json, fetched_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(series_id) DO UPDATE SET
+      `INSERT INTO series_info_cache (source_id, series_id, info_json, fetched_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(source_id, series_id) DO UPDATE SET
          info_json = excluded.info_json, fetched_at = excluded.fetched_at`
     )
-    .run(info.seriesId, JSON.stringify(info), Date.now())
+    .run(sid, info.seriesId, JSON.stringify({ ...info, sourceId: sid }), Date.now())
 }
 
-export function getCachedSeriesInfo(seriesId: number, maxAgeMs?: number): SeriesInfo | null {
+export function getCachedSeriesInfo(
+  seriesId: number,
+  maxAgeMs?: number,
+  sourceId = DEFAULT_SOURCE_ID
+): SeriesInfo | null {
   const row = getDb()
-    .prepare('SELECT info_json, fetched_at FROM series_info_cache WHERE series_id = ?')
-    .get(seriesId) as { info_json: string; fetched_at: number } | undefined
+    .prepare(
+      'SELECT info_json, fetched_at FROM series_info_cache WHERE source_id = ? AND series_id = ?'
+    )
+    .get(sourceId, seriesId) as { info_json: string; fetched_at: number } | undefined
   if (!row) return null
   if (maxAgeMs !== undefined && Date.now() - row.fetched_at > maxAgeMs) return null
   try {
-    return JSON.parse(row.info_json) as SeriesInfo
+    const parsed = JSON.parse(row.info_json) as SeriesInfo
+    return { ...parsed, sourceId }
   } catch {
     return null
   }
@@ -233,19 +285,25 @@ export function getCachedSeriesInfo(seriesId: number, maxAgeMs?: number): Series
  * provider has no episode → series lookup). Null when that series page was never
  * opened on this machine, or the series left the catalogue.
  */
-export function findSeriesByEpisode(episodeId: number): SeriesStream | null {
+export function findSeriesByEpisode(
+  episodeId: number,
+  sourceId = DEFAULT_SOURCE_ID
+): SeriesStream | null {
   const rows = getDb()
     .prepare(
       `SELECT c.series_id, c.info_json FROM series_info_cache c
-       JOIN series s ON s.series_id = c.series_id
-       WHERE c.info_json LIKE ?`
+       JOIN series s ON s.source_id = c.source_id AND s.series_id = c.series_id
+       WHERE c.source_id = ? AND c.info_json LIKE ?`
     )
-    .all(`%"episodeId":${Math.trunc(episodeId)}%`) as { series_id: number; info_json: string }[]
+    .all(sourceId, `%"episodeId":${Math.trunc(episodeId)}%`) as {
+    series_id: number
+    info_json: string
+  }[]
   for (const row of rows) {
     try {
       const info = JSON.parse(row.info_json) as SeriesInfo
       if (info.seasons.some((season) => season.episodes.some((e) => e.episodeId === episodeId))) {
-        return getSeries(row.series_id)
+        return getSeries(row.series_id, sourceId)
       }
     } catch {
       // Corrupt cache row: ignore it.
@@ -254,28 +312,57 @@ export function findSeriesByEpisode(episodeId: number): SeriesStream | null {
   return null
 }
 
-export function seriesCounts(): { categories: number; series: number } {
+export function seriesCounts(sourceIds?: readonly string[]): { categories: number; series: number } {
   const db = getDb()
+  const ids = normalizeSourceIds(sourceIds)
+  if (ids.length === 0) return { categories: 0, series: 0 }
+  const clause = sourceInClause('source_id', ids)
   return {
-    categories: (db.prepare('SELECT COUNT(*) AS n FROM series_categories').get() as { n: number })
-      .n,
-    series: (db.prepare('SELECT COUNT(*) AS n FROM series').get() as { n: number }).n
+    categories: (
+      db.prepare(`SELECT COUNT(*) AS n FROM series_categories WHERE ${clause}`).get(...ids) as {
+        n: number
+      }
+    ).n,
+    series: (
+      db.prepare(`SELECT COUNT(*) AS n FROM series WHERE ${clause}`).get(...ids) as { n: number }
+    ).n
   }
 }
 
 /** Every series (id, name, cover), to recognise a series name read in a file name. */
-export function listSeriesNames(): { seriesId: number; name: string; cover: string | null }[] {
-  return getDb()
-    .prepare('SELECT series_id AS seriesId, name, cover FROM series')
+export function listSeriesNames(sourceIds?: readonly string[]): {
+  seriesId: number
+  name: string
+  cover: string | null
+  sourceId?: string
+}[] {
+  const db = getDb()
+  if (sourceIds && sourceIds.length > 0) {
+    const ids = normalizeSourceIds(sourceIds)
+    return db
+      .prepare(
+        `SELECT series_id AS seriesId, name, cover, source_id AS sourceId
+         FROM series WHERE ${sourceInClause('source_id', ids)}`
+      )
+      .all(...ids) as ReturnType<typeof listSeriesNames>
+  }
+  return db
+    .prepare('SELECT series_id AS seriesId, name, cover, source_id AS sourceId FROM series')
     .all() as ReturnType<typeof listSeriesNames>
 }
 
-/** Clear cached series categories, series and detail cache (e.g. source switch or M3U replace). */
-export function clearAll(): void {
+/** Clear cached series categories, series and detail cache for a single source (or all if omitted). */
+export function clearAll(sourceId?: string): void {
   const db = getDb()
   db.transaction(() => {
-    db.prepare('DELETE FROM series_info_cache').run()
-    db.prepare('DELETE FROM series').run()
-    db.prepare('DELETE FROM series_categories').run()
+    if (sourceId) {
+      db.prepare('DELETE FROM series_info_cache WHERE source_id = ?').run(sourceId)
+      db.prepare('DELETE FROM series WHERE source_id = ?').run(sourceId)
+      db.prepare('DELETE FROM series_categories WHERE source_id = ?').run(sourceId)
+    } else {
+      db.prepare('DELETE FROM series_info_cache').run()
+      db.prepare('DELETE FROM series').run()
+      db.prepare('DELETE FROM series_categories').run()
+    }
   })()
 }

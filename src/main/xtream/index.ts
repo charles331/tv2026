@@ -25,8 +25,8 @@ export type { XtreamErrorKind } from './errors'
  * responsible for calling `await client.close()` when done with a batch of
  * requests, to release pooled sockets.
  */
-export function getXtreamClient(): XtreamClient {
-  const creds = getCredentials()
+export function getXtreamClient(sourceId?: string): XtreamClient {
+  const creds = getCredentials(sourceId)
   if (!creds) {
     throw new XtreamError(
       'NO_CREDENTIALS',

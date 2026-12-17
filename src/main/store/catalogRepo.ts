@@ -5,6 +5,7 @@
  * the renderer reads via list/search through the IPC handlers.
  */
 
+import { DEFAULT_SOURCE_ID } from '@shared/index'
 import type {
   ListStreamsRequest,
   Page,
@@ -18,6 +19,7 @@ import { getDb } from './db'
 import { nameRelevanceOrder, nameSearch } from './searchText'
 
 interface CategoryRow {
+  source_id: string
   category_id: string
   category_name: string
   parent_id: number
@@ -25,6 +27,7 @@ interface CategoryRow {
 }
 
 interface StreamRow {
+  source_id: string
   stream_id: number
   name: string
   stream_icon: string | null
@@ -41,8 +44,18 @@ interface StreamRow {
   file_codec?: string | null
 }
 
+function normalizeSourceIds(sourceIds?: readonly string[]): string[] {
+  if (!sourceIds) return [DEFAULT_SOURCE_ID]
+  return [...new Set(sourceIds.filter(Boolean))]
+}
+
+function sourceInClause(col: string, sourceIds: readonly string[]): string {
+  return `${col} IN (${sourceIds.map(() => '?').join(', ')})`
+}
+
 function mapCategory(r: CategoryRow): VodCategory {
   return {
+    sourceId: r.source_id,
     categoryId: r.category_id,
     categoryName: r.category_name,
     parentId: r.parent_id,
@@ -52,6 +65,7 @@ function mapCategory(r: CategoryRow): VodCategory {
 
 function mapStream(r: StreamRow): VodStream {
   return {
+    sourceId: r.source_id,
     streamId: r.stream_id,
     name: r.name,
     streamIcon: r.stream_icon,
@@ -72,48 +86,61 @@ function mapStream(r: StreamRow): VodStream {
 
 // --- categories ---
 
-export function upsertCategories(categories: VodCategory[]): void {
+export function upsertCategories(
+  categories: VodCategory[],
+  sourceId = DEFAULT_SOURCE_ID
+): void {
   const db = getDb()
   const now = Date.now()
   const stmt = db.prepare(
-    `INSERT INTO vod_categories (category_id, category_name, parent_id, updated_at)
-     VALUES (@categoryId, @categoryName, @parentId, @now)
-     ON CONFLICT(category_id) DO UPDATE SET
+    `INSERT INTO vod_categories (source_id, category_id, category_name, parent_id, updated_at)
+     VALUES (@sourceId, @categoryId, @categoryName, @parentId, @now)
+     ON CONFLICT(source_id, category_id) DO UPDATE SET
        category_name = excluded.category_name,
        parent_id     = excluded.parent_id,
        updated_at    = excluded.updated_at`
   )
   const tx = db.transaction((items: VodCategory[]) => {
     for (const c of items) {
-      stmt.run({ categoryId: c.categoryId, categoryName: c.categoryName, parentId: c.parentId, now })
+      stmt.run({
+        sourceId: c.sourceId ?? sourceId,
+        categoryId: c.categoryId,
+        categoryName: c.categoryName,
+        parentId: c.parentId,
+        now
+      })
     }
   })
   tx(categories)
 }
 
-export function listCategories(): VodCategory[] {
+export function listCategories(sourceIds?: readonly string[]): VodCategory[] {
+  const ids = normalizeSourceIds(sourceIds)
+  if (ids.length === 0) return []
   const rows = getDb()
     .prepare(
-      `SELECT c.category_id, c.category_name, c.parent_id,
-              (SELECT COUNT(*) FROM vod_streams s WHERE s.category_id = c.category_id) AS stream_count
+      `SELECT c.source_id, c.category_id, c.category_name, c.parent_id,
+              (SELECT COUNT(*) FROM vod_streams s
+               WHERE s.source_id = c.source_id AND s.category_id = c.category_id) AS stream_count
        FROM vod_categories c
+       WHERE ${sourceInClause('c.source_id', ids)}
        ORDER BY c.category_name COLLATE NOCASE`
     )
-    .all() as CategoryRow[]
+    .all(...ids) as CategoryRow[]
   return rows.map(mapCategory)
 }
 
 // --- streams ---
 
-export function upsertStreams(streams: VodStream[]): void {
+export function upsertStreams(streams: VodStream[], sourceId = DEFAULT_SOURCE_ID): void {
   const db = getDb()
   const now = Date.now()
   const stmt = db.prepare(
     `INSERT INTO vod_streams
-       (stream_id, name, stream_icon, rating, container_extension, category_id, year, added_at, updated_at)
+       (source_id, stream_id, name, stream_icon, rating, container_extension, category_id, year, added_at, updated_at)
      VALUES
-       (@streamId, @name, @streamIcon, @rating, @containerExtension, @categoryId, @year, @addedAt, @now)
-     ON CONFLICT(stream_id) DO UPDATE SET
+       (@sourceId, @streamId, @name, @streamIcon, @rating, @containerExtension, @categoryId, @year, @addedAt, @now)
+     ON CONFLICT(source_id, stream_id) DO UPDATE SET
        name                = excluded.name,
        stream_icon         = excluded.stream_icon,
        rating              = excluded.rating,
@@ -126,6 +153,7 @@ export function upsertStreams(streams: VodStream[]): void {
   const tx = db.transaction((items: VodStream[]) => {
     for (const s of items) {
       stmt.run({
+        sourceId: s.sourceId ?? sourceId,
         streamId: s.streamId,
         name: s.name,
         streamIcon: s.streamIcon,
@@ -142,23 +170,33 @@ export function upsertStreams(streams: VodStream[]): void {
 }
 
 const SORT_COLUMNS: Record<NonNullable<ListStreamsRequest['sortBy']>, string> = {
-  name: 'name COLLATE NOCASE',
-  addedAt: 'added_at',
-  rating: 'rating',
-  year: 'year'
+  name: 's.name COLLATE NOCASE',
+  addedAt: 's.added_at',
+  rating: 's.rating',
+  year: 's.year'
 }
 
-export function listStreams(req: ListStreamsRequest): Page<VodStream> {
+export function listStreams(
+  req: ListStreamsRequest,
+  sourceIds?: readonly string[]
+): Page<VodStream> {
   const db = getDb()
   const page = Math.max(1, req.page)
   const pageSize = Math.min(200, Math.max(1, req.pageSize))
+  const ids = normalizeSourceIds(sourceIds)
+  if (ids.length === 0) return { items: [], page, pageSize, total: 0 }
   const offset = (page - 1) * pageSize
   const sortKey = req.sortBy ?? 'name'
-  const sortCol = Object.hasOwn(SORT_COLUMNS, sortKey) ? SORT_COLUMNS[sortKey] : 'name COLLATE NOCASE'
+  const sortCol = Object.hasOwn(SORT_COLUMNS, sortKey) ? SORT_COLUMNS[sortKey] : 's.name COLLATE NOCASE'
   const dir = req.sortDir === 'desc' ? 'DESC' : 'ASC'
 
-  const where = req.categoryId ? 'WHERE s.category_id = ?' : ''
-  const params = req.categoryId ? [req.categoryId] : []
+  const clauses = [sourceInClause('s.source_id', ids)]
+  const params: (string | number)[] = [...ids]
+  if (req.categoryId) {
+    clauses.push('s.category_id = ?')
+    params.push(req.categoryId)
+  }
+  const where = `WHERE ${clauses.join(' AND ')}`
 
   const total = (
     db.prepare(`SELECT COUNT(*) AS n FROM vod_streams s ${where}`).get(...params) as { n: number }
@@ -168,12 +206,13 @@ export function listStreams(req: ListStreamsRequest): Page<VodStream> {
     .prepare(
       `SELECT s.*,
               EXISTS(SELECT 1 FROM download_history h
-                     WHERE h.stream_id = s.stream_id AND h.kind = 'movie'
-                       AND h.status = 'completed') AS downloaded,
+                     WHERE h.source_id = s.source_id AND h.stream_id = s.stream_id
+                       AND h.kind = 'movie' AND h.status = 'completed') AS downloaded,
               fc.size_bytes AS file_size, fc.duration_secs AS file_duration,
               fc.width AS file_width, fc.height AS file_height, fc.video_codec AS file_codec
        FROM vod_streams s
-       LEFT JOIN vod_file_check fc ON fc.stream_id = s.stream_id ${where}
+       LEFT JOIN vod_file_check fc ON fc.source_id = s.source_id AND fc.stream_id = s.stream_id
+       ${where}
        ORDER BY ${sortCol} ${dir}
        LIMIT ? OFFSET ?`
     )
@@ -183,42 +222,50 @@ export function listStreams(req: ListStreamsRequest): Page<VodStream> {
 }
 
 /** One catalogue movie by id (with its file-check data), or null if not cached. */
-export function getStream(streamId: number): VodStream | null {
+export function getStream(streamId: number, sourceId = DEFAULT_SOURCE_ID): VodStream | null {
   const row = getDb()
     .prepare(
       `SELECT s.*,
               EXISTS(SELECT 1 FROM download_history h
-                     WHERE h.stream_id = s.stream_id AND h.kind = 'movie'
-                       AND h.status = 'completed') AS downloaded,
+                     WHERE h.source_id = s.source_id AND h.stream_id = s.stream_id
+                       AND h.kind = 'movie' AND h.status = 'completed') AS downloaded,
               fc.size_bytes AS file_size, fc.duration_secs AS file_duration,
               fc.width AS file_width, fc.height AS file_height, fc.video_codec AS file_codec
        FROM vod_streams s
-       LEFT JOIN vod_file_check fc ON fc.stream_id = s.stream_id
-       WHERE s.stream_id = ?`
+       LEFT JOIN vod_file_check fc ON fc.source_id = s.source_id AND fc.stream_id = s.stream_id
+       WHERE s.source_id = ? AND s.stream_id = ?`
     )
-    .get(streamId) as StreamRow | undefined
+    .get(sourceId, streamId) as StreamRow | undefined
   return row ? mapStream(row) : null
 }
 
-export function searchStreams(req: SearchRequest): Page<VodStream> {
+export function searchStreams(
+  req: SearchRequest,
+  sourceIds?: readonly string[]
+): Page<VodStream> {
   const db = getDb()
   const page = Math.max(1, req.page)
   const pageSize = Math.min(200, Math.max(1, req.pageSize))
+  const ids = normalizeSourceIds(sourceIds)
+  if (ids.length === 0) return { items: [], page, pageSize, total: 0 }
   const offset = (page - 1) * pageSize
   // Accent-insensitive, words in any order (see searchText.ts).
   const match = nameSearch('s.name', req.query)
   if (!match) return { items: [], page, pageSize, total: 0 }
   const sortKey = req.sortBy ?? 'name'
-  const sortCol = Object.hasOwn(SORT_COLUMNS, sortKey) ? SORT_COLUMNS[sortKey] : 'name COLLATE NOCASE'
+  const sortCol = Object.hasOwn(SORT_COLUMNS, sortKey) ? SORT_COLUMNS[sortKey] : 's.name COLLATE NOCASE'
   const dir = req.sortDir === 'desc' ? 'DESC' : 'ASC'
 
   const catClause = req.categoryId ? 'AND s.category_id = ?' : ''
-  const baseParams: (string | number)[] = [...match.params]
+  const srcClause = sourceInClause('s.source_id', ids)
+  const baseParams: (string | number)[] = [...ids, ...match.params]
   if (req.categoryId) baseParams.push(req.categoryId)
 
   const total = (
     db
-      .prepare(`SELECT COUNT(*) AS n FROM vod_streams s WHERE ${match.clause} ${catClause}`)
+      .prepare(
+        `SELECT COUNT(*) AS n FROM vod_streams s WHERE ${srcClause} AND ${match.clause} ${catClause}`
+      )
       .get(...baseParams) as { n: number }
   ).n
 
@@ -228,13 +275,13 @@ export function searchStreams(req: SearchRequest): Page<VodStream> {
     .prepare(
       `SELECT s.*,
               EXISTS(SELECT 1 FROM download_history h
-                     WHERE h.stream_id = s.stream_id AND h.kind = 'movie'
-                       AND h.status = 'completed') AS downloaded,
+                     WHERE h.source_id = s.source_id AND h.stream_id = s.stream_id
+                       AND h.kind = 'movie' AND h.status = 'completed') AS downloaded,
               fc.size_bytes AS file_size, fc.duration_secs AS file_duration,
               fc.width AS file_width, fc.height AS file_height, fc.video_codec AS file_codec
        FROM vod_streams s
-       LEFT JOIN vod_file_check fc ON fc.stream_id = s.stream_id
-       WHERE ${match.clause} ${catClause}
+       LEFT JOIN vod_file_check fc ON fc.source_id = s.source_id AND fc.stream_id = s.stream_id
+       WHERE ${srcClause} AND ${match.clause} ${catClause}
        ORDER BY ${orderClause}
        LIMIT ? OFFSET ?`
     )
@@ -245,26 +292,32 @@ export function searchStreams(req: SearchRequest): Page<VodStream> {
 
 // --- info cache ---
 
-export function cacheVodInfo(info: VodInfo): void {
+export function cacheVodInfo(info: VodInfo, sourceId = DEFAULT_SOURCE_ID): void {
+  const sid = info.sourceId ?? sourceId
   getDb()
     .prepare(
-      `INSERT INTO vod_info_cache (stream_id, info_json, fetched_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(stream_id) DO UPDATE SET
+      `INSERT INTO vod_info_cache (source_id, stream_id, info_json, fetched_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(source_id, stream_id) DO UPDATE SET
          info_json = excluded.info_json, fetched_at = excluded.fetched_at`
     )
-    .run(info.streamId, JSON.stringify(info), Date.now())
+    .run(sid, info.streamId, JSON.stringify({ ...info, sourceId: sid }), Date.now())
 }
 
 /** Returns cached VodInfo if present and fresher than maxAgeMs (if provided). */
-export function getCachedVodInfo(streamId: number, maxAgeMs?: number): VodInfo | null {
+export function getCachedVodInfo(
+  streamId: number,
+  maxAgeMs?: number,
+  sourceId = DEFAULT_SOURCE_ID
+): VodInfo | null {
   const row = getDb()
-    .prepare('SELECT info_json, fetched_at FROM vod_info_cache WHERE stream_id = ?')
-    .get(streamId) as { info_json: string; fetched_at: number } | undefined
+    .prepare('SELECT info_json, fetched_at FROM vod_info_cache WHERE source_id = ? AND stream_id = ?')
+    .get(sourceId, streamId) as { info_json: string; fetched_at: number } | undefined
   if (!row) return null
   if (maxAgeMs !== undefined && Date.now() - row.fetched_at > maxAgeMs) return null
   try {
-    return JSON.parse(row.info_json) as VodInfo
+    const parsed = JSON.parse(row.info_json) as VodInfo
+    return { ...parsed, sourceId }
   } catch {
     return null
   }
@@ -279,13 +332,13 @@ export interface FileCheckRow {
   video: VideoInfo | null
 }
 
-export function getFileCheck(streamId: number): FileCheckRow | null {
+export function getFileCheck(streamId: number, sourceId = DEFAULT_SOURCE_ID): FileCheckRow | null {
   const r = getDb()
     .prepare(
       `SELECT size_bytes, duration_secs, checked_at, width, height, video_codec
-       FROM vod_file_check WHERE stream_id = ?`
+       FROM vod_file_check WHERE source_id = ? AND stream_id = ?`
     )
-    .get(streamId) as
+    .get(sourceId, streamId) as
     | {
         size_bytes: number
         duration_secs: number | null
@@ -306,51 +359,90 @@ export function getFileCheck(streamId: number): FileCheckRow | null {
 }
 
 /** Store the real resolution/codec read from the file ("Analyser"). */
-export function saveFileVideo(streamId: number, video: VideoInfo): void {
-  getDb()
-    .prepare('UPDATE vod_file_check SET width = ?, height = ?, video_codec = ? WHERE stream_id = ?')
-    .run(video.width, video.height, video.codec, streamId)
-}
-
-export function saveFileCheck(streamId: number, row: Omit<FileCheckRow, 'video'>): void {
+export function saveFileVideo(
+  streamId: number,
+  video: VideoInfo,
+  sourceId = DEFAULT_SOURCE_ID
+): void {
   getDb()
     .prepare(
-      `INSERT INTO vod_file_check (stream_id, size_bytes, duration_secs, checked_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(stream_id) DO UPDATE SET size_bytes = excluded.size_bytes,
+      'UPDATE vod_file_check SET width = ?, height = ?, video_codec = ? WHERE source_id = ? AND stream_id = ?'
+    )
+    .run(video.width, video.height, video.codec, sourceId, streamId)
+}
+
+export function saveFileCheck(
+  streamId: number,
+  row: Omit<FileCheckRow, 'video'>,
+  sourceId = DEFAULT_SOURCE_ID
+): void {
+  getDb()
+    .prepare(
+      `INSERT INTO vod_file_check (source_id, stream_id, size_bytes, duration_secs, checked_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(source_id, stream_id) DO UPDATE SET size_bytes = excluded.size_bytes,
          duration_secs = excluded.duration_secs, checked_at = excluded.checked_at`
     )
-    .run(streamId, row.sizeBytes, row.durationSecs, row.checkedAt)
+    .run(sourceId, streamId, row.sizeBytes, row.durationSecs, row.checkedAt)
 }
 
 /** Counts for refresh reporting. */
-export function catalogCounts(): { categories: number; streams: number } {
+export function catalogCounts(sourceIds?: readonly string[]): { categories: number; streams: number } {
   const db = getDb()
+  const ids = normalizeSourceIds(sourceIds)
+  if (ids.length === 0) return { categories: 0, streams: 0 }
+  const clause = sourceInClause('source_id', ids)
   return {
-    categories: (db.prepare('SELECT COUNT(*) AS n FROM vod_categories').get() as { n: number }).n,
-    streams: (db.prepare('SELECT COUNT(*) AS n FROM vod_streams').get() as { n: number }).n
+    categories: (
+      db.prepare(`SELECT COUNT(*) AS n FROM vod_categories WHERE ${clause}`).get(...ids) as {
+        n: number
+      }
+    ).n,
+    streams: (
+      db.prepare(`SELECT COUNT(*) AS n FROM vod_streams WHERE ${clause}`).get(...ids) as {
+        n: number
+      }
+    ).n
   }
 }
 
 /** Every movie as a match candidate for the Bibliothèque scan (id, name, year, poster). */
-export function listMovieCandidates(): {
+export function listMovieCandidates(sourceIds?: readonly string[]): {
   streamId: number
   name: string
   year: number | null
   image: string | null
+  sourceId?: string
 }[] {
-  return getDb()
-    .prepare('SELECT stream_id AS streamId, name, year, stream_icon AS image FROM vod_streams')
+  const db = getDb()
+  if (sourceIds && sourceIds.length > 0) {
+    const ids = normalizeSourceIds(sourceIds)
+    return db
+      .prepare(
+        `SELECT stream_id AS streamId, name, year, stream_icon AS image, source_id AS sourceId
+         FROM vod_streams WHERE ${sourceInClause('source_id', ids)}`
+      )
+      .all(...ids) as ReturnType<typeof listMovieCandidates>
+  }
+  return db
+    .prepare('SELECT stream_id AS streamId, name, year, stream_icon AS image, source_id AS sourceId FROM vod_streams')
     .all() as ReturnType<typeof listMovieCandidates>
 }
 
-/** Clear cached VOD categories, streams and detail cache (e.g. source switch or M3U replace). */
-export function clearAll(): void {
+/** Clear cached VOD categories, streams and detail cache for a single source (or all if omitted). */
+export function clearAll(sourceId?: string): void {
   const db = getDb()
   db.transaction(() => {
-    db.prepare('DELETE FROM vod_info_cache').run()
-    db.prepare('DELETE FROM vod_file_check').run()
-    db.prepare('DELETE FROM vod_streams').run()
-    db.prepare('DELETE FROM vod_categories').run()
+    if (sourceId) {
+      db.prepare('DELETE FROM vod_info_cache WHERE source_id = ?').run(sourceId)
+      db.prepare('DELETE FROM vod_file_check WHERE source_id = ?').run(sourceId)
+      db.prepare('DELETE FROM vod_streams WHERE source_id = ?').run(sourceId)
+      db.prepare('DELETE FROM vod_categories WHERE source_id = ?').run(sourceId)
+    } else {
+      db.prepare('DELETE FROM vod_info_cache').run()
+      db.prepare('DELETE FROM vod_file_check').run()
+      db.prepare('DELETE FROM vod_streams').run()
+      db.prepare('DELETE FROM vod_categories').run()
+    }
   })()
 }

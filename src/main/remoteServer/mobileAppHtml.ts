@@ -446,6 +446,26 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     margin-right: 5px; vertical-align: middle; letter-spacing: 0.01em;
   }
   .src-pill.biblio { background: var(--phone-soft); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.42); }
+  .src-pill.child { background: rgba(245,158,11,0.16); color: #fcd34d; border: 1px solid rgba(245,158,11,0.38); }
+
+  /* Multi-IPTV source switcher bar (only shown when > 1 connection configured) */
+  .source-bar {
+    display: none; align-items: center; gap: 6px; margin: 0 -12px 6px; padding: 0 12px 2px;
+    overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  }
+  .source-bar.show { display: flex; }
+  .source-bar::-webkit-scrollbar { display: none; }
+  .source-chip {
+    flex-shrink: 0; min-height: 36px; padding: 0 11px; border-radius: 999px;
+    font-size: 12px; font-weight: 600; white-space: nowrap;
+    background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    display: inline-flex; align-items: center; gap: 5px;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .source-chip:active { transform: scale(0.96); }
+  .source-chip.active { background: var(--accent-soft); border-color: rgba(99,102,241,0.65); color: #e0e7ff; }
+  .source-chip.active-child { background: rgba(245,158,11,0.16); border-color: rgba(245,158,11,0.6); color: #fde68a; }
+  .source-chip.active-mix { background: var(--phone-soft); border-color: rgba(16,185,129,0.6); color: #a7f3d0; }
   .refresh-banner {
     display: none; align-items: center; justify-content: space-between; gap: 8px;
     padding: 8px 10px; margin-bottom: 8px; border-radius: 10px;
@@ -482,6 +502,12 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     position: absolute; top: 5px; right: 5px; font-size: 10px; font-weight: 700;
     padding: 2px 5px; border-radius: 6px; background: rgba(11,13,18,0.82);
     backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); color: #fcd34d;
+  }
+  .tag-bl {
+    position: absolute; bottom: 6px; left: 5px; max-width: calc(100% - 10px);
+    font-size: 9.5px; font-weight: 700; padding: 2px 6px; border-radius: 6px;
+    background: rgba(11,13,18,0.86); border: 1px solid rgba(245,158,11,0.48);
+    color: #fde68a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .prog-track { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255,255,255,0.2); }
   .prog-fill { height: 100%; background: var(--accent); }
@@ -929,6 +955,7 @@ export function renderMobileAppHtml(cspNonce?: string): string {
           <button type="button" class="pill" data-sec="guide"><svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>Guide TV</button>
         </div>
       </div>
+      <div class="source-bar" id="sourceBar" aria-label="Source IPTV"></div>
       <div class="search-sticky">
         <form class="search-wrap" id="searchForm" autocomplete="off">
           <span class="search-ico"><svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
@@ -1236,7 +1263,11 @@ const S = {
   searchLoadingMore: false,
   searchQueryFetched: '',
   searchScopeFetched: '',
+  searchSourceFetched: '',
   searchInputFocused: false,
+  connections: [],
+  sourceScope: 'master',
+  sourceScopeInitialized: false,
   guideRes: null,
   guideLoading: false,
   guideError: null,
@@ -1661,6 +1692,16 @@ async function loadState() {
     S.hlsAvailable = Boolean(st.hlsAvailable);
     S.guideAvailable = st.guideAvailable !== false;
     S.counts = st.counts || null;
+    if (Array.isArray(st.connections)) {
+      S.connections = st.connections;
+      if (!S.sourceScopeInitialized) {
+        S.sourceScopeInitialized = true;
+        S.sourceScope = st.defaultSourceScope === 'mix' ? 'mix' : 'master';
+      } else if (S.sourceScope !== 'master' && S.sourceScope !== 'mix' && !S.connections.some((c) => c.id === S.sourceScope)) {
+        S.sourceScope = 'master';
+      }
+      renderSourceBar();
+    }
     clearPendingIfStarted();
     $('pwrSleep').disabled = !S.canPowerOff;
     $('pwrShutdown').disabled = !S.canPowerOff;
@@ -1704,6 +1745,45 @@ function updateSectionPills() {
   const inp = $('searchInput');
   if (inp) {
     inp.placeholder = SECTION_PLACEHOLDERS[S.section] || 'Rechercher…';
+  }
+}
+
+function renderSourceBar() {
+  const bar = $('sourceBar');
+  if (!bar) return;
+  if (!Array.isArray(S.connections) || S.connections.length <= 1) {
+    bar.classList.remove('show');
+    bar.innerHTML = '';
+    return;
+  }
+  const master = S.connections.find((c) => c.isMaster) || S.connections[0];
+  const children = S.connections.filter((c) => c.id !== master.id);
+  const chips = [
+    '<button type="button" class="source-chip' + (S.sourceScope === 'master' ? ' active' : '') + '" data-src-scope="master">★ ' + esc(master.name) + '</button>'
+  ];
+  children.forEach((c) => {
+    const activeCls = S.sourceScope === c.id ? ' active-child' : '';
+    chips.push('<button type="button" class="source-chip' + activeCls + '" data-src-scope="' + esc(c.id) + '">' + esc(c.name) + '</button>');
+  });
+  chips.push('<button type="button" class="source-chip' + (S.sourceScope === 'mix' ? ' active-mix' : '') + '" data-src-scope="mix">✦ Mix</button>');
+  bar.innerHTML = chips.join('');
+  bar.classList.add('show');
+  bar.querySelectorAll('[data-src-scope]').forEach((b) => {
+    b.onclick = () => setSourceScope(b.dataset.srcScope);
+  });
+}
+
+function setSourceScope(nextScope) {
+  const clean = nextScope || 'master';
+  if (S.sourceScope === clean) return;
+  S.sourceScope = clean;
+  S.selectedCat = '';
+  renderSourceBar();
+  const q = S.search.trim();
+  if (q) {
+    triggerActiveSearch(q);
+  } else if (S.section === 'movies' || S.section === 'series' || S.section === 'live') {
+    void loadSection(true);
   }
 }
 
@@ -1752,7 +1832,7 @@ async function loadSection(resetPage = true) {
     } else {
       const kind = S.section === 'movies' ? 'movie' : S.section === 'series' ? 'series' : 'live';
       const [sortBy, sortDir] = (S.sort[S.section] || '').split(':');
-      const qs = new URLSearchParams({ kind, page: String(S.page), pageSize: '30' });
+      const qs = new URLSearchParams({ kind, page: String(S.page), pageSize: '30', source: S.sourceScope || 'master' });
       if (S.selectedCat) qs.set('categoryId', S.selectedCat);
       if (sortBy) qs.set('sortBy', sortBy);
       if (sortDir) qs.set('sortDir', sortDir);
@@ -1800,15 +1880,17 @@ function cardHtml(kind, item, opts = {}) {
   let subTxt = opts.sub || item.categoryName || (item.year ? String(item.year) : '');
   let subCls = 'card-sub';
   if (opts.showSource) {
-    const src = isLib ? 'Bibliothèque' : 'IPTV';
+    const src = isLib ? 'Bibliothèque' : (item.sourceName || 'IPTV');
     subTxt = [src, item.year ? String(item.year) : ''].filter(Boolean).join(' • ');
     if (isLib) subCls = 'card-sub is-lib';
   }
-  return '<button type="button" class="card" data-kind="' + kind + '" data-id="' + item.id + '" data-lib="' + (opts.libraryId ?? '') + '">' +
+  const srcAttr = item.sourceId ? ' data-source-id="' + esc(item.sourceId) + '"' : '';
+  return '<button type="button" class="card" data-kind="' + kind + '" data-id="' + item.id + '" data-lib="' + (opts.libraryId ?? '') + '"' + srcAttr + '>' +
     '<div class="poster-box">' +
       (item.image ? '<img src="' + esc(item.image) + '" loading="lazy" alt="" data-fb="' + esc(item.title) + '" data-fb-kind="poster" />' : '<div class="poster-fallback">' + esc(item.title) + '</div>') +
       (badge ? '<span class="tag-tl' + badgeCls + '">' + esc(badge) + '</span>' : '') +
       (item.rating > 0 ? '<span class="tag-tr">★ ' + Number(item.rating).toFixed(1) + '</span>' : '') +
+      (item.sourceName ? '<span class="tag-bl">' + esc(item.sourceName) + '</span>' : '') +
       (pct > 0 ? '<div class="prog-track"><div class="prog-fill" style="width:' + pct + '%"></div></div>' : '') +
     '</div>' +
     '<div class="card-info"><div class="card-title">' + esc(item.title) + '</div>' +
@@ -1819,19 +1901,21 @@ function liveRowHtml(ch) {
   const mono = String(ch.title || 'TV').replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'TV';
   const modeCls = S.target === 'phone' ? ' phone' : '';
   const modeLbl = modeTagLabel();
+  const srcAttr = ch.sourceId ? ' data-source-id="' + esc(ch.sourceId) + '"' : '';
+  const catLine = (ch.sourceName ? '<span class="src-pill child">' + esc(ch.sourceName) + '</span>' : '') + esc(ch.categoryName || '');
   return '<div class="row-wrap"><div class="row-head">' +
-    '<button type="button" class="live-row" data-live-id="' + ch.id + '" data-title="' + esc(ch.title) + '">' +
+    '<button type="button" class="live-row" data-live-id="' + ch.id + '" data-title="' + esc(ch.title) + '"' + srcAttr + '>' +
       '<div class="live-logo">' + (ch.image ? '<img src="' + esc(ch.image) + '" loading="lazy" alt="" data-fb="' + esc(mono) + '" data-fb-kind="logo" />' : esc(mono)) + '</div>' +
       '<div class="live-meta"><div class="live-name">' + esc(ch.title) + '</div>' +
-      (ch.categoryName ? '<div class="live-cat">' + esc(ch.categoryName) + '</div>' : '') + '</div>' +
+      (catLine ? '<div class="live-cat">' + catLine + '</div>' : '') + '</div>' +
       '<span class="mode-tag' + modeCls + '" data-auto-mode="1">' + modeLbl + '</span>' +
     '</button>' +
     '<button type="button" class="more-btn" data-toggle-drawer aria-label="Plus d’options">⋯</button>' +
     '</div><div class="row-drawer">' +
-      '<button type="button" class="act-mini tv" data-live-samsung="' + ch.id + '">📺 TV</button>' +
-      '<button type="button" class="act-mini" data-live-pc="' + ch.id + '">🖥 PC</button>' +
-      (S.hlsAvailable ? '<button type="button" class="act-mini phone" data-live-hls="' + ch.id + '" data-title="' + esc(ch.title) + '">▶ iPhone</button>' : '') +
-      '<button type="button" class="act-mini vlc" data-live-vlc="' + ch.id + '">VLC</button>' +
+      '<button type="button" class="act-mini tv" data-live-samsung="' + ch.id + '"' + srcAttr + '>📺 TV</button>' +
+      '<button type="button" class="act-mini" data-live-pc="' + ch.id + '"' + srcAttr + '>🖥 PC</button>' +
+      (S.hlsAvailable ? '<button type="button" class="act-mini phone" data-live-hls="' + ch.id + '" data-title="' + esc(ch.title) + '"' + srcAttr + '>▶ iPhone</button>' : '') +
+      '<button type="button" class="act-mini vlc" data-live-vlc="' + ch.id + '"' + srcAttr + '>VLC</button>' +
     '</div></div>';
 }
 
@@ -1895,30 +1979,35 @@ function bindBrowseHandlers(root) {
       b.classList.toggle('open', willOpen);
     };
   });
+  const livePayloadOf = (b, idAttr) => {
+    const p = { type: 'live', id: Number(b.dataset[idAttr]) };
+    if (b.dataset.sourceId) p.sourceId = b.dataset.sourceId;
+    return p;
+  };
   root.querySelectorAll('[data-live-id]').forEach((b) => {
     if (b.dataset.bound) return;
     b.dataset.bound = '1';
-    b.onclick = () => void playByTarget({ type: 'live', id: Number(b.dataset.liveId) }, { titleHint: b.dataset.title, btn: b });
+    b.onclick = () => void playByTarget(livePayloadOf(b, 'liveId'), { titleHint: b.dataset.title, btn: b });
   });
   root.querySelectorAll('[data-live-samsung]').forEach((b) => {
     if (b.dataset.bound) return;
     b.dataset.bound = '1';
-    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'live', id: Number(b.dataset.liveSamsung) }, 'samsung'));
+    b.onclick = () => void withBusy(b, () => triggerPlay(livePayloadOf(b, 'liveSamsung'), 'samsung'));
   });
   root.querySelectorAll('[data-live-pc]').forEach((b) => {
     if (b.dataset.bound) return;
     b.dataset.bound = '1';
-    b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'live', id: Number(b.dataset.livePc) }, 'pc'));
+    b.onclick = () => void withBusy(b, () => triggerPlay(livePayloadOf(b, 'livePc'), 'pc'));
   });
   root.querySelectorAll('[data-live-hls]').forEach((b) => {
     if (b.dataset.bound) return;
     b.dataset.bound = '1';
-    b.onclick = () => void watchInSafari({ type: 'live', id: Number(b.dataset.liveHls) }, { titleHint: b.dataset.title });
+    b.onclick = () => void watchInSafari(livePayloadOf(b, 'liveHls'), { titleHint: b.dataset.title });
   });
   root.querySelectorAll('[data-live-vlc]').forEach((b) => {
     if (b.dataset.bound) return;
     b.dataset.bound = '1';
-    b.onclick = () => void withBusy(b, () => watchInVlc({ type: 'live', id: Number(b.dataset.liveVlc) }));
+    b.onclick = () => void withBusy(b, () => watchInVlc(livePayloadOf(b, 'liveVlc')));
   });
   root.querySelectorAll('[data-lib-primary]').forEach((b) => {
     if (b.dataset.bound) return;
@@ -1971,6 +2060,11 @@ function bindBrowseHandlers(root) {
     b.dataset.bound = '1';
     b.onclick = () => switchSearchScope(b.dataset.switchScope);
   });
+  root.querySelectorAll('[data-switch-source]').forEach((b) => {
+    if (b.dataset.bound) return;
+    b.dataset.bound = '1';
+    b.onclick = () => setSourceScope(b.dataset.switchSource);
+  });
   root.querySelectorAll('[data-guide-refresh]').forEach((b) => {
     if (b.dataset.bound) return;
     b.dataset.bound = '1';
@@ -1987,13 +2081,13 @@ function bindBrowseHandlers(root) {
     if (c.dataset.bound) return;
     c.dataset.bound = '1';
     c.onclick = () => {
-      const kind = c.dataset.kind, id = Number(c.dataset.id);
+      const kind = c.dataset.kind, id = Number(c.dataset.id), srcId = c.dataset.sourceId || undefined;
       if (kind === 'library-movie') openLibraryMovie(id);
       else if (kind === 'library-series') openLibrarySeries(id);
-      else if (kind === 'movie') void openMovieDetail(id);
-      else if (kind === 'series') void openSeriesDetail(id);
+      else if (kind === 'movie') void openMovieDetail(id, srcId);
+      else if (kind === 'series') void openSeriesDetail(id, srcId);
       else if (kind === 'resume-ep') {
-        const hit = S.resume?.items.find((x) => x.kind === 'series' && x.id === id);
+        const hit = S.resume?.items.find((x) => x.kind === 'series' && x.id === id && (!srcId || !x.sourceId || x.sourceId === srcId));
         if (hit) openResumeEpisodeSheet(hit);
       }
     };
@@ -2079,6 +2173,9 @@ function renderScopeChips() {
 
 function buildZeroHitRescue(q, eff, totals) {
   const btns = [];
+  if (Array.isArray(S.connections) && S.connections.length > 1 && S.sourceScope !== 'mix') {
+    btns.push('<button type="button" class="rescue-btn" data-switch-source="mix">✦ Chercher dans toutes les connexions (Mix) →</button>');
+  }
   if (eff !== 'series' && totals.series > 0) {
     btns.push('<button type="button" class="rescue-btn" data-switch-scope="series">📺 Voir les ' + totals.series + ' Série(s) trouvée(s) →</button>');
   }
@@ -2503,6 +2600,7 @@ function syncHlsProgress(force = false) {
       type: p.type,
       id: p.id,
       seriesId: p.seriesId,
+      ...(p.sourceId ? { sourceId: p.sourceId } : {}),
       title: $('hlsTitle').textContent || '',
       positionSecs: pos,
       durationSecs: S.hls.durationSecs || null
@@ -2741,7 +2839,7 @@ function playFromStart(payload, titleHint, btn) {
 }
 
 function openResumeEpisodeSheet(item) {
-  const payload = { type: 'episode', id: item.id, seriesId: item.seriesId || undefined };
+  const payload = { type: 'episode', id: item.id, seriesId: item.seriesId || undefined, ...(item.sourceId ? { sourceId: item.sourceId } : {}) };
   let html = '<div class="detail-head">';
   if (item.image) html += '<img class="detail-poster" src="' + esc(item.image) + '" data-fb-kind="hide" alt="" />';
   html += '<div class="detail-meta"><h3>' + esc(item.title) + '</h3>' +
@@ -2763,7 +2861,7 @@ function openResumeEpisodeSheet(item) {
   if ($('reHls')) $('reHls').onclick = () => void watchInSafari(payload, { titleHint: item.title, startSecs: item.nextUp ? 0 : (item.positionSecs || 0) });
   if ($('reVlc')) $('reVlc').onclick = () => void withBusy($('reVlc'), () => watchInVlc(payload));
   if ($('reStart')) $('reStart').onclick = () => void playFromStart(payload, item.title, $('reStart'));
-  if ($('reOpenSeries') && item.seriesId) $('reOpenSeries').onclick = () => void openSeriesDetail(item.seriesId);
+  if ($('reOpenSeries') && item.seriesId) $('reOpenSeries').onclick = () => void openSeriesDetail(item.seriesId, item.sourceId);
 }
 
 function openLibraryMovie(libId) {
@@ -2874,13 +2972,15 @@ function openLibrarySeries(idx) {
   });
 }
 
-async function openMovieDetail(id) {
+async function openMovieDetail(id, sourceId) {
   const mySeq = ++detailReqSeq;
   openDetailContainer('Chargement…', '<div class="empty">Chargement de la fiche…</div>');
   try {
-    const m = await req('/api/movie?id=' + id);
+    const qs = sourceId ? '&sourceId=' + encodeURIComponent(sourceId) : '';
+    const m = await req('/api/movie?id=' + id + qs);
     if (mySeq !== detailReqSeq) return;
-    const payload = { type: 'movie', id };
+    const effSrc = m.sourceId || sourceId || undefined;
+    const payload = { type: 'movie', id, ...(effSrc ? { sourceId: effSrc } : {}) };
     const scoreTxt = m.tmdbRating
       ? '★ ' + m.tmdbRating + ' TMDB' + (m.tmdbVoteCount ? ' (' + m.tmdbVoteCount + ')' : '')
       : m.rating ? '★ ' + m.rating : null;
@@ -2889,6 +2989,7 @@ async function openMovieDetail(id) {
     html += '<div class="detail-meta"><h3>' + esc(m.title) + '</h3><div class="sub">' + [m.year, fmtDur(m.durationSecs), m.genre].filter(Boolean).map(esc).join(' • ') + '</div>';
     html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">';
     html += m.local ? '<span class="badge badge-ok">Téléchargé • Hors-ligne</span>' : '<span class="badge">Catalogue IPTV</span>';
+    if (m.sourceName) html += '<span class="badge" style="color:#fde68a;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.16)">' + esc(m.sourceName) + '</span>';
     if (scoreTxt) html += '<span class="badge" style="color:#fcd34d;border-color:rgba(252,211,77,0.35);background:rgba(252,211,77,0.12)">' + esc(scoreTxt) + '</span>';
     if (m.imdbId) html += '<a class="imdb-link" href="https://www.imdb.com/title/' + encodeURIComponent(m.imdbId) + '/" target="_blank" rel="noopener noreferrer">IMDb ↗</a>';
     html += '</div></div></div>';
@@ -2916,7 +3017,7 @@ async function openMovieDetail(id) {
     if ($('mStart')) $('mStart').onclick = () => void playFromStart(payload, m.title, $('mStart'));
     $('mFav').onclick = () => void withBusy($('mFav'), async () => {
       try {
-        const r = await post('/api/favorite', { kind: 'movie', id, favorite: !m.favorite });
+        const r = await post('/api/favorite', { kind: 'movie', id, favorite: !m.favorite, ...(effSrc ? { sourceId: effSrc } : {}) });
         m.favorite = r.favorite;
         $('mFav').textContent = m.favorite ? '★ Favori' : '☆ Favori';
         toast(m.favorite ? 'Ajouté aux favoris' : 'Retiré des favoris');
@@ -2925,7 +3026,7 @@ async function openMovieDetail(id) {
     });
     if ($('mDl')) $('mDl').onclick = () => void withBusy($('mDl'), async () => {
       try {
-        await post('/api/download', { kind: 'movie', id });
+        await post('/api/download', { kind: 'movie', id, ...(effSrc ? { sourceId: effSrc } : {}) });
         $('mDl').textContent = '✓ En file';
         $('mDl').dataset.done = '1';
         toast('Téléchargement ajouté à la file');
@@ -2936,12 +3037,15 @@ async function openMovieDetail(id) {
   }
 }
 
-async function openSeriesDetail(id) {
+async function openSeriesDetail(id, sourceId) {
   const mySeq = ++detailReqSeq;
   openDetailContainer('Chargement…', '<div class="empty">Chargement des saisons…</div>');
   try {
-    const s = await req('/api/series?id=' + id);
+    const qs = sourceId ? '&sourceId=' + encodeURIComponent(sourceId) : '';
+    const s = await req('/api/series?id=' + id + qs);
     if (mySeq !== detailReqSeq) return;
+    const effSrc = s.sourceId || sourceId || undefined;
+    const srcPart = effSrc ? { sourceId: effSrc } : {};
 
     // Smart default season:
     // 1. Season with an in-progress episode
@@ -2985,7 +3089,10 @@ async function openSeriesDetail(id) {
       let html = '<div class="detail-head">';
       if (s.image) html += '<img class="detail-poster" src="' + esc(s.image) + '" data-fb-kind="hide" alt="" />';
       html += '<div class="detail-meta"><h3>' + esc(s.title) + '</h3><div class="sub">' + [s.year, s.genre, s.rating ? '★ ' + s.rating : null].filter(Boolean).map(esc).join(' • ') + '</div>';
-      html += '<button type="button" class="btn-sec" id="sFav" style="padding:8px 12px;font-size:13px">' + (s.favorite ? '★ Favori' : '☆ Favori') + '</button></div></div>';
+      html += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">';
+      html += '<button type="button" class="btn-sec" id="sFav" style="padding:8px 12px;font-size:13px">' + (s.favorite ? '★ Favori' : '☆ Favori') + '</button>';
+      if (s.sourceName) html += '<span class="badge" style="color:#fde68a;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.16)">' + esc(s.sourceName) + '</span>';
+      html += '</div></div></div>';
 
       if (s.plot) {
         const longPlot = s.plot.length > 120;
@@ -3064,7 +3171,7 @@ async function openSeriesDetail(id) {
         const nxt = season.episodes[i + 1];
         if (!nxt) return null;
         return {
-          payload: { type: 'episode', id: nxt.episodeId ?? nxt.id, seriesId: id },
+          payload: { type: 'episode', id: nxt.episodeId ?? nxt.id, seriesId: id, ...srcPart },
           label: 'E' + String(nxt.episodeNum).padStart(2, '0'),
           titleHint: epFullTitle(nxt),
           startSecs: nxt.resumeSecs || 0,
@@ -3074,7 +3181,7 @@ async function openSeriesDetail(id) {
 
       if ($('serPrimary') && primaryEp) {
         $('serPrimary').onclick = () => void playByTarget(
-          { type: 'episode', id: primaryEp.id, seriesId: id },
+          { type: 'episode', id: primaryEp.id, seriesId: id, ...srcPart },
           { titleHint: epFullTitle(primaryEp), startSecs: primaryEp.resumeSecs || 0, nextEp: buildNext(primaryEpIdx), btn: $('serPrimary') }
         );
       }
@@ -3083,7 +3190,7 @@ async function openSeriesDetail(id) {
       }
       $('sFav').onclick = () => void withBusy($('sFav'), async () => {
         try {
-          const r = await post('/api/favorite', { kind: 'series', id, favorite: !s.favorite });
+          const r = await post('/api/favorite', { kind: 'series', id, favorite: !s.favorite, ...srcPart });
           s.favorite = r.favorite;
           $('sFav').textContent = s.favorite ? '★ Favori' : '☆ Favori';
           toast(s.favorite ? 'Ajouté aux favoris' : 'Retiré des favoris');
@@ -3117,7 +3224,7 @@ async function openSeriesDetail(id) {
           clearTimeout(dlSeasonTimer);
           void withBusy($('dlSeasonBtn'), async () => {
             try {
-              const r = await post('/api/download', { kind: 'season', seriesId: id, seasonNumber: season.seasonNumber });
+              const r = await post('/api/download', { kind: 'season', seriesId: id, seasonNumber: season.seasonNumber, ...srcPart });
               season.episodes.forEach((ep) => { if (!ep.local) queuedEps.add(ep.id); });
               toast(r.added > 0 ? r.added + ' épisode(s) ajouté(s) à la file' : 'Déjà téléchargé ou en file');
               draw(true);
@@ -3131,38 +3238,38 @@ async function openSeriesDetail(id) {
           const i = Number(b.dataset.epIdx);
           const ep = season.episodes[i];
           b.onclick = () => void playByTarget(
-            { type: 'episode', id: ep.id, seriesId: id },
+            { type: 'episode', id: ep.id, seriesId: id, ...srcPart },
             { titleHint: epFullTitle(ep), startSecs: ep.resumeSecs || 0, nextEp: buildNext(i), btn: b }
           );
         });
         body.querySelectorAll('[data-ep-samsung]').forEach((b) => {
           const i = Number(b.dataset.epSamsung);
           const ep = season.episodes[i];
-          b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'episode', id: ep.id, seriesId: id }, 'samsung', { titleHint: epFullTitle(ep), nextEp: buildNext(i) }));
+          b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'episode', id: ep.id, seriesId: id, ...srcPart }, 'samsung', { titleHint: epFullTitle(ep), nextEp: buildNext(i) }));
         });
         body.querySelectorAll('[data-ep-pc]').forEach((b) => {
           const ep = season.episodes[Number(b.dataset.epPc)];
-          b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'episode', id: ep.id, seriesId: id }, 'pc', { titleHint: epFullTitle(ep) }));
+          b.onclick = () => void withBusy(b, () => triggerPlay({ type: 'episode', id: ep.id, seriesId: id, ...srcPart }, 'pc', { titleHint: epFullTitle(ep) }));
         });
         body.querySelectorAll('[data-ep-hls]').forEach((b) => {
           const i = Number(b.dataset.epHls);
           const ep = season.episodes[i];
           b.onclick = () => void watchInSafari(
-            { type: 'episode', id: ep.id, seriesId: id },
+            { type: 'episode', id: ep.id, seriesId: id, ...srcPart },
             { titleHint: epFullTitle(ep), startSecs: ep.resumeSecs || 0, nextEp: buildNext(i) }
           );
         });
         body.querySelectorAll('[data-ep-vlc]').forEach((b) => {
           const i = Number(b.dataset.epVlc);
           const ep = season.episodes[i];
-          b.onclick = () => void withBusy(b, () => watchInVlc({ type: 'episode', id: ep.id, seriesId: id }, { nextEp: buildNext(i) }));
+          b.onclick = () => void withBusy(b, () => watchInVlc({ type: 'episode', id: ep.id, seriesId: id, ...srcPart }, { nextEp: buildNext(i) }));
         });
         body.querySelectorAll('[data-ep-dl]').forEach((b) => {
           b.onclick = async () => {
             const epId = Number(b.dataset.epDl);
             b.disabled = true;
             try {
-              await post('/api/download', { kind: 'series', id: epId, seriesId: id });
+              await post('/api/download', { kind: 'series', id: epId, seriesId: id, ...srcPart });
               queuedEps.add(epId);
               b.classList.add('done');
               b.textContent = '⏳';
@@ -3596,12 +3703,14 @@ async function runSearch(query, resetPage = true) {
   }
   const page = resetPage ? 1 : (S.searchPage + 1);
   const pageSize = apiScope === 'all' ? 20 : 30;
-  const qs = new URLSearchParams({ q: query, scope: apiScope, page: String(page), pageSize: String(pageSize) });
+  const curSrc = S.sourceScope || 'master';
+  const qs = new URLSearchParams({ q: query, scope: apiScope, page: String(page), pageSize: String(pageSize), source: curSrc });
   try {
     const res = await req('/api/search?' + qs.toString(), { signal: resetPage ? searchAbort.signal : undefined });
     if (mySeq !== searchReqSeq || S.search.trim() !== query || S.section === 'guide') return;
     S.searchQueryFetched = query;
     S.searchScopeFetched = apiScope;
+    S.searchSourceFetched = curSrc;
     if (resetPage || !S.searchRes) {
       S.searchPage = 1;
       S.searchRes = res;
@@ -3635,7 +3744,7 @@ async function runGuideSearch(query) {
   S.guideRes = null;
   renderBrowseResults();
   try {
-    const res = await req('/api/guide/search?q=' + encodeURIComponent(query), {
+    const res = await req('/api/guide/search?q=' + encodeURIComponent(query) + '&source=' + encodeURIComponent(S.sourceScope || 'master'), {
       signal: searchAbort.signal,
       timeoutMs: 65000
     });
@@ -3745,7 +3854,7 @@ $('searchForm').onsubmit = (e) => {
     return;
   }
   const apiScope = getApiScopeForSearch();
-  if (hadPendingTimer || S.searchQueryFetched !== q || S.searchScopeFetched !== apiScope) {
+  if (hadPendingTimer || S.searchQueryFetched !== q || S.searchScopeFetched !== apiScope || S.searchSourceFetched !== (S.sourceScope || 'master')) {
     triggerActiveSearch(q);
   }
 };

@@ -24,6 +24,7 @@ import {
 } from '../../components/ui'
 import { formatClock, formatDuration, formatRating } from '../../lib/format'
 import { FavoriteButton } from '../favorites/FavoriteButton'
+import { SourceBadge } from '../../components/SourceScopeBar'
 
 /** "S01E04" tag from a season/episode pair. */
 function tag(season: number, episodeNum: number): string {
@@ -57,7 +58,7 @@ export function SeriesDetail({
     setLoading(true)
     setError(null)
     api()
-      .series.getInfo(series.seriesId)
+      .series.getInfo(series.seriesId, series.sourceId)
       .then((r) => {
         const data = unwrap(r)
         setInfo(data)
@@ -65,7 +66,7 @@ export function SeriesDetail({
       })
       .catch((e) => setError(describeError(e)))
       .finally(() => setLoading(false))
-  }, [series.seriesId])
+  }, [series.seriesId, series.sourceId])
 
   useEffect(() => {
     load()
@@ -117,6 +118,7 @@ export function SeriesDetail({
       setActionError(null)
       try {
         await add({
+          sourceId: series.sourceId,
           streamId: ep.episodeId,
           kind: 'series',
           name: `${title} ${tag(ep.season, ep.episodeNum)}`,
@@ -129,7 +131,7 @@ export function SeriesDetail({
         setBusyEpisodeId(null)
       }
     },
-    [add, title, episodeLibraryInfo]
+    [add, title, series.sourceId, episodeLibraryInfo]
   )
 
   // Enqueue every episode in `episodes` that isn't already downloaded or queued.
@@ -148,6 +150,7 @@ export function SeriesDetail({
       try {
         for (const ep of pending) {
           await add({
+            sourceId: series.sourceId,
             streamId: ep.episodeId,
             kind: 'series',
             name: `${title} ${tag(ep.season, ep.episodeNum)}`,
@@ -165,7 +168,7 @@ export function SeriesDetail({
         setBulkBusy(null)
       }
     },
-    [add, downloadedStreamIds, title, toast, episodeLibraryInfo]
+    [add, downloadedStreamIds, title, series.sourceId, toast, episodeLibraryInfo]
   )
 
   /** Count of not-yet-downloaded/queued episodes in a list (for button labels). */
@@ -221,7 +224,10 @@ export function SeriesDetail({
             </div>
 
             <div className="min-w-0 flex-1 pt-16 sm:pt-20">
-              <h2 className="text-2xl font-semibold tracking-tight text-white">{displayName(title)}</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-2xl font-semibold tracking-tight text-white">{displayName(title)}</h2>
+                <SourceBadge sourceId={series.sourceId} />
+              </div>
               <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-gray-400">
                 {(info?.year ?? series.year) != null && <span>{info?.year ?? series.year}</span>}
                 {rating != null && rating > 0 && (
@@ -238,6 +244,7 @@ export function SeriesDetail({
                 <FavoriteButton
                   size="md"
                   req={{
+                    sourceId: series.sourceId,
                     kind: 'series',
                     itemId: series.seriesId,
                     name: title,
@@ -329,7 +336,7 @@ export function SeriesDetail({
               <ul className="mt-4 space-y-2">
                 {(season?.episodes ?? []).map((ep) => {
                   const inQueue = downloadedStreamIds.has(ep.episodeId)
-                  const watchProgress = progressStore.get('series', ep.episodeId)
+                  const watchProgress = progressStore.get('series', ep.episodeId, series.sourceId)
                   const resumeAt = resumeStart(watchProgress)
                   const watched = watchProgress?.watched === true
                   return (
@@ -359,6 +366,7 @@ export function SeriesDetail({
                         type="button"
                         onClick={() =>
                           void progressStore.setWatched({
+                            sourceId: series.sourceId,
                             kind: 'series',
                             itemId: ep.episodeId,
                             watched: !watched,

@@ -3,7 +3,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Page, SeriesStream } from '@shared/index'
+import type { Page, SeriesStream, SourceScope } from '@shared/index'
 import { api, describeError, unwrap } from '../../lib/ipc'
 
 export const PAGE_SIZE = 60
@@ -13,6 +13,7 @@ export interface SeriesFeedParams {
   query: string
   sortBy: 'name' | 'lastModified' | 'rating' | 'year'
   sortDir: 'asc' | 'desc'
+  sourceScope?: SourceScope
 }
 
 export interface SeriesFeed {
@@ -27,7 +28,7 @@ export interface SeriesFeed {
 }
 
 export function useSeriesFeed(params: SeriesFeedParams): SeriesFeed {
-  const { categoryId, query, sortBy, sortDir } = params
+  const { categoryId, query, sortBy, sortDir, sourceScope } = params
   const [items, setItems] = useState<SeriesStream[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
@@ -48,15 +49,23 @@ export function useSeriesFeed(params: SeriesFeedParams): SeriesFeed {
             page: pageToLoad,
             pageSize: PAGE_SIZE,
             sortBy,
-            sortDir
+            sortDir,
+            sourceScope
           })
         )
       }
       return unwrap(
-        await api().series.list({ categoryId, page: pageToLoad, pageSize: PAGE_SIZE, sortBy, sortDir })
+        await api().series.list({
+          categoryId,
+          page: pageToLoad,
+          pageSize: PAGE_SIZE,
+          sortBy,
+          sortDir,
+          sourceScope
+        })
       )
     },
-    [categoryId, query, sortBy, sortDir]
+    [categoryId, query, sortBy, sortDir, sourceScope]
   )
 
   useEffect(() => {
@@ -93,9 +102,10 @@ export function useSeriesFeed(params: SeriesFeedParams): SeriesFeed {
       .then((res) => {
         if (token !== reqToken.current) return
         setItems((prev) => {
-          const seen = new Set(prev.map((it) => it.seriesId))
+          const keyOf = (it: SeriesStream): string => `${it.sourceId ?? 'default'}:${it.seriesId}`
+          const seen = new Set(prev.map(keyOf))
           const merged = [...prev]
-          for (const it of res.items) if (!seen.has(it.seriesId)) merged.push(it)
+          for (const it of res.items) if (!seen.has(keyOf(it))) merged.push(it)
           return merged
         })
         setTotal(res.total)

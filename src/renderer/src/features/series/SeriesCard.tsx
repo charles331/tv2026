@@ -3,6 +3,7 @@ import { CardCaption } from '../../components/CardCaption'
 import { displayName } from '@shared/displayName'
 import type { SeriesStream } from '@shared/index'
 import { Poster, IconStar } from '../../components/ui'
+import { SourceBadge } from '../../components/SourceScopeBar'
 import { formatRating } from '../../lib/format'
 
 function SeriesCardImpl({
@@ -42,6 +43,7 @@ function SeriesCardImpl({
           ) : (
             <span />
           )}
+          <SourceBadge sourceId={series.sourceId} />
         </div>
       </div>
       <CardCaption title={displayName(series.name)} meta={series.year ?? '—'} />

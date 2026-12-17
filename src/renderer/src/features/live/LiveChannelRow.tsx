@@ -4,6 +4,7 @@ import type { EpgEntry, LiveStream } from '@shared/index'
 import { api } from '../../lib/ipc'
 import { formatClockFromEpochSecs } from '../../lib/format'
 import { Button, FocusButton, Poster, IconPlay, IconTv } from '../../components/ui'
+import { SourceBadge } from '../../components/SourceScopeBar'
 import { FavoriteButton } from '../favorites/FavoriteButton'
 
 /**
@@ -34,7 +35,7 @@ function LiveChannelRowImpl({
         requested.current = true
         io.disconnect()
         void api()
-          .live.epg(channel.streamId, 2)
+          .live.epg(channel.streamId, 2, channel.sourceId)
           .then((r) => setEpg(r.ok ? r.data : []))
           .catch(() => setEpg([]))
       },
@@ -42,7 +43,7 @@ function LiveChannelRowImpl({
     )
     io.observe(el)
     return () => io.disconnect()
-  }, [channel.streamId])
+  }, [channel.streamId, channel.sourceId])
 
   const now = epg?.find((e) => e.nowPlaying) ?? epg?.[0] ?? null
   const next = epg && now ? (epg.find((e) => e !== now) ?? null) : null
@@ -63,9 +64,12 @@ function LiveChannelRowImpl({
           <Poster src={channel.icon} alt={displayName(channel.name)} className="h-full w-full object-contain" />
         </span>
         <span className="block min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium text-gray-100 group-hover:text-white group-hover:underline">
-            {channel.number != null && <span className="text-gray-500">{channel.number} · </span>}
-            {displayName(channel.name)}
+          <span className="flex items-center gap-2 truncate text-sm font-medium text-gray-100 group-hover:text-white group-hover:underline">
+            <span className="truncate">
+              {channel.number != null && <span className="text-gray-500">{channel.number} · </span>}
+              {displayName(channel.name)}
+            </span>
+            <SourceBadge sourceId={channel.sourceId} />
           </span>
           {now ? (
             <span className="block truncate text-xs text-gray-400">
@@ -106,6 +110,7 @@ function LiveChannelRowImpl({
       <FavoriteButton
         variant="icon"
         req={{
+          sourceId: channel.sourceId,
           kind: 'live',
           itemId: channel.streamId,
           name: channel.name,

@@ -31,7 +31,16 @@ export function createProgressSink(emit: EventEmitterFn): PlaybackProgressSink {
   const snapshot = (
     req: PlayRequest,
     kind: ProgressKind
-  ): { kind: ProgressKind; itemId: number; name: string; image: string | null; containerExtension: string | null; seriesId: number | null } => ({
+  ): {
+    sourceId?: string
+    kind: ProgressKind
+    itemId: number
+    name: string
+    image: string | null
+    containerExtension: string | null
+    seriesId: number | null
+  } => ({
+    sourceId: req.sourceId,
     kind,
     itemId: req.streamId as number,
     name: req.title ?? '',

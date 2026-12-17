@@ -25,7 +25,10 @@ import type {
   AppSettings,
   ConnectionTestResult,
   CredentialsStatus,
+  IptvConnectionProfile,
   M3uConfigInput,
+  SaveConnectionInput,
+  SourceScope,
   TmdbKeyStatus,
   UpdateCheckOutcome,
   UpdateStatusEvent,
@@ -116,6 +119,11 @@ export interface IpcContract {
 
   // connection / settings
   [InvokeChannels.CONNECTION_TEST]: { request: void; response: ConnectionTestResult }
+  [InvokeChannels.CONNECTIONS_LIST]: { request: void; response: IptvConnectionProfile[] }
+  [InvokeChannels.CONNECTIONS_SAVE]: { request: SaveConnectionInput; response: IptvConnectionProfile }
+  [InvokeChannels.CONNECTIONS_DELETE]: { request: { id: string }; response: IptvConnectionProfile[] }
+  [InvokeChannels.CONNECTIONS_SET_MASTER]: { request: { id: string }; response: IptvConnectionProfile[] }
+  [InvokeChannels.CONNECTIONS_TEST]: { request: { id: string }; response: ConnectionTestResult }
   [InvokeChannels.CREDENTIALS_GET]: { request: void; response: CredentialsStatus }
   [InvokeChannels.CREDENTIALS_SET]: { request: XtreamCredentials; response: CredentialsStatus }
   [InvokeChannels.CREDENTIALS_CLEAR]: { request: void; response: CredentialsStatus }
@@ -132,14 +140,14 @@ export interface IpcContract {
   [InvokeChannels.TMDB_CLEAR_KEY]: { request: void; response: TmdbKeyStatus }
 
   // catalogue
-  [InvokeChannels.CATALOG_LIST_CATEGORIES]: { request: void; response: VodCategory[] }
+  [InvokeChannels.CATALOG_LIST_CATEGORIES]: { request: { sourceScope?: SourceScope } | void; response: VodCategory[] }
   [InvokeChannels.CATALOG_LIST_STREAMS]: { request: ListStreamsRequest; response: Page<VodStream> }
-  [InvokeChannels.CATALOG_GET_INFO]: { request: { streamId: number }; response: VodInfo }
+  [InvokeChannels.CATALOG_GET_INFO]: { request: { streamId: number; sourceId?: string }; response: VodInfo }
   [InvokeChannels.CATALOG_CHECK_FILE]: {
-    request: { streamId: number; manual?: boolean }
+    request: { streamId: number; manual?: boolean; sourceId?: string }
     response: FileCheckResult
   }
-  [InvokeChannels.CATALOG_ANALYZE_FILE]: { request: { streamId: number }; response: FileCheckResult }
+  [InvokeChannels.CATALOG_ANALYZE_FILE]: { request: { streamId: number; sourceId?: string }; response: FileCheckResult }
   [InvokeChannels.CATALOG_SEARCH]: { request: SearchRequest; response: Page<VodStream> }
   [InvokeChannels.CATALOG_REFRESH]: {
     request: RefreshCatalogRequest
@@ -147,25 +155,25 @@ export interface IpcContract {
   }
 
   // series
-  [InvokeChannels.SERIES_LIST_CATEGORIES]: { request: void; response: SeriesCategory[] }
+  [InvokeChannels.SERIES_LIST_CATEGORIES]: { request: { sourceScope?: SourceScope } | void; response: SeriesCategory[] }
   [InvokeChannels.SERIES_LIST]: { request: ListSeriesRequest; response: Page<SeriesStream> }
-  [InvokeChannels.SERIES_GET_INFO]: { request: { seriesId: number }; response: SeriesInfo }
+  [InvokeChannels.SERIES_GET_INFO]: { request: { seriesId: number; sourceId?: string }; response: SeriesInfo }
   [InvokeChannels.SERIES_EPISODE_NEIGHBORS]: {
-    request: { seriesId: number; episodeId: number }
+    request: { seriesId: number; episodeId: number; sourceId?: string }
     response: EpisodeNeighbors
   }
   [InvokeChannels.SERIES_SEARCH]: { request: SearchSeriesRequest; response: Page<SeriesStream> }
   [InvokeChannels.SERIES_REFRESH]: { request: RefreshCatalogRequest; response: RefreshSeriesResult }
 
   // live
-  [InvokeChannels.LIVE_LIST_CATEGORIES]: { request: void; response: LiveCategory[] }
+  [InvokeChannels.LIVE_LIST_CATEGORIES]: { request: { sourceScope?: SourceScope } | void; response: LiveCategory[] }
   [InvokeChannels.LIVE_LIST]: { request: ListLiveRequest; response: Page<LiveStream> }
   [InvokeChannels.LIVE_SEARCH]: { request: SearchLiveRequest; response: Page<LiveStream> }
   [InvokeChannels.LIVE_REFRESH]: { request: RefreshCatalogRequest; response: RefreshLiveResult }
-  [InvokeChannels.LIVE_NEIGHBORS]: { request: { streamId: number }; response: ChannelNeighbors }
+  [InvokeChannels.LIVE_NEIGHBORS]: { request: { streamId: number; sourceId?: string }; response: ChannelNeighbors }
   [InvokeChannels.LIVE_EPG]: { request: ShortEpgRequest; response: EpgEntry[] }
   [InvokeChannels.LIVE_FULL_EPG]: { request: FullEpgRequest; response: EpgEntry[] }
-  [InvokeChannels.LIVE_SEARCH_GUIDE]: { request: { query: string }; response: GuideSearchResult }
+  [InvokeChannels.LIVE_SEARCH_GUIDE]: { request: { query: string; sourceScope?: SourceScope }; response: GuideSearchResult }
 
   // favorites
   [InvokeChannels.FAVORITES_LIST]: { request: { kind: FavoriteKind }; response: FavoriteItem[] }
@@ -202,12 +210,12 @@ export interface IpcContract {
   [InvokeChannels.DOWNLOAD_RETRY_ALL]: { request: void; response: { restarted: number } }
   [InvokeChannels.DOWNLOAD_CLEAR_COMPLETED]: { request: void; response: { removed: number } }
   [InvokeChannels.DOWNLOAD_LOCAL_PATH]: {
-    request: { streamId: number; kind?: DownloadKind }
+    request: { streamId: number; kind?: DownloadKind; sourceId?: string }
     response: LocalPathResult
   }
   [InvokeChannels.DOWNLOAD_COMPLETED_IDS]: { request: void; response: { ids: number[] } }
   [InvokeChannels.DOWNLOAD_FIND_SOURCE]: {
-    request: { streamId: number; kind: DownloadKind }
+    request: { streamId: number; kind: DownloadKind; sourceId?: string }
     response: DownloadSource
   }
 

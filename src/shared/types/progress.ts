@@ -10,6 +10,7 @@
 export type ProgressKind = 'movie' | 'series' | 'live'
 
 export interface WatchProgress {
+  sourceId?: string
   kind: ProgressKind
   /** Movie stream id, episode id, or live channel stream id. */
   itemId: number
@@ -32,6 +33,7 @@ export interface WatchProgress {
 
 /** Identify a progress row. */
 export interface ProgressRef {
+  sourceId?: string
   kind: ProgressKind
   itemId: number
 }

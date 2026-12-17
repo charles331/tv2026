@@ -24,7 +24,8 @@ import { spawn, type ChildProcess } from 'child_process'
 import { mkdir } from 'fs/promises'
 import { dirname } from 'path'
 
-import { connectionLock, type LockToken } from '../lock/ConnectionLock'
+import { DEFAULT_SOURCE_ID } from '@shared/index'
+import { connectionLockPool, type LockToken } from '../lock/ConnectionLock'
 import { appLog } from '../log/logger'
 import { addRecording } from '../library/libraryFeed'
 import { resolveStreamTarget } from '../m3u/m3uService'
@@ -40,6 +41,7 @@ export class RecordingError extends Error {
 
 interface ActiveRecording {
   reminderId: number
+  sourceId: string
   proc: ChildProcess
   token: LockToken
   filePath: string
@@ -77,6 +79,7 @@ export class RecordingController {
    */
   async start(opts: {
     reminderId: number
+    sourceId?: string
     streamId: number
     ext?: string
     filePath: string
@@ -94,18 +97,22 @@ export class RecordingController {
       )
     }
 
+    const sourceId = opts.sourceId ?? DEFAULT_SOURCE_ID
+    const lock = connectionLockPool.forSource(sourceId)
+
     // Build/resolve the canonical live URL + optional M3U HTTP headers. mpv
     // follows 302s itself; we never cache or log signed URLs.
     const target = resolveStreamTarget({
+      sourceId,
       kind: 'live',
       streamId: opts.streamId,
       containerExtension: opts.ext ?? 'ts'
     })
 
-    // Take the single connection without blocking. The scheduler resolves any
+    // Take the connection without blocking. The scheduler resolves any
     // playback conflict (ASK the user) BEFORE calling start(), so by now the
     // connection should be free; if not, fail loudly rather than queue forever.
-    const token = connectionLock.tryAcquire('playback')
+    const token = lock.tryAcquire('playback')
     if (!token) {
       throw new RecordingError('La connexion est occupée ; enregistrement impossible.')
     }
@@ -113,7 +120,7 @@ export class RecordingController {
     try {
       await mkdir(dirname(opts.filePath), { recursive: true })
     } catch (e) {
-      connectionLock.release(token)
+      lock.release(token)
       throw new RecordingError(
         `Impossible de créer le dossier d’enregistrement : ${(e as Error).message}`
       )
@@ -136,6 +143,7 @@ export class RecordingController {
     })
     this.active = {
       reminderId: opts.reminderId,
+      sourceId,
       proc: child,
       token,
       filePath: opts.filePath,
@@ -148,7 +156,7 @@ export class RecordingController {
       if (!this.active || this.active.proc !== child) return
       const wasActive = this.active
       this.active = null
-      connectionLock.release(wasActive.token)
+      connectionLockPool.forSource(wasActive.sourceId).release(wasActive.token)
       appLog.info('recorder', `Enregistrement programmé terminé (rappel #${wasActive.reminderId})`)
       addRecording(wasActive.filePath, wasActive.title)
       opts.onExit()
@@ -200,7 +208,7 @@ export class RecordingController {
           // already gone
         }
       }
-      connectionLock.release(wasActive.token)
+      connectionLockPool.forSource(wasActive.sourceId).release(wasActive.token)
     }
   }
 }

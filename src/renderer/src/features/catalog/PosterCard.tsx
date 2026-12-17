@@ -3,6 +3,7 @@ import { CardCaption } from '../../components/CardCaption'
 import { displayName } from '@shared/displayName'
 import type { VodStream } from '@shared/index'
 import { Poster, Badge, IconStar, IconCheck } from '../../components/ui'
+import { SourceBadge } from '../../components/SourceScopeBar'
 import { formatRating } from '../../lib/format'
 import { LowQualityTag, PosterFileLabel } from '../movie/quality'
 import { useFileCheck } from '../../lib/fileChecks'
@@ -29,7 +30,7 @@ function PosterCardImpl({
   const sizeBytes = known?.sizeBytes ?? stream.fileSizeBytes
   const durationSecs = known ? known.durationSecs : stream.fileDurationSecs
   const video = known?.video ?? stream.fileVideo
-  const watchProgress = useProgress().get('movie', stream.streamId)
+  const watchProgress = useProgress().get('movie', stream.streamId, stream.sourceId)
   return (
     <button
       type="button"
@@ -52,6 +53,7 @@ function PosterCardImpl({
             <span />
           )}
           <div className="flex flex-col items-end gap-1">
+            <SourceBadge sourceId={stream.sourceId} />
             {downloaded && (
               <Badge tone="success" className="backdrop-blur">
                 <IconCheck size={11} /> Téléchargé

@@ -15,6 +15,8 @@ export type PlayMediaKind = 'movie' | 'series' | 'live' | 'archive'
 
 export interface PlayRequest {
   kind: PlaySourceKind
+  /** Connection profile id for kind === 'stream' (and progress key). Defaults to Master. */
+  sourceId?: string
   /** Movie / episode / live channel / catch-up — selects the provider URL for kind === 'stream'. */
   mediaKind?: PlayMediaKind
   /** For kind === 'local': absolute file path. */

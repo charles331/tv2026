@@ -83,6 +83,26 @@ const api: RendererApi = {
 
   connection: {
     test: () => invoke(InvokeChannels.CONNECTION_TEST) as Promise<Result<IpcResponse<typeof InvokeChannels.CONNECTION_TEST>>>,
+    list: () =>
+      invoke(InvokeChannels.CONNECTIONS_LIST) as Promise<
+        Result<IpcResponse<typeof InvokeChannels.CONNECTIONS_LIST>>
+      >,
+    save: (input) =>
+      invoke(InvokeChannels.CONNECTIONS_SAVE, input) as Promise<
+        Result<IpcResponse<typeof InvokeChannels.CONNECTIONS_SAVE>>
+      >,
+    remove: (id) =>
+      invoke(InvokeChannels.CONNECTIONS_DELETE, { id }) as Promise<
+        Result<IpcResponse<typeof InvokeChannels.CONNECTIONS_DELETE>>
+      >,
+    setMaster: (id) =>
+      invoke(InvokeChannels.CONNECTIONS_SET_MASTER, { id }) as Promise<
+        Result<IpcResponse<typeof InvokeChannels.CONNECTIONS_SET_MASTER>>
+      >,
+    testById: (id) =>
+      invoke(InvokeChannels.CONNECTIONS_TEST, { id }) as Promise<
+        Result<IpcResponse<typeof InvokeChannels.CONNECTIONS_TEST>>
+      >,
     getCredentialsStatus: () =>
       invoke(InvokeChannels.CREDENTIALS_GET) as Promise<
         Result<IpcResponse<typeof InvokeChannels.CREDENTIALS_GET>>
@@ -140,26 +160,28 @@ const api: RendererApi = {
   },
 
   catalog: {
-    listCategories: () =>
-      invoke(InvokeChannels.CATALOG_LIST_CATEGORIES) as Promise<
+    listCategories: (sourceScope) =>
+      invoke(InvokeChannels.CATALOG_LIST_CATEGORIES, sourceScope ? { sourceScope } : undefined) as Promise<
         Result<IpcResponse<typeof InvokeChannels.CATALOG_LIST_CATEGORIES>>
       >,
     listStreams: (req) =>
       invoke(InvokeChannels.CATALOG_LIST_STREAMS, req) as Promise<
         Result<IpcResponse<typeof InvokeChannels.CATALOG_LIST_STREAMS>>
       >,
-    getInfo: (streamId) =>
-      invoke(InvokeChannels.CATALOG_GET_INFO, { streamId }) as Promise<
+    getInfo: (streamId, sourceId) =>
+      invoke(InvokeChannels.CATALOG_GET_INFO, { streamId, sourceId }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.CATALOG_GET_INFO>>
       >,
-    analyzeFile: (streamId) =>
-      invoke(InvokeChannels.CATALOG_ANALYZE_FILE, { streamId }) as Promise<
+    analyzeFile: (streamId, sourceId) =>
+      invoke(InvokeChannels.CATALOG_ANALYZE_FILE, { streamId, sourceId }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.CATALOG_ANALYZE_FILE>>
       >,
-    checkFile: (streamId, manual) =>
-      invoke(InvokeChannels.CATALOG_CHECK_FILE, { streamId, manual: manual === true }) as Promise<
-        Result<IpcResponse<typeof InvokeChannels.CATALOG_CHECK_FILE>>
-      >,
+    checkFile: (streamId, manual, sourceId) =>
+      invoke(InvokeChannels.CATALOG_CHECK_FILE, {
+        streamId,
+        manual: manual === true,
+        sourceId
+      }) as Promise<Result<IpcResponse<typeof InvokeChannels.CATALOG_CHECK_FILE>>>,
     search: (req) =>
       invoke(InvokeChannels.CATALOG_SEARCH, req) as Promise<
         Result<IpcResponse<typeof InvokeChannels.CATALOG_SEARCH>>
@@ -171,20 +193,20 @@ const api: RendererApi = {
   },
 
   series: {
-    listCategories: () =>
-      invoke(InvokeChannels.SERIES_LIST_CATEGORIES) as Promise<
+    listCategories: (sourceScope) =>
+      invoke(InvokeChannels.SERIES_LIST_CATEGORIES, sourceScope ? { sourceScope } : undefined) as Promise<
         Result<IpcResponse<typeof InvokeChannels.SERIES_LIST_CATEGORIES>>
       >,
     list: (req) =>
       invoke(InvokeChannels.SERIES_LIST, req) as Promise<
         Result<IpcResponse<typeof InvokeChannels.SERIES_LIST>>
       >,
-    getInfo: (seriesId) =>
-      invoke(InvokeChannels.SERIES_GET_INFO, { seriesId }) as Promise<
+    getInfo: (seriesId, sourceId) =>
+      invoke(InvokeChannels.SERIES_GET_INFO, { seriesId, sourceId }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.SERIES_GET_INFO>>
       >,
-    episodeNeighbors: (seriesId, episodeId) =>
-      invoke(InvokeChannels.SERIES_EPISODE_NEIGHBORS, { seriesId, episodeId }) as Promise<
+    episodeNeighbors: (seriesId, episodeId, sourceId) =>
+      invoke(InvokeChannels.SERIES_EPISODE_NEIGHBORS, { seriesId, episodeId, sourceId }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.SERIES_EPISODE_NEIGHBORS>>
       >,
     search: (req) =>
@@ -198,16 +220,16 @@ const api: RendererApi = {
   },
 
   live: {
-    listCategories: () =>
-      invoke(InvokeChannels.LIVE_LIST_CATEGORIES) as Promise<
+    listCategories: (sourceScope) =>
+      invoke(InvokeChannels.LIVE_LIST_CATEGORIES, sourceScope ? { sourceScope } : undefined) as Promise<
         Result<IpcResponse<typeof InvokeChannels.LIVE_LIST_CATEGORIES>>
       >,
     list: (req) =>
       invoke(InvokeChannels.LIVE_LIST, req) as Promise<
         Result<IpcResponse<typeof InvokeChannels.LIVE_LIST>>
       >,
-    neighbors: (streamId) =>
-      invoke(InvokeChannels.LIVE_NEIGHBORS, { streamId }) as Promise<
+    neighbors: (streamId, sourceId) =>
+      invoke(InvokeChannels.LIVE_NEIGHBORS, { streamId, sourceId }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.LIVE_NEIGHBORS>>
       >,
     search: (req) =>
@@ -218,16 +240,16 @@ const api: RendererApi = {
       invoke(InvokeChannels.LIVE_REFRESH, req) as Promise<
         Result<IpcResponse<typeof InvokeChannels.LIVE_REFRESH>>
       >,
-    epg: (streamId, limit) =>
-      invoke(InvokeChannels.LIVE_EPG, { streamId, limit }) as Promise<
+    epg: (streamId, limit, sourceId) =>
+      invoke(InvokeChannels.LIVE_EPG, { streamId, limit, sourceId }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.LIVE_EPG>>
       >,
-    fullEpg: (streamId) =>
-      invoke(InvokeChannels.LIVE_FULL_EPG, { streamId }) as Promise<
+    fullEpg: (streamId, sourceId) =>
+      invoke(InvokeChannels.LIVE_FULL_EPG, { streamId, sourceId }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.LIVE_FULL_EPG>>
       >,
-    searchGuide: (query) =>
-      invoke(InvokeChannels.LIVE_SEARCH_GUIDE, { query }) as Promise<
+    searchGuide: (query, sourceScope) =>
+      invoke(InvokeChannels.LIVE_SEARCH_GUIDE, { query, sourceScope }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.LIVE_SEARCH_GUIDE>>
       >
   },
@@ -241,8 +263,8 @@ const api: RendererApi = {
       invoke(InvokeChannels.FAVORITES_ADD, req) as Promise<
         Result<IpcResponse<typeof InvokeChannels.FAVORITES_ADD>>
       >,
-    remove: (kind, itemId) =>
-      invoke(InvokeChannels.FAVORITES_REMOVE, { kind, itemId }) as Promise<
+    remove: (kind, itemId, sourceId) =>
+      invoke(InvokeChannels.FAVORITES_REMOVE, { kind, itemId, sourceId }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.FAVORITES_REMOVE>>
       >
   },
@@ -252,8 +274,8 @@ const api: RendererApi = {
       invoke(InvokeChannels.PROGRESS_LIST) as Promise<
         Result<IpcResponse<typeof InvokeChannels.PROGRESS_LIST>>
       >,
-    clear: (kind, itemId) =>
-      invoke(InvokeChannels.PROGRESS_CLEAR, { kind, itemId }) as Promise<
+    clear: (kind, itemId, sourceId) =>
+      invoke(InvokeChannels.PROGRESS_CLEAR, { kind, itemId, sourceId }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.PROGRESS_CLEAR>>
       >,
     setWatched: (req) =>
@@ -339,16 +361,16 @@ const api: RendererApi = {
       invoke(InvokeChannels.DOWNLOAD_CLEAR_COMPLETED) as Promise<
         Result<IpcResponse<typeof InvokeChannels.DOWNLOAD_CLEAR_COMPLETED>>
       >,
-    localPath: (streamId, kind) =>
-      invoke(InvokeChannels.DOWNLOAD_LOCAL_PATH, { streamId, kind }) as Promise<
+    localPath: (streamId, kind, sourceId) =>
+      invoke(InvokeChannels.DOWNLOAD_LOCAL_PATH, { streamId, kind, sourceId }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.DOWNLOAD_LOCAL_PATH>>
       >,
     completedIds: () =>
       invoke(InvokeChannels.DOWNLOAD_COMPLETED_IDS) as Promise<
         Result<IpcResponse<typeof InvokeChannels.DOWNLOAD_COMPLETED_IDS>>
       >,
-    findSource: (streamId, kind) =>
-      invoke(InvokeChannels.DOWNLOAD_FIND_SOURCE, { streamId, kind }) as Promise<
+    findSource: (streamId, kind, sourceId) =>
+      invoke(InvokeChannels.DOWNLOAD_FIND_SOURCE, { streamId, kind, sourceId }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.DOWNLOAD_FIND_SOURCE>>
       >,
     onProgress: (cb) => subscribe(EventChannels.DOWNLOAD_PROGRESS, cb),

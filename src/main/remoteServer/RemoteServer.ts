@@ -132,6 +132,7 @@ export interface TizenMediaPayload {
   type: 'library' | 'movie' | 'episode' | 'live'
   id: number
   seriesId?: number
+  sourceId?: string
 }
 
 export interface TizenTvPlayerState {
@@ -188,6 +189,14 @@ export interface RemoteRefreshState {
   finishedAt: number | null
 }
 
+export interface RemoteConnectionInfo {
+  id: string
+  name: string
+  isMaster: boolean
+  includeInMix: boolean
+  maxConnections: number
+}
+
 export interface RemoteServerDeps {
   platform: NodeJS.Platform
   emit: EventEmitterFn
@@ -196,82 +205,115 @@ export interface RemoteServerDeps {
   /** Log helper (never passed raw secrets). */
   log: (level: 'info' | 'warn' | 'error', message: string) => void
 
+  /** Optional multi-IPTV connection registry. */
+  listConnections?: () => RemoteConnectionInfo[]
+  getMasterConnectionId?: () => string
+  resolveSourceIds?: (scope: string) => string[]
+  getDefaultSourceScope?: () => 'master' | 'mix'
+
   // --- Data access (SQLite repos + on-demand series info) ---
   listLibrary: () => LibraryItem[]
   getLibraryItem: (id: number) => LibraryItem | null
   findLibraryByStream: (streamId: number, kind: 'movie' | 'episode') => LibraryItem | null
   resolveLibraryFile: (filePath: string) => Promise<string | null>
-  getCompletedDownloadPath: (streamId: number, kind: 'movie' | 'series') => string | null
+  getCompletedDownloadPath: (
+    streamId: number,
+    kind: 'movie' | 'series',
+    sourceId?: string
+  ) => string | null
   listCompletedMovieIds: () => number[]
 
-  listVodCategories: () => VodCategory[]
-  listVodStreams: (req: {
-    categoryId?: string | null
-    page: number
-    pageSize: number
-    sortBy?: 'name' | 'addedAt' | 'rating' | 'year'
-    sortDir?: 'asc' | 'desc'
-  }) => Page<VodStream>
-  searchVodStreams: (req: {
-    query: string
-    categoryId?: string | null
-    page: number
-    pageSize: number
-    sortBy?: 'name' | 'addedAt' | 'rating' | 'year'
-    sortDir?: 'asc' | 'desc'
-  }) => Page<VodStream>
-  getVodStream: (streamId: number) => VodStream | null
-  getVodInfo: (streamId: number) => Promise<VodInfo | null>
-  catalogCounts: () => { categories: number; streams: number }
+  listVodCategories: (sourceIds?: readonly string[]) => VodCategory[]
+  listVodStreams: (
+    req: {
+      categoryId?: string | null
+      page: number
+      pageSize: number
+      sortBy?: 'name' | 'addedAt' | 'rating' | 'year'
+      sortDir?: 'asc' | 'desc'
+    },
+    sourceIds?: readonly string[]
+  ) => Page<VodStream>
+  searchVodStreams: (
+    req: {
+      query: string
+      categoryId?: string | null
+      page: number
+      pageSize: number
+      sortBy?: 'name' | 'addedAt' | 'rating' | 'year'
+      sortDir?: 'asc' | 'desc'
+    },
+    sourceIds?: readonly string[]
+  ) => Page<VodStream>
+  getVodStream: (streamId: number, sourceId?: string) => VodStream | null
+  getVodInfo: (streamId: number, sourceId?: string) => Promise<VodInfo | null>
+  catalogCounts: (sourceIds?: readonly string[]) => { categories: number; streams: number }
 
-  listSeriesCategories: () => SeriesCategory[]
-  listSeries: (req: {
-    categoryId?: string | null
-    page: number
-    pageSize: number
-    sortBy?: 'name' | 'lastModified' | 'rating' | 'year'
-    sortDir?: 'asc' | 'desc'
-  }) => Page<SeriesStream>
-  searchSeries: (req: {
-    query: string
-    categoryId?: string | null
-    page: number
-    pageSize: number
-    sortBy?: 'name' | 'lastModified' | 'rating' | 'year'
-    sortDir?: 'asc' | 'desc'
-  }) => Page<SeriesStream>
-  getSeries: (seriesId: number) => SeriesStream | null
-  getSeriesInfo: (seriesId: number) => Promise<SeriesInfo>
-  getCachedSeriesInfo?: (seriesId: number) => SeriesInfo | null
-  seriesCounts: () => { categories: number; series: number }
+  listSeriesCategories: (sourceIds?: readonly string[]) => SeriesCategory[]
+  listSeries: (
+    req: {
+      categoryId?: string | null
+      page: number
+      pageSize: number
+      sortBy?: 'name' | 'lastModified' | 'rating' | 'year'
+      sortDir?: 'asc' | 'desc'
+    },
+    sourceIds?: readonly string[]
+  ) => Page<SeriesStream>
+  searchSeries: (
+    req: {
+      query: string
+      categoryId?: string | null
+      page: number
+      pageSize: number
+      sortBy?: 'name' | 'lastModified' | 'rating' | 'year'
+      sortDir?: 'asc' | 'desc'
+    },
+    sourceIds?: readonly string[]
+  ) => Page<SeriesStream>
+  getSeries: (seriesId: number, sourceId?: string) => SeriesStream | null
+  getSeriesInfo: (seriesId: number, sourceId?: string) => Promise<SeriesInfo>
+  getCachedSeriesInfo?: (seriesId: number, sourceId?: string) => SeriesInfo | null
+  seriesCounts: (sourceIds?: readonly string[]) => { categories: number; series: number }
 
-  listLiveCategories: () => LiveCategory[]
-  listLiveChannels: (req: {
-    categoryId?: string | null
-    page: number
-    pageSize: number
-    sortBy?: 'name' | 'number'
-    sortDir?: 'asc' | 'desc'
-  }) => Page<LiveStream>
-  searchLiveChannels: (req: {
-    query: string
-    categoryId?: string | null
-    page: number
-    pageSize: number
-    sortBy?: 'name' | 'number'
-    sortDir?: 'asc' | 'desc'
-  }) => Page<LiveStream>
-  getLiveChannel: (streamId: number) => LiveStream | null
-  liveCounts: () => { categories: number; channels: number }
+  listLiveCategories: (sourceIds?: readonly string[]) => LiveCategory[]
+  listLiveChannels: (
+    req: {
+      categoryId?: string | null
+      page: number
+      pageSize: number
+      sortBy?: 'name' | 'number'
+      sortDir?: 'asc' | 'desc'
+    },
+    sourceIds?: readonly string[]
+  ) => Page<LiveStream>
+  searchLiveChannels: (
+    req: {
+      query: string
+      categoryId?: string | null
+      page: number
+      pageSize: number
+      sortBy?: 'name' | 'number'
+      sortDir?: 'asc' | 'desc'
+    },
+    sourceIds?: readonly string[]
+  ) => Page<LiveStream>
+  getLiveChannel: (streamId: number, sourceId?: string) => LiveStream | null
+  liveCounts: (sourceIds?: readonly string[]) => { categories: number; channels: number }
 
-  refreshMovies: () => Promise<{ categories: number; streams: number }>
-  refreshSeries: () => Promise<{ categories: number; series: number }>
-  refreshLive: () => Promise<{ categories: number; channels: number }>
-  searchGuide?: (query: string, limit?: number) => Promise<GuideSearchResult>
-  refreshGuide?: () => Promise<number>
+  refreshMovies: (sourceId?: string) => Promise<{ categories: number; streams: number }>
+  refreshSeries: (sourceId?: string) => Promise<{ categories: number; series: number }>
+  refreshLive: (sourceId?: string) => Promise<{ categories: number; channels: number }>
+  searchGuide?: (
+    query: string,
+    limit?: number,
+    sourceIds?: readonly string[]
+  ) => Promise<GuideSearchResult>
+  refreshGuide?: (sourceId?: string) => Promise<number>
 
   listFavorites: (kind: FavoriteKind) => FavoriteItem[]
   addFavorite: (req: {
+    sourceId?: string
     kind: FavoriteKind
     itemId: number
     name: string
@@ -279,15 +321,25 @@ export interface RemoteServerDeps {
     categoryId: string | null
     containerExtension: string | null
   }) => void
-  removeFavorite: (kind: FavoriteKind, itemId: number) => void
+  removeFavorite: (kind: FavoriteKind, itemId: number, sourceId?: string) => void
 
   listProgress: () => WatchProgress[]
-  getProgress: (kind: 'movie' | 'series' | 'live', itemId: number) => WatchProgress | null
+  getProgress: (
+    kind: 'movie' | 'series' | 'live',
+    itemId: number,
+    sourceId?: string
+  ) => WatchProgress | null
   saveProgress?: (entry: Omit<WatchProgress, 'updatedAt'>) => void
 
   // --- Actions ---
-  listActiveDownloads?: () => Array<{ kind: 'movie' | 'series'; streamId: number; status: string }>
+  listActiveDownloads?: () => Array<{
+    sourceId?: string
+    kind: 'movie' | 'series'
+    streamId: number
+    status: string
+  }>
   enqueueDownload: (req: {
+    sourceId?: string
     kind: 'movie' | 'series'
     streamId: number
     seriesId?: number
@@ -311,16 +363,18 @@ export interface RemoteServerDeps {
 
   /** Resolve upstream provider stream URL + optional M3U headers for VLC phone proxy. */
   resolveMediaStream?: (req: {
+    sourceId?: string
     kind: 'live' | 'movie' | 'series'
     streamId: number
     containerExtension?: string
   }) => StreamTarget
 
-  /** Optional connection-lock hooks enforcing the single simultaneous provider connection. */
+  /** Optional connection-lock hooks enforcing per-connection simultaneous stream limits. */
   streamLock?: {
-    current: () => LockHolder | null
-    acquire: () => Promise<LockToken>
-    release: (token: LockToken) => void
+    current: (sourceId?: string) => LockHolder | null
+    acquire: (sourceId?: string) => Promise<LockToken>
+    release: (token: LockToken, sourceId?: string) => void
+    hasFreeSlot?: (sourceId?: string) => boolean
   }
 
   /** Optional Xtream credentials for AES-256-GCM auto-provisioning of Samsung TV Standalone Mode (Bearer-only). */
@@ -331,7 +385,13 @@ interface ResolvedMediaDescriptor {
   title: string
   ext: string
   localPath: string | null
-  remote?: { kind: 'live' | 'movie' | 'series'; streamId: number; containerExtension?: string }
+  sourceId?: string
+  remote?: {
+    sourceId?: string
+    kind: 'live' | 'movie' | 'series'
+    streamId: number
+    containerExtension?: string
+  }
 }
 
 interface ActiveMediaEntry {
@@ -508,6 +568,7 @@ export class RemoteServer {
   /** Ref-counted ConnectionLock lease & abort handles for VLC remote stream proxying. */
   /** Unified ConnectionLock lease shared by remote /media/ proxy, remote HLS and active Samsung TV playback. */
   private remoteLockToken: LockToken | null = null
+  private remoteLockSourceId: string | undefined = undefined
   private remoteLockAcquiring: Promise<LockToken | null> | null = null
   private remoteLockCancel: (() => void) | null = null
   private remoteLockReleaseTimer: ReturnType<typeof setTimeout> | null = null
@@ -1532,12 +1593,32 @@ export class RemoteServer {
     const forbidden = deps.getForbiddenUrlTokens()
     const img = (u: string | null | undefined): string | null => sanitizeRemoteImage(u, forbidden)
 
+    const connections = deps.listConnections?.() ?? []
+    const masterId = deps.getMasterConnectionId?.() ?? 'default'
+    const connNameById = new Map(connections.map((c) => [c.id, c.name]))
+    const childSourceName = (sid?: string): string | undefined =>
+      connections.length > 1 && sid && sid !== masterId ? connNameById.get(sid) : undefined
+    const resolveScopeIds = (raw: string | null): string[] | undefined => {
+      if (!deps.resolveSourceIds) return undefined
+      const effective = raw?.trim() || deps.getDefaultSourceScope?.() || 'master'
+      return deps.resolveSourceIds(effective)
+    }
+    const cleanSourceId = (raw: unknown): string | undefined => {
+      if (typeof raw === 'string') {
+        const t = raw.trim()
+        if (t.length > 0 && t.length <= 64) return t
+      }
+      return deps.getMasterConnectionId?.()
+    }
+
     // GET /api/state
     if (method === 'GET' && path === '/api/state') {
       const pcSt = deps.player.getStatus()
       if (pcSt.state === 'idle' || pcSt.state === 'ended' || pcSt.state === 'error') {
         this.lastPcPayload = null
       }
+      const defaultScope = deps.getDefaultSourceScope?.() ?? 'master'
+      const defaultIds = resolveScopeIds(defaultScope)
       sendJson(res, 200, {
         player: pcSt,
         pcPayload: this.lastPcPayload,
@@ -1547,10 +1628,12 @@ export class RemoteServer {
         canPowerOff: deps.platform === 'win32',
         hlsAvailable: this.hlsManager.isAvailable(),
         guideAvailable: Boolean(deps.searchGuide),
+        connections,
+        defaultSourceScope: defaultScope,
         counts: {
-          movies: deps.catalogCounts().streams,
-          series: deps.seriesCounts().series,
-          live: deps.liveCounts().channels,
+          movies: deps.catalogCounts(defaultIds).streams,
+          series: deps.seriesCounts(defaultIds).series,
+          live: deps.liveCounts(defaultIds).channels,
           library: deps.listLibrary().length
         }
       })
@@ -1607,7 +1690,10 @@ export class RemoteServer {
         })
         return
       }
-      const result = await deps.searchGuide(q, 60)
+      const guideSourceIds = resolveScopeIds(url.searchParams.get('source'))
+      const result = guideSourceIds
+        ? await deps.searchGuide(q, 60, guideSourceIds)
+        : await deps.searchGuide(q, 60)
       const nowSecs = Math.floor(Date.now() / 1000)
       const hits = result.hits.map((h) => ({
         title: h.title,
@@ -1617,6 +1703,8 @@ export class RemoteServer {
         onAir: h.startSecs <= nowSecs && h.endSecs > nowSecs,
         channels: h.channels.map((c) => ({
           id: c.streamId,
+          sourceId: c.sourceId,
+          sourceName: childSourceName(c.sourceId),
           title: displayName(c.name),
           image: img(c.icon)
         }))
@@ -1864,6 +1952,8 @@ export class RemoteServer {
         deps.listFavorites(kind).map((f) => ({
           kind,
           id: f.itemId,
+          sourceId: f.sourceId,
+          sourceName: childSourceName(f.sourceId),
           title: displayName(f.name),
           image: img(f.image),
           available: f.available
@@ -1876,7 +1966,7 @@ export class RemoteServer {
       return
     }
 
-    // GET /api/browse?kind=movie|series|live&categoryId=&page=1&pageSize=30&sortBy=&sortDir=
+    // GET /api/browse?kind=movie|series|live&categoryId=&page=1&pageSize=30&sortBy=&sortDir=&source=
     if (method === 'GET' && path === '/api/browse') {
       const kind = url.searchParams.get('kind') ?? 'movie'
       const categoryId = url.searchParams.get('categoryId') || null
@@ -1884,6 +1974,7 @@ export class RemoteServer {
       const pageSize = Math.max(1, Math.min(60, Number(url.searchParams.get('pageSize') ?? 30) || 30))
       const rawSortBy = url.searchParams.get('sortBy') ?? ''
       const rawSortDir = url.searchParams.get('sortDir') ?? ''
+      const browseSourceIds = resolveScopeIds(url.searchParams.get('source'))
 
       if (kind === 'movie') {
         const sortBy: 'name' | 'addedAt' | 'rating' | 'year' =
@@ -1896,7 +1987,9 @@ export class RemoteServer {
             : sortBy === 'name'
               ? 'asc'
               : 'desc'
-        const categories = deps.listVodCategories().map((c) => ({
+        const categories = (
+          browseSourceIds ? deps.listVodCategories(browseSourceIds) : deps.listVodCategories()
+        ).map((c) => ({
           id: c.categoryId,
           name: displayName(c.categoryName),
           count: c.streamCount ?? null
@@ -1906,13 +1999,16 @@ export class RemoteServer {
         for (const libItem of deps.listLibrary()) {
           if (libItem.kind === 'movie' && libItem.streamId != null) completed.add(libItem.streamId)
         }
-        const resPage = deps.listVodStreams({
+        const vodParams = {
           categoryId,
           page,
           pageSize,
           sortBy,
           sortDir
-        })
+        }
+        const resPage = browseSourceIds
+          ? deps.listVodStreams(vodParams, browseSourceIds)
+          : deps.listVodStreams(vodParams)
         sendJson(res, 200, {
           kind: 'movie',
           sortBy,
@@ -1923,6 +2019,8 @@ export class RemoteServer {
           pageSize: resPage.pageSize,
           items: resPage.items.map((m) => ({
             id: m.streamId,
+            sourceId: m.sourceId,
+            sourceName: childSourceName(m.sourceId),
             title: displayName(m.name),
             categoryId: m.categoryId,
             categoryName: catNames.get(m.categoryId) ?? '',
@@ -1950,7 +2048,9 @@ export class RemoteServer {
             : sortBy === 'name'
               ? 'asc'
               : 'desc'
-        const categories = deps.listSeriesCategories().map((c) => ({
+        const categories = (
+          browseSourceIds ? deps.listSeriesCategories(browseSourceIds) : deps.listSeriesCategories()
+        ).map((c) => ({
           id: c.categoryId,
           name: displayName(c.categoryName),
           count: c.seriesCount ?? null
@@ -1965,13 +2065,16 @@ export class RemoteServer {
             )
           }
         }
-        const resPage = deps.listSeries({
+        const seriesParams = {
           categoryId,
           page,
           pageSize,
           sortBy,
           sortDir
-        })
+        }
+        const resPage = browseSourceIds
+          ? deps.listSeries(seriesParams, browseSourceIds)
+          : deps.listSeries(seriesParams)
         sendJson(res, 200, {
           kind: 'series',
           sortBy,
@@ -1984,6 +2087,8 @@ export class RemoteServer {
             const localEpisodes = localSeriesEpCounts.get(s.seriesId) ?? 0
             return {
               id: s.seriesId,
+              sourceId: s.sourceId,
+              sourceName: childSourceName(s.sourceId),
               title: displayName(s.name),
               categoryId: s.categoryId,
               categoryName: catNames.get(s.categoryId) ?? '',
@@ -2004,19 +2109,24 @@ export class RemoteServer {
           rawSortBy === 'name' || rawSortBy === 'number' ? rawSortBy : 'number'
         const sortDir: 'asc' | 'desc' =
           rawSortDir === 'asc' || rawSortDir === 'desc' ? rawSortDir : 'asc'
-        const categories = deps.listLiveCategories().map((c) => ({
+        const categories = (
+          browseSourceIds ? deps.listLiveCategories(browseSourceIds) : deps.listLiveCategories()
+        ).map((c) => ({
           id: c.categoryId,
           name: displayName(c.categoryName),
           count: c.channelCount ?? null
         }))
         const catNames = new Map(categories.map((c) => [c.id, c.name]))
-        const resPage = deps.listLiveChannels({
+        const liveParams = {
           categoryId,
           page,
           pageSize,
           sortBy,
           sortDir
-        })
+        }
+        const resPage = browseSourceIds
+          ? deps.listLiveChannels(liveParams, browseSourceIds)
+          : deps.listLiveChannels(liveParams)
         sendJson(res, 200, {
           kind: 'live',
           sortBy,
@@ -2027,6 +2137,8 @@ export class RemoteServer {
           pageSize: resPage.pageSize,
           items: resPage.items.map((c) => ({
             id: c.streamId,
+            sourceId: c.sourceId,
+            sourceName: childSourceName(c.sourceId),
             title: displayName(c.name),
             categoryId: c.categoryId,
             categoryName: catNames.get(c.categoryId) ?? '',
@@ -2040,7 +2152,7 @@ export class RemoteServer {
       throw { status: 400, message: 'Type invalide (movie, series ou live).' } satisfies HttpError
     }
 
-    // GET /api/search?q=...&scope=all|movie|series|live|library&categoryId=&page=1&pageSize=24&sortBy=&sortDir=
+    // GET /api/search?q=...&scope=all|movie|series|live|library&categoryId=&page=1&pageSize=24&sortBy=&sortDir=&source=
     if (method === 'GET' && path === '/api/search') {
       const q = (url.searchParams.get('q') ?? '').trim().slice(0, 120)
       const rawScope = url.searchParams.get('scope') ?? 'all'
@@ -2060,6 +2172,7 @@ export class RemoteServer {
       )
       const rawSortBy = url.searchParams.get('sortBy') ?? ''
       const rawSortDir = url.searchParams.get('sortDir') ?? ''
+      const searchSourceIds = resolveScopeIds(url.searchParams.get('source'))
 
       if (!q) {
         sendJson(res, 200, {
@@ -2118,30 +2231,39 @@ export class RemoteServer {
       const liveSortDir: 'asc' | 'desc' =
         rawSortDir === 'asc' || rawSortDir === 'desc' ? rawSortDir : 'asc'
 
-      const moviePage = deps.searchVodStreams({
+      const movieSearchParams = {
         query: q,
         categoryId: scope === 'movie' ? categoryId : null,
         page: scope === 'movie' ? page : 1,
         pageSize: scope === 'movie' || scope === 'all' ? pageSize : 1,
         sortBy: movieSortBy,
         sortDir: movieSortDir
-      })
-      const seriesPage = deps.searchSeries({
+      }
+      const seriesSearchParams = {
         query: q,
         categoryId: scope === 'series' ? categoryId : null,
         page: scope === 'series' ? page : 1,
         pageSize: scope === 'series' || scope === 'all' ? pageSize : 1,
         sortBy: seriesSortBy,
         sortDir: seriesSortDir
-      })
-      const livePage = deps.searchLiveChannels({
+      }
+      const liveSearchParams = {
         query: q,
         categoryId: scope === 'live' ? categoryId : null,
         page: scope === 'live' ? page : 1,
         pageSize: scope === 'live' || scope === 'all' ? pageSize : 1,
         sortBy: liveSortBy,
         sortDir: liveSortDir
-      })
+      }
+      const moviePage = searchSourceIds
+        ? deps.searchVodStreams(movieSearchParams, searchSourceIds)
+        : deps.searchVodStreams(movieSearchParams)
+      const seriesPage = searchSourceIds
+        ? deps.searchSeries(seriesSearchParams, searchSourceIds)
+        : deps.searchSeries(seriesSearchParams)
+      const livePage = searchSourceIds
+        ? deps.searchLiveChannels(liveSearchParams, searchSourceIds)
+        : deps.searchLiveChannels(liveSearchParams)
 
       // Search local/NAS Bibliothèque items in memory (normalized accent-insensitive match).
       const words = normalizeForSearch(q).split(' ').filter(Boolean)
@@ -2176,6 +2298,8 @@ export class RemoteServer {
         scope === 'movie' || scope === 'all'
           ? moviePage.items.map((m) => ({
               id: m.streamId,
+              sourceId: m.sourceId,
+              sourceName: childSourceName(m.sourceId),
               title: displayName(m.name),
               image: img(m.streamIcon),
               rating: cleanRating(m.rating),
@@ -2189,6 +2313,8 @@ export class RemoteServer {
               const localEpisodes = localSeriesEpCounts.get(s.seriesId) ?? 0
               return {
                 id: s.seriesId,
+                sourceId: s.sourceId,
+                sourceName: childSourceName(s.sourceId),
                 title: displayName(s.name),
                 image: img(s.cover),
                 rating: cleanRating(s.rating),
@@ -2202,6 +2328,8 @@ export class RemoteServer {
         scope === 'live' || scope === 'all'
           ? livePage.items.map((c) => ({
               id: c.streamId,
+              sourceId: c.sourceId,
+              sourceName: childSourceName(c.sourceId),
               title: displayName(c.name),
               image: img(c.icon)
             }))
@@ -2225,23 +2353,26 @@ export class RemoteServer {
       return
     }
 
-    // GET /api/movie?id=...
+    // GET /api/movie?id=...&sourceId=...
     if (method === 'GET' && path === '/api/movie') {
       const id = Number(url.searchParams.get('id'))
+      const sourceId = cleanSourceId(url.searchParams.get('sourceId'))
       if (!Number.isInteger(id) || id <= 0) {
         throw { status: 400, message: 'Identifiant de film invalide.' } satisfies HttpError
       }
-      const stream = deps.getVodStream(id)
+      const stream = deps.getVodStream(id, sourceId)
       if (!stream) throw { status: 404, message: 'Film introuvable dans le catalogue.' } satisfies HttpError
       let info: VodInfo | null = null
       try {
-        info = await deps.getVodInfo(id)
+        info = await deps.getVodInfo(id, sourceId)
       } catch (e) {
         deps.log('warn', `Fiche film #${id} (télécommande) : ${(e as Error).message}`)
       }
-      const prog = deps.getProgress('movie', id)
-      const localPath = await this.resolveLocalForStream(deps, id, 'movie')
-      const isFav = deps.listFavorites('movie').some((f) => f.itemId === id)
+      const prog = deps.getProgress('movie', id, sourceId)
+      const localPath = await this.resolveLocalForStream(deps, id, 'movie', sourceId)
+      const isFav = deps
+        .listFavorites('movie')
+        .some((f) => f.itemId === id && (!sourceId || !f.sourceId || f.sourceId === sourceId))
       const isQueued = Boolean(
         deps
           .listActiveDownloads?.()
@@ -2249,6 +2380,7 @@ export class RemoteServer {
             (d) =>
               d.kind === 'movie' &&
               d.streamId === id &&
+              (!sourceId || !d.sourceId || d.sourceId === sourceId) &&
               (d.status === 'queued' ||
                 d.status === 'downloading' ||
                 d.status === 'retrying' ||
@@ -2258,6 +2390,8 @@ export class RemoteServer {
       const imdbId = info?.imdbId && /^tt\d+$/.test(info.imdbId) ? info.imdbId : null
       sendJson(res, 200, {
         id: stream.streamId,
+        sourceId: stream.sourceId ?? sourceId,
+        sourceName: childSourceName(stream.sourceId ?? sourceId),
         title: displayName(info?.title ?? stream.name),
         image: img(info?.posterUrl ?? stream.streamIcon),
         rating: cleanRating(info?.rating ?? stream.rating),
@@ -2279,23 +2413,29 @@ export class RemoteServer {
       return
     }
 
-    // GET /api/series?id=...
+    // GET /api/series?id=...&sourceId=...
     if (method === 'GET' && path === '/api/series') {
       const id = Number(url.searchParams.get('id'))
+      const sourceId = cleanSourceId(url.searchParams.get('sourceId'))
       if (!Number.isInteger(id) || id <= 0) {
         throw { status: 400, message: 'Identifiant de série invalide.' } satisfies HttpError
       }
-      const info = await deps.getSeriesInfo(id)
+      const info = await deps.getSeriesInfo(id, sourceId)
       const progressMap = new Map<number, WatchProgress>()
       for (const p of deps.listProgress()) {
-        if (p.kind === 'series') progressMap.set(p.itemId, p)
+        if (p.kind === 'series' && (!sourceId || !p.sourceId || p.sourceId === sourceId)) {
+          progressMap.set(p.itemId, p)
+        }
       }
-      const isFav = deps.listFavorites('series').some((f) => f.itemId === id)
+      const isFav = deps
+        .listFavorites('series')
+        .some((f) => f.itemId === id && (!sourceId || !f.sourceId || f.sourceId === sourceId))
       const queuedEpIds = new Set(
         (deps.listActiveDownloads?.() ?? [])
           .filter(
             (d) =>
               d.kind === 'series' &&
+              (!sourceId || !d.sourceId || d.sourceId === sourceId) &&
               (d.status === 'queued' ||
                 d.status === 'downloading' ||
                 d.status === 'retrying' ||
@@ -2305,6 +2445,8 @@ export class RemoteServer {
       )
       sendJson(res, 200, {
         id: info.seriesId,
+        sourceId: info.sourceId ?? sourceId,
+        sourceName: childSourceName(info.sourceId ?? sourceId),
         title: displayName(info.name),
         image: img(info.cover),
         rating: cleanRating(info.rating),
@@ -2318,7 +2460,7 @@ export class RemoteServer {
           episodes: s.episodes.map((ep) => {
             const p = progressMap.get(ep.episodeId)
             const isLocal =
-              deps.getCompletedDownloadPath(ep.episodeId, 'series') !== null ||
+              deps.getCompletedDownloadPath(ep.episodeId, 'series', sourceId) !== null ||
               deps.findLibraryByStream(ep.episodeId, 'episode') !== null
             return {
               id: ep.episodeId,
@@ -2340,6 +2482,7 @@ export class RemoteServer {
     // POST /api/play
     if (method === 'POST' && path === '/api/play') {
       const body = await readJsonBody(req)
+      const sourceId = cleanSourceId(body.sourceId)
       if (body.target === 'samsung') {
         if (!this.isTizenOnline()) {
           throw {
@@ -2358,11 +2501,12 @@ export class RemoteServer {
         ) {
           throw { status: 400, message: 'Identifiant média invalide.' } satisfies HttpError
         }
-        const desc = await this.resolveMediaDescriptor(deps, { type, id, seriesId })
+        const desc = await this.resolveMediaDescriptor(deps, { type, id, seriesId, sourceId })
         const playPayload: TizenMediaPayload = {
           type,
           id,
-          ...(seriesId !== undefined ? { seriesId } : {})
+          ...(seriesId !== undefined ? { seriesId } : {}),
+          ...(sourceId ? { sourceId } : {})
         }
         let nextEpCmd:
           | { payload: TizenMediaPayload; title: string; startSecs?: number }
@@ -2373,13 +2517,19 @@ export class RemoteServer {
           const nType = np.type
           const nId = Number(np.id)
           const nSeriesId = np.seriesId != null ? Number(np.seriesId) : undefined
+          const nSourceId = cleanSourceId(np.sourceId) ?? sourceId
           if (
             (nType === 'library' || nType === 'movie' || nType === 'episode' || nType === 'live') &&
             Number.isInteger(nId) &&
             nId > 0
           ) {
             nextEpCmd = {
-              payload: { type: nType, id: nId, ...(nSeriesId && Number.isInteger(nSeriesId) ? { seriesId: nSeriesId } : {}) },
+              payload: {
+                type: nType,
+                id: nId,
+                ...(nSeriesId && Number.isInteger(nSeriesId) ? { seriesId: nSeriesId } : {}),
+                ...(nSourceId ? { sourceId: nSourceId } : {})
+              },
               title: typeof rawNext.title === 'string' ? rawNext.title.slice(0, 180) : 'Épisode suivant',
               ...(typeof rawNext.startSecs === 'number' && Number.isFinite(rawNext.startSecs) && rawNext.startSecs > 0
                 ? { startSecs: Math.floor(rawNext.startSecs) }
@@ -2404,7 +2554,7 @@ export class RemoteServer {
         })
         return
       }
-      const playReq = await this.buildPlayRequest(deps, body)
+      const playReq = await this.buildPlayRequest(deps, body, sourceId)
       const pcType = body.type
       const pcId = Number(body.id)
       const pcSeriesId = body.seriesId != null ? Number(body.seriesId) : undefined
@@ -2416,7 +2566,8 @@ export class RemoteServer {
         this.lastPcPayload = {
           type: pcType,
           id: pcId,
-          ...(pcSeriesId && Number.isInteger(pcSeriesId) ? { seriesId: pcSeriesId } : {})
+          ...(pcSeriesId && Number.isInteger(pcSeriesId) ? { seriesId: pcSeriesId } : {}),
+          ...(sourceId ? { sourceId } : {})
         }
       }
       deps.emit(EventChannels.REMOTE_WEB_PLAY, playReq)
@@ -2431,6 +2582,7 @@ export class RemoteServer {
       const type = body.type
       const id = Number(body.id)
       const seriesId = body.seriesId != null ? Number(body.seriesId) : undefined
+      const sourceId = cleanSourceId(body.sourceId)
       if (
         (type !== 'library' && type !== 'movie' && type !== 'episode' && type !== 'live') ||
         !Number.isInteger(id) ||
@@ -2438,30 +2590,36 @@ export class RemoteServer {
       ) {
         throw { status: 400, message: 'Identifiant média invalide.' } satisfies HttpError
       }
-      const desc = await this.resolveMediaDescriptor(deps, { type, id, seriesId })
+      const desc = await this.resolveMediaDescriptor(deps, { type, id, seriesId, sourceId })
       const local = desc.localPath !== null
       if (!local) {
         if (!deps.resolveMediaStream) {
           throw { status: 503, message: 'Lecture sur téléphone non disponible.' } satisfies HttpError
         }
-        if (this.isExternalPlaybackBusy(deps)) {
+        if (this.isExternalPlaybackBusy(deps, desc.sourceId)) {
           throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
         }
       }
       const isTizen = body.client === 'tizen'
       if (isTizen) {
-        this.lastTizenPayload = { type, id, ...(type === 'episode' && seriesId ? { seriesId } : {}) }
+        this.lastTizenPayload = {
+          type,
+          id,
+          ...(type === 'episode' && seriesId ? { seriesId } : {}),
+          ...(desc.sourceId ? { sourceId: desc.sourceId } : {})
+        }
       }
       if (isTizen && !local) {
-        // Reserve the single IPTV connection BEFORE Samsung AVPlay even opens /media/,
+        // Reserve the IPTV connection BEFORE Samsung AVPlay even opens /media/,
         // so DownloadManager yields immediately instead of triggering an HTTP 429 on startup.
-        this.reserveForTizenStart(deps)
+        this.reserveForTizenStart(deps, desc.sourceId)
       }
       const mediaToken = signMediaToken(pairingToken, {
         type,
         id,
         client: isTizen ? 'tizen' : 'phone',
-        ...(type === 'episode' && seriesId ? { seriesId } : {})
+        ...(type === 'episode' && seriesId ? { seriesId } : {}),
+        ...(desc.sourceId ? { sourceId: desc.sourceId } : {})
       })
       const filename = safeUrlMediaFilename(desc.title, desc.ext)
       const fallbackBase = this.getStatus().baseUrl ?? `http://127.0.0.1:${this.boundPort}`
@@ -2476,8 +2634,9 @@ export class RemoteServer {
       let tizenMeta: Record<string, unknown> = {}
       if (isTizen) {
         let resumeSecs = 0
-        if (type === 'movie') resumeSecs = resumeStart(deps.getProgress('movie', id)) ?? 0
-        else if (type === 'episode') resumeSecs = resumeStart(deps.getProgress('series', id)) ?? 0
+        if (type === 'movie') resumeSecs = resumeStart(deps.getProgress('movie', id, desc.sourceId)) ?? 0
+        else if (type === 'episode')
+          resumeSecs = resumeStart(deps.getProgress('series', id, desc.sourceId)) ?? 0
         else if (type === 'library') {
           const libEntry = deps.getLibraryItem(id)
           if (libEntry?.streamId != null) {
@@ -2524,6 +2683,7 @@ export class RemoteServer {
       const type = body.type
       const id = Number(body.id)
       const seriesId = body.seriesId != null ? Number(body.seriesId) : undefined
+      const sourceId = cleanSourceId(body.sourceId)
       const startSecs =
         typeof body.startSecs === 'number' && Number.isFinite(body.startSecs) && body.startSecs >= 0
           ? Math.floor(body.startSecs)
@@ -2543,7 +2703,7 @@ export class RemoteServer {
         throw { status: 400, message: 'Identifiant média invalide.' } satisfies HttpError
       }
 
-      const desc = await this.resolveMediaDescriptor(deps, { type, id, seriesId })
+      const desc = await this.resolveMediaDescriptor(deps, { type, id, seriesId, sourceId })
       const local = desc.localPath !== null
       const live = type === 'live'
 
@@ -2561,15 +2721,15 @@ export class RemoteServer {
         if (!desc.remote || !deps.resolveMediaStream) {
           throw { status: 503, message: 'Lecture sur téléphone non disponible.' } satisfies HttpError
         }
-        if (this.isExternalPlaybackBusy(deps)) {
+        if (this.isExternalPlaybackBusy(deps, desc.sourceId)) {
           throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
         }
-        // Stop old HLS / abort old proxy sockets WITHOUT releasing the unified remoteLockToken,
-        // eliminating the race window where DownloadManager could steal the connection mid-fallback!
+        // Stop old HLS / abort old proxy sockets WITHOUT releasing the unified remoteLockToken
+        // when staying on the same sourceId.
         this.stopAllHls(false)
         this.abortAllProxies(false)
 
-        await this.acquireRemoteLock(deps)
+        await this.acquireRemoteLock(deps, desc.sourceId)
         onReleaseLock = () => {
           this.scheduleRemoteLockRelease(0)
         }
@@ -2607,11 +2767,13 @@ export class RemoteServer {
         let durationSecs = session.durationSecs
         if (!durationSecs && !live) {
           if (type === 'movie') {
-            const prog = deps.getProgress('movie', id)
-            const vodInfo = prog?.durationSecs ? null : await deps.getVodInfo(id).catch(() => null)
+            const prog = deps.getProgress('movie', id, desc.sourceId)
+            const vodInfo = prog?.durationSecs
+              ? null
+              : await deps.getVodInfo(id, desc.sourceId).catch(() => null)
             durationSecs = prog?.durationSecs ?? vodInfo?.durationSecs ?? null
           } else if (type === 'episode') {
-            const prog = deps.getProgress('series', id)
+            const prog = deps.getProgress('series', id, desc.sourceId)
             durationSecs = prog?.durationSecs ?? null
           }
         }
@@ -2674,6 +2836,7 @@ export class RemoteServer {
         throw { status: 400, message: 'Progression invalide.' } satisfies HttpError
       }
       if (deps.saveProgress) {
+        const sourceId = cleanSourceId(body.sourceId)
         const watched = durationSecs !== null && durationSecs > 60 && positionSecs / durationSecs >= 0.92
         if (type === 'library') {
           const entry = deps.getLibraryItem(id)
@@ -2691,9 +2854,10 @@ export class RemoteServer {
             })
           }
         } else if (type === 'movie') {
-          const m = deps.getVodStream(id)
+          const m = deps.getVodStream(id, sourceId)
           if (m) {
             deps.saveProgress({
+              sourceId: m.sourceId ?? sourceId,
               kind: 'movie',
               itemId: m.streamId,
               seriesId: null,
@@ -2707,14 +2871,16 @@ export class RemoteServer {
           }
         } else {
           const seriesId = Number(body.seriesId)
-          const series = Number.isInteger(seriesId) && seriesId > 0 ? deps.getSeries(seriesId) : null
+          const series =
+            Number.isInteger(seriesId) && seriesId > 0 ? deps.getSeries(seriesId, sourceId) : null
           if (series) {
             const title =
               typeof body.title === 'string' && body.title.trim()
                 ? body.title.trim().slice(0, 180)
                 : `Épisode ${id}`
-            const existing = deps.getProgress('series', id)
+            const existing = deps.getProgress('series', id, sourceId)
             deps.saveProgress({
+              sourceId: series.sourceId ?? sourceId,
               kind: 'series',
               itemId: id,
               seriesId,
@@ -2828,18 +2994,20 @@ export class RemoteServer {
       const kind = body.kind
       const id = Number(body.id)
       const favorite = body.favorite === true
+      const sourceId = cleanSourceId(body.sourceId)
       if ((kind !== 'movie' && kind !== 'series' && kind !== 'live') || !Number.isInteger(id) || id <= 0) {
         throw { status: 400, message: 'Favori invalide.' } satisfies HttpError
       }
       if (!favorite) {
-        deps.removeFavorite(kind, id)
+        deps.removeFavorite(kind, id, sourceId)
         sendJson(res, 200, { ok: true, favorite: false })
         return
       }
       if (kind === 'movie') {
-        const m = deps.getVodStream(id)
+        const m = deps.getVodStream(id, sourceId)
         if (!m) throw { status: 404, message: 'Film introuvable.' } satisfies HttpError
         deps.addFavorite({
+          sourceId: m.sourceId ?? sourceId,
           kind: 'movie',
           itemId: m.streamId,
           name: m.name,
@@ -2848,9 +3016,10 @@ export class RemoteServer {
           containerExtension: m.containerExtension
         })
       } else if (kind === 'series') {
-        const s = deps.getSeries(id)
+        const s = deps.getSeries(id, sourceId)
         if (!s) throw { status: 404, message: 'Série introuvable.' } satisfies HttpError
         deps.addFavorite({
+          sourceId: s.sourceId ?? sourceId,
           kind: 'series',
           itemId: s.seriesId,
           name: s.name,
@@ -2859,9 +3028,10 @@ export class RemoteServer {
           containerExtension: null
         })
       } else {
-        const c = deps.getLiveChannel(id)
+        const c = deps.getLiveChannel(id, sourceId)
         if (!c) throw { status: 404, message: 'Chaîne introuvable.' } satisfies HttpError
         deps.addFavorite({
+          sourceId: c.sourceId ?? sourceId,
           kind: 'live',
           itemId: c.streamId,
           name: c.name,
@@ -2878,13 +3048,14 @@ export class RemoteServer {
     if (method === 'POST' && path === '/api/download') {
       const body = await readJsonBody(req)
       const kind = body.kind
+      const sourceId = cleanSourceId(body.sourceId)
       if (kind === 'season') {
         const seriesId = typeof body.seriesId === 'number' ? body.seriesId : NaN
         const seasonNumber = typeof body.seasonNumber === 'number' ? body.seasonNumber : NaN
         if (!Number.isInteger(seriesId) || seriesId <= 0 || !Number.isInteger(seasonNumber)) {
           throw { status: 400, message: 'Paramètres de saison invalides.' } satisfies HttpError
         }
-        const info = await deps.getSeriesInfo(seriesId)
+        const info = await deps.getSeriesInfo(seriesId, sourceId)
         const season = info.seasons.find((s) => s.seasonNumber === seasonNumber)
         if (!season) throw { status: 404, message: 'Saison introuvable.' } satisfies HttpError
         const activeQueue = new Set(
@@ -2892,6 +3063,7 @@ export class RemoteServer {
             .filter(
               (d) =>
                 d.kind === 'series' &&
+                (!sourceId || !d.sourceId || d.sourceId === sourceId) &&
                 (d.status === 'queued' ||
                   d.status === 'downloading' ||
                   d.status === 'retrying' ||
@@ -2903,13 +3075,14 @@ export class RemoteServer {
         let skipped = 0
         for (const ep of season.episodes) {
           const alreadyLocal =
-            deps.getCompletedDownloadPath(ep.episodeId, 'series') !== null ||
+            deps.getCompletedDownloadPath(ep.episodeId, 'series', sourceId) !== null ||
             deps.findLibraryByStream(ep.episodeId, 'episode') !== null
           if (alreadyLocal || activeQueue.has(ep.episodeId)) {
             skipped++
             continue
           }
           const outcome = await deps.enqueueDownload({
+            sourceId,
             kind: 'series',
             streamId: ep.episodeId,
             seriesId
@@ -2926,7 +3099,7 @@ export class RemoteServer {
       if ((kind !== 'movie' && kind !== 'series') || !Number.isInteger(id) || id <= 0) {
         throw { status: 400, message: 'Paramètres de téléchargement invalides.' } satisfies HttpError
       }
-      const outcome = await deps.enqueueDownload({ kind, streamId: id, seriesId })
+      const outcome = await deps.enqueueDownload({ sourceId, kind, streamId: id, seriesId })
       if (!outcome.ok) throw { status: 400, message: outcome.message } satisfies HttpError
       sendJson(res, 200, { ok: true, id: outcome.item.id })
       return
@@ -3050,9 +3223,10 @@ export class RemoteServer {
   private async resolveLocalForStream(
     deps: RemoteServerDeps,
     streamId: number,
-    kind: 'movie' | 'series'
+    kind: 'movie' | 'series',
+    sourceId?: string
   ): Promise<string | null> {
-    const completed = deps.getCompletedDownloadPath(streamId, kind)
+    const completed = deps.getCompletedDownloadPath(streamId, kind, sourceId)
     if (completed) {
       const valid = await deps.resolveLibraryFile(completed)
       if (valid) return valid
@@ -3063,7 +3237,8 @@ export class RemoteServer {
 
   private async buildPlayRequest(
     deps: RemoteServerDeps,
-    body: Record<string, unknown>
+    body: Record<string, unknown>,
+    sourceId?: string
   ): Promise<PlayRequest> {
     const type = body.type
     const id = Number(body.id)
@@ -3100,13 +3275,15 @@ export class RemoteServer {
     }
 
     if (type === 'movie') {
-      const movie = deps.getVodStream(id)
+      const movie = deps.getVodStream(id, sourceId)
       if (!movie) throw { status: 404, message: 'Film introuvable.' } satisfies HttpError
-      const localPath = await this.resolveLocalForStream(deps, id, 'movie')
+      const sid = movie.sourceId ?? sourceId
+      const localPath = await this.resolveLocalForStream(deps, id, 'movie', sid)
       const startSecs = fromStart
         ? undefined
-        : (resumeStart(deps.getProgress('movie', id)) ?? undefined)
+        : (resumeStart(deps.getProgress('movie', id, sid)) ?? undefined)
       return {
+        sourceId: sid,
         kind: localPath ? 'local' : 'stream',
         filePath: localPath ?? undefined,
         mediaKind: 'movie',
@@ -3123,7 +3300,8 @@ export class RemoteServer {
       if (!Number.isInteger(seriesId) || seriesId <= 0) {
         throw { status: 400, message: 'Identifiant de série requis.' } satisfies HttpError
       }
-      const info = await deps.getSeriesInfo(seriesId)
+      const info = await deps.getSeriesInfo(seriesId, sourceId)
+      const sid = info.sourceId ?? sourceId
       let ep: SeriesInfo['seasons'][number]['episodes'][number] | undefined
       for (const s of info.seasons) {
         const hit = s.episodes.find((e) => e.episodeId === id)
@@ -3133,12 +3311,13 @@ export class RemoteServer {
         }
       }
       if (!ep) throw { status: 404, message: 'Épisode introuvable.' } satisfies HttpError
-      const localPath = await this.resolveLocalForStream(deps, id, 'series')
+      const localPath = await this.resolveLocalForStream(deps, id, 'series', sid)
       const startSecs = fromStart
         ? undefined
-        : (resumeStart(deps.getProgress('series', id)) ?? undefined)
+        : (resumeStart(deps.getProgress('series', id, sid)) ?? undefined)
       const pad = (n: number): string => String(n).padStart(2, '0')
       return {
+        sourceId: sid,
         kind: localPath ? 'local' : 'stream',
         filePath: localPath ?? undefined,
         mediaKind: 'series',
@@ -3152,9 +3331,10 @@ export class RemoteServer {
     }
 
     if (type === 'live') {
-      const ch = deps.getLiveChannel(id)
+      const ch = deps.getLiveChannel(id, sourceId)
       if (!ch) throw { status: 404, message: 'Chaîne introuvable.' } satisfies HttpError
       return {
+        sourceId: ch.sourceId ?? sourceId,
         kind: 'stream',
         mediaKind: 'live',
         streamId: ch.streamId,
@@ -3183,7 +3363,7 @@ export class RemoteServer {
     }
   }
 
-  private reserveForTizenStart(deps: RemoteServerDeps): void {
+  private reserveForTizenStart(deps: RemoteServerDeps, sourceId?: string): void {
     this.tizenRemoteReserveUntil = Date.now() + TIZEN_START_RESERVATION_MS
     if (this.tizenRemoteReserveTimer) clearTimeout(this.tizenRemoteReserveTimer)
     this.tizenRemoteReserveTimer = setTimeout(() => {
@@ -3192,8 +3372,13 @@ export class RemoteServer {
       this.scheduleRemoteLockRelease(0)
     }, TIZEN_START_RESERVATION_MS + 100)
     this.tizenRemoteReserveTimer.unref?.()
-    if (deps.streamLock && !this.remoteLockToken && !this.remoteLockAcquiring && !this.isExternalPlaybackBusy(deps)) {
-      void this.acquireRemoteLock(deps).catch(() => undefined)
+    if (
+      deps.streamLock &&
+      !this.remoteLockToken &&
+      !this.remoteLockAcquiring &&
+      !this.isExternalPlaybackBusy(deps, sourceId)
+    ) {
+      void this.acquireRemoteLock(deps, sourceId).catch(() => undefined)
     } else if (this.remoteLockReleaseTimer) {
       clearTimeout(this.remoteLockReleaseTimer)
       this.remoteLockReleaseTimer = null
@@ -3204,6 +3389,7 @@ export class RemoteServer {
     const deps = this.deps
     if (!deps?.streamLock) return
     if (this.isTizenOnline() && this.tizenPlayer.active && !this.tizenPlayer.local) {
+      const sourceId = this.lastTizenPayload?.sourceId
       // Active remote Samsung TV playback: hold ConnectionLock continuously (even across
       // AVPlay buffer/Range gaps and pauses) so downloads never steal the IPTV connection!
       this.clearTizenReservation()
@@ -3211,8 +3397,12 @@ export class RemoteServer {
         clearTimeout(this.remoteLockReleaseTimer)
         this.remoteLockReleaseTimer = null
       }
-      if (!this.remoteLockToken && !this.remoteLockAcquiring && !this.isExternalPlaybackBusy(deps)) {
-        void this.acquireRemoteLock(deps).catch(() => undefined)
+      if (
+        !this.remoteLockToken &&
+        !this.remoteLockAcquiring &&
+        !this.isExternalPlaybackBusy(deps, sourceId)
+      ) {
+        void this.acquireRemoteLock(deps, sourceId).catch(() => undefined)
       }
       return
     }
@@ -3267,9 +3457,11 @@ export class RemoteServer {
     this.remoteLockCancel?.()
     this.remoteLockCancel = null
     const tok = this.remoteLockToken
+    const sid = this.remoteLockSourceId
     this.remoteLockToken = null
+    this.remoteLockSourceId = undefined
     if (tok) {
-      this.deps?.streamLock?.release(tok)
+      this.deps?.streamLock?.release(tok, sid)
     }
   }
 
@@ -3288,8 +3480,10 @@ export class RemoteServer {
     }
     if (graceMs <= 0) {
       const tok = this.remoteLockToken
+      const sid = this.remoteLockSourceId
       this.remoteLockToken = null
-      if (tok) this.deps?.streamLock?.release(tok)
+      this.remoteLockSourceId = undefined
+      if (tok) this.deps?.streamLock?.release(tok, sid)
       return
     }
     const gen = this.remoteLockGeneration
@@ -3297,13 +3491,20 @@ export class RemoteServer {
       this.remoteLockReleaseTimer = null
       if (gen !== this.remoteLockGeneration || this.needsRemoteLock()) return
       const tok = this.remoteLockToken
+      const sid = this.remoteLockSourceId
       this.remoteLockToken = null
-      if (tok) this.deps?.streamLock?.release(tok)
+      this.remoteLockSourceId = undefined
+      if (tok) this.deps?.streamLock?.release(tok, sid)
     }, graceMs)
     this.remoteLockReleaseTimer.unref?.()
   }
 
-  private isExternalPlaybackBusy(deps: RemoteServerDeps): boolean {
+  private isExternalPlaybackBusy(deps: RemoteServerDeps, sourceId?: string): boolean {
+    // If the target connection has a free simultaneous slot (e.g. 2-stream account or
+    // playing on Child while TV plays on Master), remote playback is allowed!
+    if (deps.streamLock?.hasFreeSlot?.(sourceId)) {
+      return false
+    }
     const st = deps.player.getStatus()
     if (
       st.source === 'stream' &&
@@ -3318,20 +3519,28 @@ export class RemoteServer {
       deps.streamLock &&
       !this.remoteLockToken &&
       !this.remoteLockAcquiring &&
-      deps.streamLock.current() === 'playback'
+      deps.streamLock.current(sourceId) === 'playback'
     ) {
       return true
     }
     return false
   }
 
-  private async acquireRemoteLock(deps: RemoteServerDeps): Promise<number> {
-    if (this.isExternalPlaybackBusy(deps)) {
+  private async acquireRemoteLock(deps: RemoteServerDeps, sourceId?: string): Promise<number> {
+    if (this.isExternalPlaybackBusy(deps, sourceId)) {
       throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
     }
     if (this.remoteLockReleaseTimer) {
       clearTimeout(this.remoteLockReleaseTimer)
       this.remoteLockReleaseTimer = null
+    }
+    // Switching remote playback to a different IPTV connection: release old source's lock first.
+    if (this.remoteLockToken && this.remoteLockSourceId !== sourceId) {
+      const oldTok = this.remoteLockToken
+      const oldSid = this.remoteLockSourceId
+      this.remoteLockToken = null
+      this.remoteLockSourceId = undefined
+      deps.streamLock?.release(oldTok, oldSid)
     }
     const gen = this.remoteLockGeneration
     if (!deps.streamLock || this.remoteLockToken) {
@@ -3352,11 +3561,11 @@ export class RemoteServer {
         resolveWait?.(null)
       }
       const rawAcquire = lock
-        .acquire()
+        .acquire(sourceId)
         .then(
           (tok) => {
             if (timedOut || gen !== this.remoteLockGeneration) {
-              lock.release(tok)
+              lock.release(tok, sourceId)
               return null
             }
             return tok
@@ -3381,9 +3590,10 @@ export class RemoteServer {
         .then((tok) => {
           if (tok && gen === this.remoteLockGeneration) {
             this.remoteLockToken = tok
+            this.remoteLockSourceId = sourceId
             return tok
           }
-          if (tok) lock.release(tok)
+          if (tok) lock.release(tok, sourceId)
           return null
         })
         .finally(() => {
@@ -3408,7 +3618,7 @@ export class RemoteServer {
 
   private async resolveMediaDescriptor(
     deps: RemoteServerDeps,
-    input: { type: RemoteMediaType; id: number; seriesId?: number }
+    input: { type: RemoteMediaType; id: number; seriesId?: number; sourceId?: string }
   ): Promise<ResolvedMediaDescriptor> {
     if (input.type === 'library') {
       const entry = deps.getLibraryItem(input.id)
@@ -3422,9 +3632,10 @@ export class RemoteServer {
     }
 
     if (input.type === 'movie') {
-      const movie = deps.getVodStream(input.id)
+      const movie = deps.getVodStream(input.id, input.sourceId)
       if (!movie) throw { status: 404, message: 'Film introuvable.' } satisfies HttpError
-      const localPath = await this.resolveLocalForStream(deps, input.id, 'movie')
+      const sid = movie.sourceId ?? input.sourceId
+      const localPath = await this.resolveLocalForStream(deps, input.id, 'movie', sid)
       const ext =
         (localPath ? extname(localPath).replace(/^\.+/, '') : '') ||
         movie.containerExtension ||
@@ -3433,7 +3644,9 @@ export class RemoteServer {
         title: displayName(movie.name),
         ext,
         localPath,
+        sourceId: sid,
         remote: {
+          sourceId: sid,
           kind: 'movie',
           streamId: movie.streamId,
           containerExtension: movie.containerExtension
@@ -3446,7 +3659,8 @@ export class RemoteServer {
       if (!seriesId || !Number.isInteger(seriesId) || seriesId <= 0) {
         throw { status: 400, message: 'Identifiant de série requis.' } satisfies HttpError
       }
-      const info = await deps.getSeriesInfo(seriesId)
+      const info = await deps.getSeriesInfo(seriesId, input.sourceId)
+      const sid = info.sourceId ?? input.sourceId
       let ep: SeriesInfo['seasons'][number]['episodes'][number] | undefined
       for (const s of info.seasons) {
         const hit = s.episodes.find((e) => e.episodeId === input.id)
@@ -3456,7 +3670,7 @@ export class RemoteServer {
         }
       }
       if (!ep) throw { status: 404, message: 'Épisode introuvable.' } satisfies HttpError
-      const localPath = await this.resolveLocalForStream(deps, input.id, 'series')
+      const localPath = await this.resolveLocalForStream(deps, input.id, 'series', sid)
       const pad = (n: number): string => String(n).padStart(2, '0')
       const title = `${displayName(info.name)} S${pad(ep.season)}E${pad(ep.episodeNum)}`
       const ext =
@@ -3465,7 +3679,9 @@ export class RemoteServer {
         title,
         ext,
         localPath,
+        sourceId: sid,
         remote: {
+          sourceId: sid,
           kind: 'series',
           streamId: ep.episodeId,
           containerExtension: ep.containerExtension
@@ -3473,13 +3689,15 @@ export class RemoteServer {
       }
     }
 
-    const ch = deps.getLiveChannel(input.id)
+    const ch = deps.getLiveChannel(input.id, input.sourceId)
     if (!ch) throw { status: 404, message: 'Chaîne introuvable.' } satisfies HttpError
+    const sid = ch.sourceId ?? input.sourceId
     return {
       title: displayName(ch.name),
       ext: 'ts',
       localPath: null,
-      remote: { kind: 'live', streamId: ch.streamId, containerExtension: 'ts' }
+      sourceId: sid,
+      remote: { sourceId: sid, kind: 'live', streamId: ch.streamId, containerExtension: 'ts' }
     }
   }
 
@@ -3516,7 +3734,8 @@ export class RemoteServer {
       desc = await this.resolveMediaDescriptor(deps, {
         type: payload.type,
         id: payload.id,
-        seriesId: payload.seriesId
+        seriesId: payload.seriesId,
+        sourceId: payload.sourceId
       })
     } catch (e) {
       if (isHttpError(e)) sendJson(res, e.status, { error: e.message })
@@ -3564,7 +3783,7 @@ export class RemoteServer {
 
     let leaseGen: number
     try {
-      leaseGen = await this.acquireRemoteLock(deps)
+      leaseGen = await this.acquireRemoteLock(deps, desc.sourceId)
     } catch (e) {
       if (isHttpError(e)) sendJson(res, e.status, { error: e.message })
       else sendJson(res, 409, { error: TV_BUSY_MSG })

@@ -4,10 +4,12 @@
  * channels. A row carries a snapshot (name/image/…), like favorites.
  */
 
+import { DEFAULT_SOURCE_ID } from '@shared/index'
 import type { ProgressKind, WatchProgress } from '@shared/index'
 import { getDb } from './db'
 
 interface ProgressRow {
+  source_id: string
   kind: ProgressKind
   item_id: number
   position_secs: number
@@ -25,6 +27,7 @@ const RECENT_CHANNELS_KEPT = 30
 
 function mapRow(r: ProgressRow): WatchProgress {
   return {
+    sourceId: r.source_id,
     kind: r.kind,
     itemId: r.item_id,
     positionSecs: r.position_secs,
@@ -41,12 +44,13 @@ function mapRow(r: ProgressRow): WatchProgress {
 /** Insert or replace the progress of one item (stamped now). */
 export function saveProgress(p: Omit<WatchProgress, 'updatedAt'>): void {
   const db = getDb()
+  const sourceId = p.sourceId ?? DEFAULT_SOURCE_ID
   db.prepare(
     `INSERT INTO watch_progress
-       (kind, item_id, position_secs, duration_secs, watched, updated_at,
+       (source_id, kind, item_id, position_secs, duration_secs, watched, updated_at,
         name, image, container_extension, series_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(kind, item_id) DO UPDATE SET
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(source_id, kind, item_id) DO UPDATE SET
        position_secs = excluded.position_secs,
        duration_secs = COALESCE(excluded.duration_secs, watch_progress.duration_secs),
        watched = excluded.watched,
@@ -56,6 +60,7 @@ export function saveProgress(p: Omit<WatchProgress, 'updatedAt'>): void {
        container_extension = COALESCE(excluded.container_extension, watch_progress.container_extension),
        series_id = COALESCE(excluded.series_id, watch_progress.series_id)`
   ).run(
+    sourceId,
     p.kind,
     p.itemId,
     p.positionSecs,
@@ -68,10 +73,10 @@ export function saveProgress(p: Omit<WatchProgress, 'updatedAt'>): void {
     p.seriesId
   )
   if (p.kind === 'live') {
-    // Keep only the most recent channels.
+    // Keep only the most recent channels across all sources.
     db.prepare(
-      `DELETE FROM watch_progress WHERE kind = 'live' AND item_id NOT IN (
-         SELECT item_id FROM watch_progress WHERE kind = 'live'
+      `DELETE FROM watch_progress WHERE kind = 'live' AND rowid NOT IN (
+         SELECT rowid FROM watch_progress WHERE kind = 'live'
          ORDER BY updated_at DESC LIMIT ?)`
     ).run(RECENT_CHANNELS_KEPT)
   }
@@ -85,13 +90,23 @@ export function listProgress(): WatchProgress[] {
   return rows.map(mapRow)
 }
 
-export function getProgress(kind: ProgressKind, itemId: number): WatchProgress | null {
+export function getProgress(
+  kind: ProgressKind,
+  itemId: number,
+  sourceId = DEFAULT_SOURCE_ID
+): WatchProgress | null {
   const row = getDb()
-    .prepare('SELECT * FROM watch_progress WHERE kind = ? AND item_id = ?')
-    .get(kind, itemId) as ProgressRow | undefined
+    .prepare('SELECT * FROM watch_progress WHERE source_id = ? AND kind = ? AND item_id = ?')
+    .get(sourceId, kind, itemId) as ProgressRow | undefined
   return row ? mapRow(row) : null
 }
 
-export function removeProgress(kind: ProgressKind, itemId: number): void {
-  getDb().prepare('DELETE FROM watch_progress WHERE kind = ? AND item_id = ?').run(kind, itemId)
+export function removeProgress(
+  kind: ProgressKind,
+  itemId: number,
+  sourceId = DEFAULT_SOURCE_ID
+): void {
+  getDb()
+    .prepare('DELETE FROM watch_progress WHERE source_id = ? AND kind = ? AND item_id = ?')
+    .run(sourceId, kind, itemId)
 }

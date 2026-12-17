@@ -7,6 +7,7 @@
  * the repo against an in-memory SQLite DB without Electron.
  */
 
+import { DEFAULT_SOURCE_ID } from '@shared/index'
 import { getDb } from './db'
 
 export type M3uStreamKind = 'live' | 'movie' | 'series'
@@ -32,31 +33,33 @@ export interface UrlTransform {
   decrypt?: (stored: string) => string
 }
 
-/** Atomically replace all stored M3U stream URLs and optional playlist EPG URL. */
+/** Atomically replace all stored M3U stream URLs and optional playlist EPG URL for one source. */
 export function replaceStreamUrls(
   rows: Iterable<M3uStreamUrlRow>,
   meta: { playlistEpgUrl?: string | null; refreshedAt: number },
-  transform?: UrlTransform
+  transform?: UrlTransform,
+  sourceId = DEFAULT_SOURCE_ID
 ): number {
   const db = getDb()
   const enc = transform?.encrypt ?? ((s: string) => s)
   const insert = db.prepare(
-    `INSERT INTO m3u_stream_urls (kind, item_id, url, user_agent, referrer)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(kind, item_id) DO UPDATE SET
+    `INSERT INTO m3u_stream_urls (source_id, kind, item_id, url, user_agent, referrer)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(source_id, kind, item_id) DO UPDATE SET
        url        = excluded.url,
        user_agent = excluded.user_agent,
        referrer   = excluded.referrer`
   )
   const upsertMeta = db.prepare(
-    `INSERT INTO m3u_meta (key, value) VALUES (?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    `INSERT INTO m3u_meta (source_id, key, value) VALUES (?, ?, ?)
+     ON CONFLICT(source_id, key) DO UPDATE SET value = excluded.value`
   )
   let count = 0
   db.transaction(() => {
-    db.prepare('DELETE FROM m3u_stream_urls').run()
+    db.prepare('DELETE FROM m3u_stream_urls WHERE source_id = ?').run(sourceId)
     for (const r of rows) {
       insert.run(
+        sourceId,
         r.kind,
         r.itemId,
         enc(r.url),
@@ -65,11 +68,13 @@ export function replaceStreamUrls(
       )
       count++
     }
-    upsertMeta.run('refreshed_at', String(meta.refreshedAt))
+    upsertMeta.run(sourceId, 'refreshed_at', String(meta.refreshedAt))
     if (meta.playlistEpgUrl) {
-      upsertMeta.run('playlist_epg_url', enc(meta.playlistEpgUrl))
+      upsertMeta.run(sourceId, 'playlist_epg_url', enc(meta.playlistEpgUrl))
     } else {
-      db.prepare(`DELETE FROM m3u_meta WHERE key = 'playlist_epg_url'`).run()
+      db.prepare(`DELETE FROM m3u_meta WHERE source_id = ? AND key = 'playlist_epg_url'`).run(
+        sourceId
+      )
     }
   })()
   return count
@@ -79,11 +84,16 @@ export function replaceStreamUrls(
 export function getStreamTarget(
   kind: M3uStreamKind,
   itemId: number,
-  transform?: UrlTransform
+  transform?: UrlTransform,
+  sourceId = DEFAULT_SOURCE_ID
 ): M3uStreamTarget | null {
   const row = getDb()
-    .prepare('SELECT url, user_agent, referrer FROM m3u_stream_urls WHERE kind = ? AND item_id = ?')
-    .get(kind, itemId) as { url: string; user_agent: string | null; referrer: string | null } | undefined
+    .prepare(
+      'SELECT url, user_agent, referrer FROM m3u_stream_urls WHERE source_id = ? AND kind = ? AND item_id = ?'
+    )
+    .get(sourceId, kind, itemId) as
+    | { url: string; user_agent: string | null; referrer: string | null }
+    | undefined
   if (!row) return null
   const dec = transform?.decrypt ?? ((s: string) => s)
   return {
@@ -97,26 +107,35 @@ export function getStreamTarget(
 export function getStreamUrl(
   kind: M3uStreamKind,
   itemId: number,
-  transform?: UrlTransform
+  transform?: UrlTransform,
+  sourceId = DEFAULT_SOURCE_ID
 ): string | null {
-  return getStreamTarget(kind, itemId, transform)?.url ?? null
+  return getStreamTarget(kind, itemId, transform, sourceId)?.url ?? null
 }
 
 /** Playlist-declared XMLTV EPG URL (`#EXTM3U url-tvg="..."`), if any. */
-export function getPlaylistEpgUrl(transform?: UrlTransform): string | null {
+export function getPlaylistEpgUrl(
+  transform?: UrlTransform,
+  sourceId = DEFAULT_SOURCE_ID
+): string | null {
   const row = getDb()
-    .prepare(`SELECT value FROM m3u_meta WHERE key = 'playlist_epg_url'`)
-    .get() as { value: string } | undefined
+    .prepare(`SELECT value FROM m3u_meta WHERE source_id = ? AND key = 'playlist_epg_url'`)
+    .get(sourceId) as { value: string } | undefined
   if (!row) return null
   const dec = transform?.decrypt ?? ((s: string) => s)
   return dec(row.value)
 }
 
-/** Remove all stored M3U URLs and metadata (e.g. when clearing M3U config or switching source). */
-export function clearAll(): void {
+/** Remove stored M3U URLs and metadata for a single source (or all if omitted). */
+export function clearAll(sourceId?: string): void {
   const db = getDb()
   db.transaction(() => {
-    db.prepare('DELETE FROM m3u_stream_urls').run()
-    db.prepare('DELETE FROM m3u_meta').run()
+    if (sourceId) {
+      db.prepare('DELETE FROM m3u_stream_urls WHERE source_id = ?').run(sourceId)
+      db.prepare('DELETE FROM m3u_meta WHERE source_id = ?').run(sourceId)
+    } else {
+      db.prepare('DELETE FROM m3u_stream_urls').run()
+      db.prepare('DELETE FROM m3u_meta').run()
+    }
   })()
 }

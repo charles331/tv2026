@@ -76,6 +76,7 @@ import {
 import { playerController } from '../player/PlayerController'
 import * as credentials from '../secrets/credentials'
 import * as m3uConfig from '../secrets/m3uConfig'
+import * as connectionsStore from '../secrets/connectionsStore'
 import * as tmdbKey from '../secrets/tmdbKey'
 import {
   clearAllCatalogCaches,
@@ -133,6 +134,61 @@ function requireProgressKind(req: Record<string, unknown>): 'movie' | 'series' |
  */
 function joinPath(dir: string, fileName: string): string {
   return pathJoin(dir, fileName)
+}
+
+function assertValidHttpUrl(raw: string, field: string): string {
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    assert(false, `"${field}" must be a valid http(s) URL`)
+  }
+  assert(
+    (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.length > 0,
+    `"${field}" must be a valid http(s) URL`
+  )
+  return raw
+}
+
+/** Resolve active source ids from a request's optional `sourceScope` (defaults to setting). */
+function resolveRequestSourceIds(req: unknown): string[] {
+  const scope = isObject(req) ? optionalString(req, 'sourceScope', 64) : undefined
+  const effective = scope || settingsRepo.getSettings().defaultSourceScope || 'master'
+  return connectionsStore.resolveSourceIds(effective)
+}
+
+/** Resolve a single connection id from a request's optional `sourceId` (defaults to Master). */
+function resolveRequestSourceId(req: unknown): string {
+  const sid = isObject(req) ? optionalString(req, 'sourceId', 64) : undefined
+  return sid || connectionsStore.getMasterConnectionId()
+}
+
+/** Test one connection (Xtream or M3U) and persist auto-detected maxConnections. */
+async function testConnectionForSource(sourceId: string): Promise<ConnectionTestResult> {
+  if (isM3uSource(sourceId)) {
+    return testM3uConnection(sourceId)
+  }
+  const client = getXtreamClient(sourceId)
+  try {
+    const account = await client.getAccountInfo()
+    connectionsStore.recordDetectedMaxConnections(sourceId, account.maxConnections)
+    return {
+      status: account.status,
+      expiresAt: account.expiresAt,
+      maxConnections: account.maxConnections,
+      activeConnections: account.activeConnections,
+      isTrial: account.isTrial
+    }
+  } finally {
+    await client.close()
+  }
+}
+
+function hasSourceCredentials(sourceId: string): boolean {
+  return (
+    connectionsStore.getXtreamCredentialsFor(sourceId) !== null ||
+    connectionsStore.getM3uConfigFor(sourceId) !== null
+  )
 }
 
 /**
@@ -206,23 +262,117 @@ export const handlers: IpcHandlers = {
   // ---------------- connection / settings (real) ----------------
   [InvokeChannels.CONNECTION_TEST]: async () => {
     try {
-      if (isM3uSource()) {
-        return ok(await testM3uConnection())
+      return ok(await testConnectionForSource(connectionsStore.getMasterConnectionId()))
+    } catch (e) {
+      return fromXtreamError(e)
+    }
+  },
+
+  [InvokeChannels.CONNECTIONS_LIST]: () => ok(connectionsStore.listConnectionProfiles()),
+
+  [InvokeChannels.CONNECTIONS_SAVE]: (req) => {
+    assert(isObject(req), 'request must be an object')
+    const id = optionalString(req, 'id', 64)
+    const name = requireString(req, 'name', 80).trim()
+    assert(name.length > 0, 'name must not be empty')
+    const sourceType = requireString(req, 'sourceType', 16)
+    assert(sourceType === 'xtream' || sourceType === 'm3u', 'invalid sourceType')
+    const includeInMix = optionalBoolean(req, 'includeInMix')
+    const rawOverride = 'maxConnectionsOverride' in req ? req.maxConnectionsOverride : undefined
+    let maxConnectionsOverride: number | null | undefined = undefined
+    if (rawOverride === null) {
+      maxConnectionsOverride = null
+    } else if (typeof rawOverride === 'number') {
+      assert(
+        Number.isInteger(rawOverride) && rawOverride >= 1 && rawOverride <= 16,
+        'maxConnectionsOverride must be an integer between 1 and 16'
+      )
+      maxConnectionsOverride = rawOverride
+    }
+
+    let xtream: { baseUrl: string; username: string; password?: string } | undefined
+    let m3u: { inputKind: 'url' | 'file'; location: string; epgUrl?: string | null } | undefined
+
+    if (sourceType === 'xtream' && isObject(req.xtream)) {
+      const baseUrl = requireBaseUrl(req.xtream, 'baseUrl')
+      const username = requireString(req.xtream, 'username', 256)
+      const password = optionalString(req.xtream, 'password', 256)
+      if (!credentials.isEncryptionAvailable()) {
+        return err('UNKNOWN', 'OS encryption (safeStorage) is unavailable; cannot store credentials securely.')
       }
-      const client = getXtreamClient()
-      try {
-        const account = await client.getAccountInfo()
-        const result: ConnectionTestResult = {
-          status: account.status,
-          expiresAt: account.expiresAt,
-          maxConnections: account.maxConnections,
-          activeConnections: account.activeConnections,
-          isTrial: account.isTrial
-        }
-        return ok(result)
-      } finally {
-        await client.close()
+      xtream = { baseUrl, username, ...(password !== undefined ? { password } : {}) }
+    } else if (sourceType === 'm3u' && isObject(req.m3u)) {
+      const inputKind = requireString(req.m3u, 'inputKind', 16)
+      assert(inputKind === 'url' || inputKind === 'file', 'invalid inputKind')
+      let location: string
+      if (inputKind === 'url') {
+        location = assertValidHttpUrl(requireBaseUrl(req.m3u, 'location').trim(), 'location')
+      } else {
+        location = requireString(req.m3u, 'location', 4096).trim()
+        assert(location.length > 0 && isAbsolute(location), 'location must be an absolute file path')
+        // eslint-disable-next-line no-control-regex
+        assert(!/\x00/.test(location), 'location contains invalid characters')
       }
+      const rawEpg = optionalString(req.m3u, 'epgUrl', 4096)?.trim()
+      const epgUrl = rawEpg ? assertValidHttpUrl(rawEpg, 'epgUrl') : null
+      if ((inputKind === 'url' || epgUrl !== null) && !credentials.isEncryptionAvailable()) {
+        return err(
+          'UNKNOWN',
+          'OS encryption (safeStorage) is unavailable; cannot store M3U URLs securely.'
+        )
+      }
+      m3u = { inputKind, location, epgUrl }
+    }
+
+    const prevSourceType = id ? connectionsStore.getSourceTypeFor(id) : null
+    const saved = connectionsStore.saveConnectionProfile({
+      id,
+      name,
+      sourceType,
+      includeInMix,
+      maxConnectionsOverride,
+      xtream,
+      m3u
+    })
+    if (prevSourceType && prevSourceType !== saved.sourceType) {
+      clearAllCatalogCaches(saved.id)
+    } else if (m3u) {
+      invalidateM3uImportCache(saved.id)
+    }
+    if (saved.isMaster && saved.sourceType !== settingsRepo.getSettings().sourceType) {
+      settingsRepo.setSettings({ sourceType: saved.sourceType })
+    }
+    return ok(saved)
+  },
+
+  [InvokeChannels.CONNECTIONS_DELETE]: (req) => {
+    assert(isObject(req), 'request must be an object')
+    const id = requireString(req, 'id', 64)
+    const { profiles } = connectionsStore.deleteConnectionProfile(id)
+    clearAllCatalogCaches(id)
+    const master = profiles.find((c) => c.isMaster)
+    if (master && master.sourceType !== settingsRepo.getSettings().sourceType) {
+      settingsRepo.setSettings({ sourceType: master.sourceType })
+    }
+    return ok(profiles)
+  },
+
+  [InvokeChannels.CONNECTIONS_SET_MASTER]: (req) => {
+    assert(isObject(req), 'request must be an object')
+    const id = requireString(req, 'id', 64)
+    const updated = connectionsStore.setMasterConnection(id)
+    const master = updated.find((c) => c.isMaster)
+    if (master && master.sourceType !== settingsRepo.getSettings().sourceType) {
+      settingsRepo.setSettings({ sourceType: master.sourceType })
+    }
+    return ok(updated)
+  },
+
+  [InvokeChannels.CONNECTIONS_TEST]: async (req) => {
+    assert(isObject(req), 'request must be an object')
+    const id = requireString(req, 'id', 64)
+    try {
+      return ok(await testConnectionForSource(id))
     } catch (e) {
       return fromXtreamError(e)
     }
@@ -465,6 +615,11 @@ export const handlers: IpcHandlers = {
       assert(v === 'xtream' || v === 'm3u', 'invalid sourceType')
       patch.sourceType = v
     }
+    if ('defaultSourceScope' in req) {
+      const v = requireString(req, 'defaultSourceScope', 16)
+      assert(v === 'master' || v === 'mix', 'invalid defaultSourceScope')
+      patch.defaultSourceScope = v
+    }
     const saved = settingsRepo.setSettings(patch)
     if (patch.extraLibraryDirs !== undefined) {
       // Immediately clean up scanned entries that belonged to a removed extra folder (never touches disk).
@@ -484,7 +639,8 @@ export const handlers: IpcHandlers = {
       libraryRepo.removeLibraryItems(staleIds)
     }
     if (patch.sourceType && patch.sourceType !== prevSourceType) {
-      clearAllCatalogCaches()
+      connectionsStore.syncMasterSourceType(patch.sourceType)
+      clearAllCatalogCaches(connectionsStore.getMasterConnectionId())
     }
     refreshTvMode()
     if ('remoteServerEnabled' in patch || 'remoteServerPort' in patch) {
@@ -543,7 +699,8 @@ export const handlers: IpcHandlers = {
   },
 
   // ---------------- catalogue (real: cache reads + provider refresh/getInfo) ----------------
-  [InvokeChannels.CATALOG_LIST_CATEGORIES]: () => ok(catalogRepo.listCategories()),
+  [InvokeChannels.CATALOG_LIST_CATEGORIES]: (req) =>
+    ok(catalogRepo.listCategories(resolveRequestSourceIds(req))),
 
   [InvokeChannels.CATALOG_LIST_STREAMS]: (req) => {
     assert(isObject(req), 'request must be an object')
@@ -551,22 +708,25 @@ export const handlers: IpcHandlers = {
     const pageSize = requireInt(req, 'pageSize')
     const categoryId = optionalString(req, 'categoryId') ?? null
     return ok(
-      catalogRepo.listStreams({
-        page,
-        pageSize,
-        categoryId,
-        sortBy: (optionalString(req, 'sortBy') as never) ?? 'name',
-        sortDir: (optionalString(req, 'sortDir') as never) ?? 'asc'
-      })
+      catalogRepo.listStreams(
+        {
+          page,
+          pageSize,
+          categoryId,
+          sortBy: (optionalString(req, 'sortBy') as never) ?? 'name',
+          sortDir: (optionalString(req, 'sortDir') as never) ?? 'asc'
+        },
+        resolveRequestSourceIds(req)
+      )
     )
   },
 
   [InvokeChannels.CATALOG_GET_INFO]: async (req) => {
     assert(isObject(req), 'request must be an object')
     const streamId = requireInt(req, 'streamId')
+    const sourceId = resolveRequestSourceId(req)
     try {
-      // Serves from vod_info_cache when fresh; otherwise fetches + caches.
-      return ok(await getVodInfo(streamId))
+      return ok(await getVodInfo(streamId, sourceId))
     } catch (e) {
       return fromXtreamError(e)
     }
@@ -575,8 +735,9 @@ export const handlers: IpcHandlers = {
   [InvokeChannels.CATALOG_ANALYZE_FILE]: async (req) => {
     assert(isObject(req), 'request must be an object')
     const streamId = requireInt(req, 'streamId')
+    const sourceId = resolveRequestSourceId(req)
     try {
-      return ok(await analyzeMovieFile(streamId))
+      return ok(await analyzeMovieFile(streamId, sourceId))
     } catch (e) {
       return fromXtreamError(e)
     }
@@ -586,8 +747,9 @@ export const handlers: IpcHandlers = {
     assert(isObject(req), 'request must be an object')
     const streamId = requireInt(req, 'streamId')
     const manual = req.manual === true
+    const sourceId = resolveRequestSourceId(req)
     try {
-      return ok(await checkMovieFile(streamId, manual))
+      return ok(await checkMovieFile(streamId, manual, sourceId))
     } catch (e) {
       return fromXtreamError(e)
     }
@@ -596,48 +758,57 @@ export const handlers: IpcHandlers = {
   [InvokeChannels.CATALOG_SEARCH]: (req) => {
     assert(isObject(req), 'request must be an object')
     return ok(
-      catalogRepo.searchStreams({
-        query: requireString(req, 'query', 256),
-        categoryId: optionalString(req, 'categoryId') ?? null,
-        page: requireInt(req, 'page'),
-        pageSize: requireInt(req, 'pageSize'),
-        sortBy: (optionalString(req, 'sortBy') as never) ?? 'name',
-        sortDir: (optionalString(req, 'sortDir') as never) ?? 'asc'
-      })
+      catalogRepo.searchStreams(
+        {
+          query: requireString(req, 'query', 256),
+          categoryId: optionalString(req, 'categoryId') ?? null,
+          page: requireInt(req, 'page'),
+          pageSize: requireInt(req, 'pageSize'),
+          sortBy: (optionalString(req, 'sortBy') as never) ?? 'name',
+          sortDir: (optionalString(req, 'sortDir') as never) ?? 'asc'
+        },
+        resolveRequestSourceIds(req)
+      )
     )
   },
 
   [InvokeChannels.CATALOG_REFRESH]: async (req) => {
     assert(isObject(req), 'request must be an object')
     const force = Boolean((req as { force?: unknown }).force)
+    const sourceId = resolveRequestSourceId(req)
     try {
-      return ok(await refreshCatalog(force))
+      return ok(await refreshCatalog(force, sourceId))
     } catch (e) {
       return fromXtreamError(e)
     }
   },
 
   // ---------------- series (cache reads + provider refresh/getInfo) ----------------
-  [InvokeChannels.SERIES_LIST_CATEGORIES]: () => ok(seriesRepo.listCategories()),
+  [InvokeChannels.SERIES_LIST_CATEGORIES]: (req) =>
+    ok(seriesRepo.listCategories(resolveRequestSourceIds(req))),
 
   [InvokeChannels.SERIES_LIST]: (req) => {
     assert(isObject(req), 'request must be an object')
     return ok(
-      seriesRepo.listSeries({
-        page: requireInt(req, 'page'),
-        pageSize: requireInt(req, 'pageSize'),
-        categoryId: optionalString(req, 'categoryId') ?? null,
-        sortBy: (optionalString(req, 'sortBy') as never) ?? 'name',
-        sortDir: (optionalString(req, 'sortDir') as never) ?? 'asc'
-      })
+      seriesRepo.listSeries(
+        {
+          page: requireInt(req, 'page'),
+          pageSize: requireInt(req, 'pageSize'),
+          categoryId: optionalString(req, 'categoryId') ?? null,
+          sortBy: (optionalString(req, 'sortBy') as never) ?? 'name',
+          sortDir: (optionalString(req, 'sortDir') as never) ?? 'asc'
+        },
+        resolveRequestSourceIds(req)
+      )
     )
   },
 
   [InvokeChannels.SERIES_GET_INFO]: async (req) => {
     assert(isObject(req), 'request must be an object')
     const seriesId = requireInt(req, 'seriesId')
+    const sourceId = resolveRequestSourceId(req)
     try {
-      return ok(await getSeriesInfo(seriesId))
+      return ok(await getSeriesInfo(seriesId, sourceId))
     } catch (e) {
       return fromXtreamError(e)
     }
@@ -646,8 +817,9 @@ export const handlers: IpcHandlers = {
   [InvokeChannels.SERIES_EPISODE_NEIGHBORS]: async (req) => {
     assert(isObject(req), 'request must be an object')
     const seriesId = requireInt(req, 'seriesId')
+    const sourceId = resolveRequestSourceId(req)
     try {
-      const info = await getSeriesInfo(seriesId)
+      const info = await getSeriesInfo(seriesId, sourceId)
       return ok({
         seriesName: info.name,
         cover: info.cover,
@@ -661,67 +833,79 @@ export const handlers: IpcHandlers = {
   [InvokeChannels.SERIES_SEARCH]: (req) => {
     assert(isObject(req), 'request must be an object')
     return ok(
-      seriesRepo.searchSeries({
-        query: requireString(req, 'query', 256),
-        categoryId: optionalString(req, 'categoryId') ?? null,
-        page: requireInt(req, 'page'),
-        pageSize: requireInt(req, 'pageSize'),
-        sortBy: (optionalString(req, 'sortBy') as never) ?? 'name',
-        sortDir: (optionalString(req, 'sortDir') as never) ?? 'asc'
-      })
+      seriesRepo.searchSeries(
+        {
+          query: requireString(req, 'query', 256),
+          categoryId: optionalString(req, 'categoryId') ?? null,
+          page: requireInt(req, 'page'),
+          pageSize: requireInt(req, 'pageSize'),
+          sortBy: (optionalString(req, 'sortBy') as never) ?? 'name',
+          sortDir: (optionalString(req, 'sortDir') as never) ?? 'asc'
+        },
+        resolveRequestSourceIds(req)
+      )
     )
   },
 
   [InvokeChannels.SERIES_REFRESH]: async (req) => {
     assert(isObject(req), 'request must be an object')
     const force = Boolean((req as { force?: unknown }).force)
+    const sourceId = resolveRequestSourceId(req)
     try {
-      return ok(await refreshSeries(force))
+      return ok(await refreshSeries(force, sourceId))
     } catch (e) {
       return fromXtreamError(e)
     }
   },
 
   // ---------------- live (cache reads + provider refresh + on-demand EPG) ----------------
-  [InvokeChannels.LIVE_LIST_CATEGORIES]: () => ok(liveRepo.listCategories()),
+  [InvokeChannels.LIVE_LIST_CATEGORIES]: (req) =>
+    ok(liveRepo.listCategories(resolveRequestSourceIds(req))),
 
   [InvokeChannels.LIVE_LIST]: (req) => {
     assert(isObject(req), 'request must be an object')
     return ok(
-      liveRepo.listChannels({
-        page: requireInt(req, 'page'),
-        pageSize: requireInt(req, 'pageSize'),
-        categoryId: optionalString(req, 'categoryId') ?? null,
-        sortBy: (optionalString(req, 'sortBy') as never) ?? 'number',
-        sortDir: (optionalString(req, 'sortDir') as never) ?? 'asc'
-      })
+      liveRepo.listChannels(
+        {
+          page: requireInt(req, 'page'),
+          pageSize: requireInt(req, 'pageSize'),
+          categoryId: optionalString(req, 'categoryId') ?? null,
+          sortBy: (optionalString(req, 'sortBy') as never) ?? 'number',
+          sortDir: (optionalString(req, 'sortDir') as never) ?? 'asc'
+        },
+        resolveRequestSourceIds(req)
+      )
     )
   },
 
   [InvokeChannels.LIVE_NEIGHBORS]: (req) => {
     assert(isObject(req), 'request must be an object')
-    return ok(liveRepo.channelNeighbors(requireInt(req, 'streamId')))
+    return ok(liveRepo.channelNeighbors(requireInt(req, 'streamId'), resolveRequestSourceId(req)))
   },
 
   [InvokeChannels.LIVE_SEARCH]: (req) => {
     assert(isObject(req), 'request must be an object')
     return ok(
-      liveRepo.searchChannels({
-        query: requireString(req, 'query', 256),
-        categoryId: optionalString(req, 'categoryId') ?? null,
-        page: requireInt(req, 'page'),
-        pageSize: requireInt(req, 'pageSize'),
-        sortBy: (optionalString(req, 'sortBy') as never) ?? 'name',
-        sortDir: (optionalString(req, 'sortDir') as never) ?? 'asc'
-      })
+      liveRepo.searchChannels(
+        {
+          query: requireString(req, 'query', 256),
+          categoryId: optionalString(req, 'categoryId') ?? null,
+          page: requireInt(req, 'page'),
+          pageSize: requireInt(req, 'pageSize'),
+          sortBy: (optionalString(req, 'sortBy') as never) ?? 'name',
+          sortDir: (optionalString(req, 'sortDir') as never) ?? 'asc'
+        },
+        resolveRequestSourceIds(req)
+      )
     )
   },
 
   [InvokeChannels.LIVE_REFRESH]: async (req) => {
     assert(isObject(req), 'request must be an object')
     const force = Boolean((req as { force?: unknown }).force)
+    const sourceId = resolveRequestSourceId(req)
     try {
-      return ok(await refreshLive(force))
+      return ok(await refreshLive(force, sourceId))
     } catch (e) {
       return fromXtreamError(e)
     }
@@ -731,8 +915,9 @@ export const handlers: IpcHandlers = {
     assert(isObject(req), 'request must be an object')
     const streamId = requireInt(req, 'streamId')
     const limit = optionalNumber(req, 'limit')
+    const sourceId = resolveRequestSourceId(req)
     try {
-      return ok(await getShortEpg(streamId, limit && limit > 0 ? Math.trunc(limit) : 2))
+      return ok(await getShortEpg(streamId, limit && limit > 0 ? Math.trunc(limit) : 2, sourceId))
     } catch (e) {
       return fromXtreamError(e)
     }
@@ -741,8 +926,9 @@ export const handlers: IpcHandlers = {
   [InvokeChannels.LIVE_SEARCH_GUIDE]: async (req) => {
     assert(isObject(req), 'request must be an object')
     const query = requireString(req, 'query', 200)
+    const sourceIds = resolveRequestSourceIds(req)
     try {
-      return ok(await searchGuide(query))
+      return ok(await searchGuide(query, 150, sourceIds))
     } catch (e) {
       return fromXtreamError(e)
     }
@@ -751,8 +937,9 @@ export const handlers: IpcHandlers = {
   [InvokeChannels.LIVE_FULL_EPG]: async (req) => {
     assert(isObject(req), 'request must be an object')
     const streamId = requireInt(req, 'streamId')
+    const sourceId = resolveRequestSourceId(req)
     try {
-      return ok(await getFullEpg(streamId))
+      return ok(await getFullEpg(streamId, sourceId))
     } catch (e) {
       return fromXtreamError(e)
     }
@@ -771,6 +958,7 @@ export const handlers: IpcHandlers = {
     const kind = requireString(req, 'kind', 16)
     assert(kind === 'movie' || kind === 'series' || kind === 'live', 'invalid kind')
     favoritesRepo.addFavorite({
+      sourceId: resolveRequestSourceId(req),
       kind,
       itemId: requireInt(req, 'itemId'),
       name: requireString(req, 'name', 512),
@@ -785,7 +973,7 @@ export const handlers: IpcHandlers = {
     assert(isObject(req), 'request must be an object')
     const kind = requireString(req, 'kind', 16)
     assert(kind === 'movie' || kind === 'series' || kind === 'live', 'invalid kind')
-    favoritesRepo.removeFavorite(kind, requireInt(req, 'itemId'))
+    favoritesRepo.removeFavorite(kind, requireInt(req, 'itemId'), resolveRequestSourceId(req))
     return ok({ ok: true as const })
   },
 
@@ -794,7 +982,11 @@ export const handlers: IpcHandlers = {
 
   [InvokeChannels.PROGRESS_CLEAR]: (req) => {
     assert(isObject(req), 'request must be an object')
-    progressRepo.removeProgress(requireProgressKind(req), requireInt(req, 'itemId'))
+    progressRepo.removeProgress(
+      requireProgressKind(req),
+      requireInt(req, 'itemId'),
+      resolveRequestSourceId(req)
+    )
     return ok({ ok: true as const })
   },
 
@@ -802,10 +994,12 @@ export const handlers: IpcHandlers = {
     assert(isObject(req), 'request must be an object')
     const kind = requireProgressKind(req)
     const itemId = requireInt(req, 'itemId')
+    const sourceId = resolveRequestSourceId(req)
     if (optionalBoolean(req, 'watched') === false) {
-      progressRepo.removeProgress(kind, itemId)
+      progressRepo.removeProgress(kind, itemId, sourceId)
     } else {
       progressRepo.saveProgress({
+        sourceId,
         kind,
         itemId,
         positionSecs: 0,
@@ -926,7 +1120,8 @@ export const handlers: IpcHandlers = {
     if (!settings.downloadDir) {
       return err('INVALID_INPUT', 'No download directory configured. Set one in settings first.')
     }
-    if (!credentials.getCredentialsStatus().hasCredentials) {
+    const sourceId = resolveRequestSourceId(req)
+    if (!hasSourceCredentials(sourceId) && !credentials.getCredentialsStatus().hasCredentials) {
       return err('NOT_CONNECTED', 'No IPTV credentials configured. Add them in settings first.')
     }
     const streamId = requireInt(req, 'streamId')
@@ -941,15 +1136,10 @@ export const handlers: IpcHandlers = {
         ? rawFileName
         : `${name}.${cleanExt}`
     const safeName = sanitizeFileName(fileName)
-    // Organize the library into per-kind subfolders (Films / Séries). The
-    // DownloadManager mkdir's the destination directory recursively before the
-    // transfer, so the subfolder is created on demand. Confirm the final path
-    // stays within the configured download dir (defense in depth, mirroring the
-    // recording handler) even though the subfolder is constant and safeName is
-    // sanitized.
     const destDir = joinPath(settings.downloadDir, downloadSubfolder(kind))
     const destPath = assertPathWithin(joinPath(destDir, safeName), settings.downloadDir)
     const item = downloadManager.add({
+      sourceId,
       streamId,
       kind,
       name,
@@ -1087,7 +1277,8 @@ export const handlers: IpcHandlers = {
     assert(isObject(req), 'request must be an object')
     const streamId = requireInt(req, 'streamId')
     const kind: 'movie' | 'series' = optionalString(req, 'kind') === 'series' ? 'series' : 'movie'
-    const recorded = downloadsRepo.getCompletedPath(streamId, kind)
+    const sourceId = resolveRequestSourceId(req)
+    const recorded = downloadsRepo.getCompletedPath(streamId, kind, sourceId)
     // Only report a path if a completed download is recorded AND the file is
     // still present on disk; otherwise the caller falls back to streaming.
     if (recorded && existsSync(recorded)) return ok({ path: recorded })
@@ -1107,11 +1298,12 @@ export const handlers: IpcHandlers = {
   [InvokeChannels.DOWNLOAD_FIND_SOURCE]: (req) => {
     assert(isObject(req), 'request must be an object')
     const streamId = requireInt(req, 'streamId')
+    const sourceId = resolveRequestSourceId(req)
     if (optionalString(req, 'kind') === 'series') {
-      const series = seriesRepo.findSeriesByEpisode(streamId)
+      const series = seriesRepo.findSeriesByEpisode(streamId, sourceId)
       return ok(series ? { kind: 'series' as const, series } : null)
     }
-    const stream = catalogRepo.getStream(streamId)
+    const stream = catalogRepo.getStream(streamId, sourceId)
     return ok(stream ? { kind: 'movie' as const, stream } : null)
   },
 
@@ -1120,7 +1312,9 @@ export const handlers: IpcHandlers = {
     assert(isObject(req), 'request must be an object')
     const kind = requireString(req, 'kind', 16)
     assert(kind === 'local' || kind === 'stream', 'kind must be "local" or "stream"')
+    const sourceId = resolveRequestSourceId(req)
     const playReq: PlayRequest = {
+      sourceId,
       kind: kind as PlaySourceKind,
       mediaKind: ((): PlayMediaKind => {
         const m = optionalString(req, 'mediaKind')
@@ -1184,7 +1378,7 @@ export const handlers: IpcHandlers = {
       playReq.filePath = confined
     } else {
       assert(playReq.streamId !== undefined, 'streamId is required for stream playback')
-      if (!credentials.getCredentialsStatus().hasCredentials) {
+      if (!hasSourceCredentials(sourceId) && !credentials.getCredentialsStatus().hasCredentials) {
         return err('NOT_CONNECTED', 'No IPTV credentials configured. Add them in settings first.')
       }
     }

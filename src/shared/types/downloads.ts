@@ -39,6 +39,8 @@ export type DownloadSource =
 export interface DownloadItem {
   /** Internal queue id (DB primary key). */
   id: number
+  /** Connection profile id this download uses (omitted = default/master). */
+  sourceId?: string
   /**
    * Provider stream id: a movie stream_id for `kind: 'movie'`, or an episode id
    * for `kind: 'series'` (used in the /series/.. URL).
@@ -78,6 +80,7 @@ export interface DownloadItem {
 
 /** Request to enqueue a download. */
 export interface AddDownloadRequest {
+  sourceId?: string
   streamId: number
   name: string
   containerExtension: string

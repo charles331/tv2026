@@ -54,9 +54,9 @@ import type {
   SeekRequest,
   VolumeRequest
 } from '@shared/index'
-import { EventChannels, type MpvRemoteKey } from '@shared/index'
+import { DEFAULT_SOURCE_ID, EventChannels, type MpvRemoteKey } from '@shared/index'
 
-import { connectionLock, type LockToken } from '../lock/ConnectionLock'
+import { connectionLockPool, type LockToken } from '../lock/ConnectionLock'
 import { resolveStreamTarget, type StreamTarget } from '../m3u/m3uService'
 import { appLog } from '../log/logger'
 import { setPlaybackKeepAwake } from './keepAwake'
@@ -112,6 +112,7 @@ export class PlayerController {
   private proc: ChildProcess | null = null
   private ipc: MpvIpc | null = null
   private lockToken: LockToken | null = null
+  private lockSourceId: string | null = null
   /** Monotonic playback sequence id; cancels superseded async play/reconnect calls. */
   private sessionId = 0
   /** Monotonic mpv process id; guards against late events from a killed mpv process. */
@@ -409,8 +410,9 @@ export class PlayerController {
 
     let target: StreamTarget
     let token: LockToken | null
+    let tokenSourceId: string | null
     try {
-      ;({ target, token } = await this.resolveSource(req, reuseWindow))
+      ;({ target, token, sourceId: tokenSourceId } = await this.resolveSource(req, reuseWindow))
     } catch (e) {
       if (session !== this.sessionId) return this.getStatus()
       this.loadingInPlace = false
@@ -420,14 +422,19 @@ export class PlayerController {
     // A newer play() or a stop may have superseded us while waiting for the
     // connection: give it back (else the download queue stays paused).
     if (session !== this.sessionId) {
-      if (token && token !== this.lockToken) connectionLock.release(token)
+      if (token && token !== this.lockToken) {
+        connectionLockPool.forSource(tokenSourceId).release(token)
+      }
       return this.getStatus()
     }
     if (req.kind === 'local' && this.lockToken) {
-      connectionLock.release(this.lockToken)
-      this.lockToken = null
+      this.releaseLock()
     } else if (token) {
+      if (this.lockToken && this.lockToken !== token) {
+        this.releaseLock()
+      }
       this.lockToken = token
+      this.lockSourceId = tokenSourceId
     }
 
     if (reuseWindow && this.canReloadInPlace()) {
@@ -456,32 +463,41 @@ export class PlayerController {
     }
   }
 
+  private releaseLock(): void {
+    if (this.lockToken) {
+      connectionLockPool.forSource(this.lockSourceId ?? DEFAULT_SOURCE_ID).release(this.lockToken)
+      this.lockToken = null
+      this.lockSourceId = null
+    }
+  }
+
   /**
    * Resolve the media target (URL/path + optional M3U HTTP headers). For
    * 'stream' this acquires the connection lock (or reuses the already-held lock
-   * when zapping in place) BEFORE opening the provider URL.
+   * when zapping in place on the same connection) BEFORE opening the provider URL.
    */
   private async resolveSource(
     req: PlayRequest,
     reuseExistingLock = false
-  ): Promise<{ target: StreamTarget; token: LockToken | null }> {
+  ): Promise<{ target: StreamTarget; token: LockToken | null; sourceId: string | null }> {
     if (req.kind === 'local') {
       if (!req.filePath || req.filePath.trim() === '') {
         throw new PlayerError('Aucun fichier local fourni pour la lecture.')
       }
       // Local playback consumes no provider connection — do NOT take the lock.
-      return { target: { url: req.filePath }, token: null }
+      return { target: { url: req.filePath }, token: null, sourceId: null }
     }
 
-    // stream: acquire the single connection BEFORE opening the provider URL.
+    const sourceId = req.sourceId ?? DEFAULT_SOURCE_ID
+    // stream: acquire the connection lock BEFORE opening the provider URL.
     const target = this.streamTarget(req)
-    if (reuseExistingLock && this.lockToken) {
-      return { target, token: this.lockToken }
+    if (reuseExistingLock && this.lockToken && this.lockSourceId === sourceId) {
+      return { target, token: this.lockToken, sourceId }
     }
     // Playback priority: acquiring 'playback' makes download-engineer pause its
-    // active transfer (it listens to the lock's busy changes).
-    const token = await connectionLock.acquire('playback')
-    return { target, token }
+    // active transfer on that same connection if no free slot remains.
+    const token = await connectionLockPool.forSource(sourceId).acquire('playback')
+    return { target, token, sourceId }
   }
 
   /**
@@ -505,6 +521,7 @@ export class PlayerController {
       throw new PlayerError('Programme à revoir manquant.')
     }
     return resolveStreamTarget({
+      sourceId: req.sourceId,
       kind,
       streamId: req.streamId,
       containerExtension: req.containerExtension,
@@ -1117,7 +1134,11 @@ export class PlayerController {
     if (this.canReloadInPlace()) {
       const session = this.sessionId
       try {
-        if (!this.lockToken) this.lockToken = await connectionLock.acquire('playback')
+        const sid = req.sourceId ?? DEFAULT_SOURCE_ID
+        if (!this.lockToken) {
+          this.lockToken = await connectionLockPool.forSource(sid).acquire('playback')
+          this.lockSourceId = sid
+        }
         if (session !== this.sessionId || this.currentReq !== req) return
         const target = this.streamTarget(effectiveReq)
         // Success shows up as `playback-restart`; a failed open as end-file
@@ -1149,12 +1170,18 @@ export class PlayerController {
     }
     const session = ++this.sessionId
     try {
-      const acquiredToken = this.lockToken ? null : await connectionLock.acquire('playback')
+      const sid = req.sourceId ?? DEFAULT_SOURCE_ID
+      const acquiredToken = this.lockToken
+        ? null
+        : await connectionLockPool.forSource(sid).acquire('playback')
       if (session !== this.sessionId || this.currentReq !== req) {
-        if (acquiredToken) connectionLock.release(acquiredToken)
+        if (acquiredToken) connectionLockPool.forSource(sid).release(acquiredToken)
         return
       }
-      if (acquiredToken) this.lockToken = acquiredToken
+      if (acquiredToken) {
+        this.lockToken = acquiredToken
+        this.lockSourceId = sid
+      }
       await this.spawnMpv(binary, this.streamTarget(effectiveReq), effectiveReq, session)
     } catch {
       if (this.currentReq === req && session === this.sessionId) retryOnFailure()
@@ -1351,10 +1378,7 @@ export class PlayerController {
         if (proc.exitCode === null && !proc.killed) proc.kill('SIGKILL')
       }, 1500)
     }
-    if (this.lockToken) {
-      connectionLock.release(this.lockToken)
-      this.lockToken = null
-    }
+    this.releaseLock()
   }
 
   /**
@@ -1385,10 +1409,7 @@ export class PlayerController {
         // already gone
       }
     }
-    if (this.lockToken) {
-      connectionLock.release(this.lockToken)
-      this.lockToken = null
-    }
+    this.releaseLock()
     this.status = idleStatus()
   }
 

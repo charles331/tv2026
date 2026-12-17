@@ -17,6 +17,7 @@ import { DownloadsProvider, useDownloads } from './lib/downloads'
 import { useConnectionBusy } from './lib/connectionLock'
 import { useChangelogStatus } from './lib/changelog'
 import { ToastProvider, useToast } from './lib/toast'
+import { ConnectionsProvider, useConnections } from './lib/connections'
 import { FavoritesProvider, useFavorites } from './lib/favorites'
 import { RemindersProvider, useReminders } from './lib/reminders'
 import { ProgressProvider, useProgress } from './lib/progress'
@@ -55,15 +56,17 @@ export function App(): ReactElement {
   return (
     <ToastProvider>
       <TvModeProvider>
-        <FavoritesProvider>
-          <RemindersProvider>
-            <DownloadsProvider>
-              <ProgressProvider>
-                <AppShell />
-              </ProgressProvider>
-            </DownloadsProvider>
-          </RemindersProvider>
-        </FavoritesProvider>
+        <ConnectionsProvider>
+          <FavoritesProvider>
+            <RemindersProvider>
+              <DownloadsProvider>
+                <ProgressProvider>
+                  <AppShell />
+                </ProgressProvider>
+              </DownloadsProvider>
+            </RemindersProvider>
+          </FavoritesProvider>
+        </ConnectionsProvider>
       </TvModeProvider>
     </ToastProvider>
   )
@@ -156,6 +159,7 @@ function AppShell(): ReactElement {
   const { items } = useDownloads()
   const busy = useConnectionBusy()
   const toast = useToast()
+  const { connections, reload: reloadConnections } = useConnections()
   const { reload: reloadFavorites } = useFavorites()
   const { reminders } = useReminders()
   const progress = useProgress()
@@ -208,6 +212,7 @@ function AppShell(): ReactElement {
   const playItem = useCallback(
     async (
       item: {
+        sourceId?: string
         mediaKind: 'movie' | 'series'
         id: number
         title: string
@@ -221,7 +226,8 @@ function AppShell(): ReactElement {
       try {
         const r = await api().downloads.localPath(
           item.id,
-          item.mediaKind === 'series' ? 'series' : undefined
+          item.mediaKind === 'series' ? 'series' : undefined,
+          item.sourceId
         )
         if (r.ok) localFilePath = r.data.path
         else console.warn('localPath a échoué, lecture en streaming :', r.error.message)
@@ -229,12 +235,13 @@ function AppShell(): ReactElement {
         console.warn('localPath a levé une exception, lecture en streaming :', e)
       }
 
-      if (fromStart) await progress.clear(item.mediaKind, item.id)
+      if (fromStart) await progress.clear(item.mediaKind, item.id, item.sourceId)
       const startSecs = fromStart
         ? undefined
-        : (resumeStart(progress.get(item.mediaKind, item.id)) ?? undefined)
+        : (resumeStart(progress.get(item.mediaKind, item.id, item.sourceId)) ?? undefined)
 
       setPlayRequest({
+        sourceId: item.sourceId,
         kind: localFilePath ? 'local' : 'stream',
         filePath: localFilePath ?? undefined,
         mediaKind: item.mediaKind,
@@ -254,6 +261,7 @@ function AppShell(): ReactElement {
       setSelected(null)
       void playItem(
         {
+          sourceId: stream.sourceId ?? info?.sourceId,
           mediaKind: 'movie',
           id: stream.streamId,
           title: info?.title ?? info?.name ?? stream.name,
@@ -299,6 +307,7 @@ function AppShell(): ReactElement {
     (p: WatchProgress) => {
       if (p.kind === 'live') return
       void playItem({
+        sourceId: p.sourceId,
         mediaKind: p.kind,
         id: p.itemId,
         title: p.name,
@@ -313,6 +322,7 @@ function AppShell(): ReactElement {
   const handlePlayChannel = useCallback((channel: LiveStream) => {
     // Live is stream-only (it acquires the connection lock → downloads pause).
     setPlayRequest({
+      sourceId: channel.sourceId,
       kind: 'stream',
       mediaKind: 'live',
       streamId: channel.streamId,
@@ -326,6 +336,7 @@ function AppShell(): ReactElement {
   const handlePlayArchive = useCallback((channel: LiveStream, programme: EpgEntry) => {
     if (!programme.startText || programme.startSecs == null || programme.endSecs == null) return
     setPlayRequest({
+      sourceId: channel.sourceId,
       kind: 'stream',
       mediaKind: 'archive',
       streamId: channel.streamId,
@@ -401,6 +412,7 @@ function AppShell(): ReactElement {
       ).padStart(2, '0')}`
       void playItem(
         {
+          sourceId: series.sourceId,
           mediaKind: 'series',
           id: episode.episodeId,
           title,
@@ -427,6 +439,7 @@ function AppShell(): ReactElement {
   const playingKind = playRequest?.mediaKind
   const playingId = playRequest?.streamId
   const playingSeriesId = playRequest?.seriesId
+  const playingSourceId = playRequest?.sourceId
   useEffect(() => {
     let cancelled = false
     const none = { previous: null, next: null }
@@ -435,19 +448,22 @@ function AppShell(): ReactElement {
     const pad = (n: number): string => String(n).padStart(2, '0')
     const load = async (): Promise<typeof neighbors> => {
       if (playingKind === 'live') {
-        const n = unwrap(await api().live.neighbors(playingId))
+        const n = unwrap(await api().live.neighbors(playingId, playingSourceId))
         const of = (c: LiveStream | null): PlayerNeighbor | null =>
           c ? { label: c.name, play: () => handlePlayChannel(c) } : null
         return { previous: of(n.previous), next: of(n.next) }
       }
       if (playingKind === 'series' && playingSeriesId != null) {
-        const n = unwrap(await api().series.episodeNeighbors(playingSeriesId, playingId))
+        const n = unwrap(
+          await api().series.episodeNeighbors(playingSeriesId, playingId, playingSourceId)
+        )
         const of = (e: Episode | null): PlayerNeighbor | null =>
           e
             ? {
                 label: `S${pad(e.season)}E${pad(e.episodeNum)} — ${e.title}`,
                 play: () =>
                   void playItemRef.current({
+                    sourceId: playingSourceId,
                     mediaKind: 'series',
                     id: e.episodeId,
                     title: `${n.seriesName} S${pad(e.season)}E${pad(e.episodeNum)}`,
@@ -469,7 +485,7 @@ function AppShell(): ReactElement {
     return () => {
       cancelled = true
     }
-  }, [playingKind, playingId, playingSeriesId, handlePlayChannel])
+  }, [playingKind, playingId, playingSeriesId, playingSourceId, handlePlayChannel])
   // Read by the "file ended" callback, which must see the latest lookup.
   const nextRef = useRef(neighbors.next)
   nextRef.current = neighbors.next
@@ -546,42 +562,47 @@ function AppShell(): ReactElement {
     []
   )
 
-  // Refresh movies + series + live in one go (triggered from the nav, confirmed
-  // by the user). Reports the outcome via a toast.
+  // Refresh movies + series + live across configured connections sequentially.
   const runUpdateAll = useCallback(async () => {
     setConfirmUpdateAll(false)
     setUpdatingAll(true)
     try {
-      // Each catalogue on its own: a failure on one (e.g. films) must not leave
-      // the others stale. Sequential, the provider allows a single connection.
-      const parts: { label: string; run: () => Promise<string> }[] = [
-        {
-          label: 'films',
-          run: async () => `${unwrap(await api().catalog.refresh({ force: true })).streams} films`
-        },
-        {
-          label: 'séries',
-          run: async () => `${unwrap(await api().series.refresh({ force: true })).series} séries`
-        },
-        {
-          label: 'chaînes',
-          run: async () => `${unwrap(await api().live.refresh({ force: true })).channels} chaînes`
-        }
-      ]
+      const configured = connections.filter((c) => c.configured)
+      const targets =
+        configured.length > 0
+          ? configured
+          : [{ id: undefined as string | undefined, name: '' }]
       const done: string[] = []
       const failed: string[] = []
-      for (const part of parts) {
-        try {
-          done.push(await part.run())
-        } catch (e) {
-          failed.push(`${part.label} (${describeError(e)})`)
+      for (const target of targets) {
+        const prefix = targets.length > 1 && target.name ? `${target.name} — ` : ''
+        const parts: { label: string; run: () => Promise<string> }[] = [
+          {
+            label: `${prefix}films`,
+            run: async () =>
+              `${prefix}${unwrap(await api().catalog.refresh({ force: true, sourceId: target.id })).streams} films`
+          },
+          {
+            label: `${prefix}séries`,
+            run: async () =>
+              `${prefix}${unwrap(await api().series.refresh({ force: true, sourceId: target.id })).series} séries`
+          },
+          {
+            label: `${prefix}chaînes`,
+            run: async () =>
+              `${prefix}${unwrap(await api().live.refresh({ force: true, sourceId: target.id })).channels} chaînes`
+          }
+        ]
+        for (const part of parts) {
+          try {
+            done.push(await part.run())
+          } catch (e) {
+            failed.push(`${part.label} (${describeError(e)})`)
+          }
         }
       }
       if (done.length > 0) {
-        // Availability of favorites may have changed (sources added/removed).
         await reloadFavorites()
-        // Remount the catalogue screens so the fresh data shows immediately —
-        // without this the displayed screen kept its pre-refresh list.
         setCatalogEpoch((e) => e + 1)
       }
       if (failed.length === 0) {
@@ -597,7 +618,7 @@ function AppShell(): ReactElement {
     } finally {
       setUpdatingAll(false)
     }
-  }, [toast, reloadFavorites])
+  }, [connections, toast, reloadFavorites])
 
   if (!credsLoaded) {
     return (
@@ -700,6 +721,7 @@ function AppShell(): ReactElement {
                 }}
                 onSourceChanged={(catalogCleared) => {
                   refreshCreds()
+                  void reloadConnections()
                   if (catalogCleared) setCatalogEpoch((n) => n + 1)
                 }}
               />

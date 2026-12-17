@@ -19,7 +19,7 @@ export function FavoriteButton({
 }): ReactElement {
   const { isFavorite, toggle } = useFavorites()
   const [busy, setBusy] = useState(false)
-  const active = isFavorite(req.kind, req.itemId)
+  const active = isFavorite(req.kind, req.itemId, req.sourceId)
 
   const onClick = async (e: { stopPropagation: () => void }): Promise<void> => {
     e.stopPropagation()

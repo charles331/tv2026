@@ -22,11 +22,17 @@ function migrate(conn: Database.Database): void {
   const current = conn.pragma('user_version', { simple: true }) as number
   for (const m of MIGRATIONS) {
     if (m.version > current) {
-      const run = conn.transaction(() => {
-        conn.exec(m.up)
-        conn.pragma(`user_version = ${m.version}`)
-      })
-      run()
+      // Official SQLite pattern: disable FK enforcement outside the tx while rebuilding tables.
+      conn.pragma('foreign_keys = OFF')
+      try {
+        const run = conn.transaction(() => {
+          conn.exec(m.up)
+          conn.pragma(`user_version = ${m.version}`)
+        })
+        run()
+      } finally {
+        conn.pragma('foreign_keys = ON')
+      }
     }
   }
 }

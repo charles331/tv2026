@@ -331,6 +331,248 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE m3u_stream_urls ADD COLUMN user_agent TEXT;
       ALTER TABLE m3u_stream_urls ADD COLUMN referrer   TEXT;
     `
+  },
+  {
+    version: 13,
+    description: 'Multi-IPTV connections (1 Master + 0..N Children): composite source_id keys',
+    up: /* sql */ `
+      -- 1. VOD tables
+      CREATE TABLE vod_categories_v13 (
+        source_id     TEXT NOT NULL DEFAULT 'default',
+        category_id   TEXT NOT NULL,
+        category_name TEXT NOT NULL,
+        parent_id     INTEGER NOT NULL DEFAULT 0,
+        updated_at    INTEGER NOT NULL,
+        PRIMARY KEY (source_id, category_id)
+      );
+      INSERT INTO vod_categories_v13 (source_id, category_id, category_name, parent_id, updated_at)
+        SELECT 'default', category_id, category_name, parent_id, updated_at FROM vod_categories;
+
+      CREATE TABLE vod_streams_v13 (
+        source_id            TEXT NOT NULL DEFAULT 'default',
+        stream_id            INTEGER NOT NULL,
+        name                 TEXT NOT NULL,
+        stream_icon          TEXT,
+        rating               REAL,
+        container_extension  TEXT NOT NULL DEFAULT 'mkv',
+        category_id          TEXT,
+        year                 INTEGER,
+        added_at             INTEGER,
+        updated_at           INTEGER NOT NULL,
+        PRIMARY KEY (source_id, stream_id),
+        FOREIGN KEY (source_id, category_id) REFERENCES vod_categories(source_id, category_id) ON DELETE SET NULL
+      );
+      INSERT INTO vod_streams_v13 (source_id, stream_id, name, stream_icon, rating, container_extension, category_id, year, added_at, updated_at)
+        SELECT 'default', stream_id, name, stream_icon, rating, container_extension, category_id, year, added_at, updated_at FROM vod_streams;
+
+      CREATE TABLE vod_info_cache_v13 (
+        source_id  TEXT NOT NULL DEFAULT 'default',
+        stream_id  INTEGER NOT NULL,
+        info_json  TEXT NOT NULL,
+        fetched_at INTEGER NOT NULL,
+        PRIMARY KEY (source_id, stream_id),
+        FOREIGN KEY (source_id, stream_id) REFERENCES vod_streams(source_id, stream_id) ON DELETE CASCADE
+      );
+      INSERT INTO vod_info_cache_v13 (source_id, stream_id, info_json, fetched_at)
+        SELECT 'default', stream_id, info_json, fetched_at FROM vod_info_cache;
+
+      CREATE TABLE vod_file_check_v13 (
+        source_id     TEXT NOT NULL DEFAULT 'default',
+        stream_id     INTEGER NOT NULL,
+        size_bytes    INTEGER NOT NULL,
+        duration_secs INTEGER,
+        checked_at    INTEGER NOT NULL,
+        width         INTEGER,
+        height        INTEGER,
+        video_codec   TEXT,
+        PRIMARY KEY (source_id, stream_id)
+      );
+      INSERT INTO vod_file_check_v13 (source_id, stream_id, size_bytes, duration_secs, checked_at, width, height, video_codec)
+        SELECT 'default', stream_id, size_bytes, duration_secs, checked_at, width, height, video_codec FROM vod_file_check;
+
+      DROP TABLE vod_info_cache;
+      DROP TABLE vod_streams;
+      DROP TABLE vod_categories;
+      DROP TABLE vod_file_check;
+      ALTER TABLE vod_categories_v13 RENAME TO vod_categories;
+      ALTER TABLE vod_streams_v13 RENAME TO vod_streams;
+      ALTER TABLE vod_info_cache_v13 RENAME TO vod_info_cache;
+      ALTER TABLE vod_file_check_v13 RENAME TO vod_file_check;
+      CREATE INDEX IF NOT EXISTS idx_vod_streams_category ON vod_streams(source_id, category_id);
+      CREATE INDEX IF NOT EXISTS idx_vod_streams_name     ON vod_streams(source_id, name COLLATE NOCASE);
+      CREATE INDEX IF NOT EXISTS idx_vod_streams_added    ON vod_streams(source_id, added_at);
+
+      -- 2. Series tables
+      CREATE TABLE series_categories_v13 (
+        source_id     TEXT NOT NULL DEFAULT 'default',
+        category_id   TEXT NOT NULL,
+        category_name TEXT NOT NULL,
+        parent_id     INTEGER NOT NULL DEFAULT 0,
+        updated_at    INTEGER NOT NULL,
+        PRIMARY KEY (source_id, category_id)
+      );
+      INSERT INTO series_categories_v13 (source_id, category_id, category_name, parent_id, updated_at)
+        SELECT 'default', category_id, category_name, parent_id, updated_at FROM series_categories;
+
+      CREATE TABLE series_v13 (
+        source_id     TEXT NOT NULL DEFAULT 'default',
+        series_id     INTEGER NOT NULL,
+        name          TEXT NOT NULL,
+        cover         TEXT,
+        rating        REAL,
+        category_id   TEXT,
+        year          INTEGER,
+        last_modified INTEGER,
+        plot          TEXT,
+        genre         TEXT,
+        updated_at    INTEGER NOT NULL,
+        PRIMARY KEY (source_id, series_id),
+        FOREIGN KEY (source_id, category_id) REFERENCES series_categories(source_id, category_id) ON DELETE SET NULL
+      );
+      INSERT INTO series_v13 (source_id, series_id, name, cover, rating, category_id, year, last_modified, plot, genre, updated_at)
+        SELECT 'default', series_id, name, cover, rating, category_id, year, last_modified, plot, genre, updated_at FROM series;
+
+      CREATE TABLE series_info_cache_v13 (
+        source_id  TEXT NOT NULL DEFAULT 'default',
+        series_id  INTEGER NOT NULL,
+        info_json  TEXT NOT NULL,
+        fetched_at INTEGER NOT NULL,
+        PRIMARY KEY (source_id, series_id),
+        FOREIGN KEY (source_id, series_id) REFERENCES series(source_id, series_id) ON DELETE CASCADE
+      );
+      INSERT INTO series_info_cache_v13 (source_id, series_id, info_json, fetched_at)
+        SELECT 'default', series_id, info_json, fetched_at FROM series_info_cache;
+
+      DROP TABLE series_info_cache;
+      DROP TABLE series;
+      DROP TABLE series_categories;
+      ALTER TABLE series_categories_v13 RENAME TO series_categories;
+      ALTER TABLE series_v13 RENAME TO series;
+      ALTER TABLE series_info_cache_v13 RENAME TO series_info_cache;
+      CREATE INDEX IF NOT EXISTS idx_series_category ON series(source_id, category_id);
+      CREATE INDEX IF NOT EXISTS idx_series_name     ON series(source_id, name COLLATE NOCASE);
+      CREATE INDEX IF NOT EXISTS idx_series_modified ON series(source_id, last_modified);
+
+      -- 3. Live tables
+      CREATE TABLE live_categories_v13 (
+        source_id     TEXT NOT NULL DEFAULT 'default',
+        category_id   TEXT NOT NULL,
+        category_name TEXT NOT NULL,
+        parent_id     INTEGER NOT NULL DEFAULT 0,
+        updated_at    INTEGER NOT NULL,
+        PRIMARY KEY (source_id, category_id)
+      );
+      INSERT INTO live_categories_v13 (source_id, category_id, category_name, parent_id, updated_at)
+        SELECT 'default', category_id, category_name, parent_id, updated_at FROM live_categories;
+
+      CREATE TABLE live_streams_v13 (
+        source_id      TEXT NOT NULL DEFAULT 'default',
+        stream_id      INTEGER NOT NULL,
+        name           TEXT NOT NULL,
+        icon           TEXT,
+        number         INTEGER,
+        epg_channel_id TEXT,
+        category_id    TEXT,
+        has_archive    INTEGER NOT NULL DEFAULT 0,
+        updated_at     INTEGER NOT NULL,
+        PRIMARY KEY (source_id, stream_id),
+        FOREIGN KEY (source_id, category_id) REFERENCES live_categories(source_id, category_id) ON DELETE SET NULL
+      );
+      INSERT INTO live_streams_v13 (source_id, stream_id, name, icon, number, epg_channel_id, category_id, has_archive, updated_at)
+        SELECT 'default', stream_id, name, icon, number, epg_channel_id, category_id, has_archive, updated_at FROM live_streams;
+
+      DROP TABLE live_streams;
+      DROP TABLE live_categories;
+      ALTER TABLE live_categories_v13 RENAME TO live_categories;
+      ALTER TABLE live_streams_v13 RENAME TO live_streams;
+      CREATE INDEX IF NOT EXISTS idx_live_category ON live_streams(source_id, category_id);
+      CREATE INDEX IF NOT EXISTS idx_live_name     ON live_streams(source_id, name COLLATE NOCASE);
+      CREATE INDEX IF NOT EXISTS idx_live_number   ON live_streams(source_id, number);
+
+      -- 4. Favorites & Watch Progress
+      CREATE TABLE favorites_v13 (
+        source_id           TEXT NOT NULL DEFAULT 'default',
+        kind                TEXT NOT NULL,
+        item_id             INTEGER NOT NULL,
+        name                TEXT NOT NULL,
+        image               TEXT,
+        container_extension TEXT,
+        category_id         TEXT,
+        added_at            INTEGER NOT NULL,
+        PRIMARY KEY (source_id, kind, item_id)
+      );
+      INSERT INTO favorites_v13 (source_id, kind, item_id, name, image, container_extension, category_id, added_at)
+        SELECT 'default', kind, item_id, name, image, container_extension, category_id, added_at FROM favorites;
+      DROP TABLE favorites;
+      ALTER TABLE favorites_v13 RENAME TO favorites;
+      CREATE INDEX IF NOT EXISTS idx_fav_kind ON favorites(kind, added_at);
+
+      CREATE TABLE watch_progress_v13 (
+        source_id           TEXT NOT NULL DEFAULT 'default',
+        kind                TEXT NOT NULL,
+        item_id             INTEGER NOT NULL,
+        position_secs       REAL NOT NULL DEFAULT 0,
+        duration_secs       REAL,
+        watched             INTEGER NOT NULL DEFAULT 0,
+        updated_at          INTEGER NOT NULL,
+        name                TEXT NOT NULL,
+        image               TEXT,
+        container_extension TEXT,
+        series_id           INTEGER,
+        PRIMARY KEY (source_id, kind, item_id)
+      );
+      INSERT INTO watch_progress_v13 (source_id, kind, item_id, position_secs, duration_secs, watched, updated_at, name, image, container_extension, series_id)
+        SELECT 'default', kind, item_id, position_secs, duration_secs, watched, updated_at, name, image, container_extension, series_id FROM watch_progress;
+      DROP TABLE watch_progress;
+      ALTER TABLE watch_progress_v13 RENAME TO watch_progress;
+      CREATE INDEX IF NOT EXISTS idx_watch_progress_updated ON watch_progress(updated_at);
+
+      -- 5. M3U URLs & metadata
+      CREATE TABLE m3u_stream_urls_v13 (
+        source_id  TEXT NOT NULL DEFAULT 'default',
+        kind       TEXT NOT NULL,
+        item_id    INTEGER NOT NULL,
+        url        TEXT NOT NULL,
+        user_agent TEXT,
+        referrer   TEXT,
+        PRIMARY KEY (source_id, kind, item_id)
+      );
+      INSERT INTO m3u_stream_urls_v13 (source_id, kind, item_id, url, user_agent, referrer)
+        SELECT 'default', kind, item_id, url, user_agent, referrer FROM m3u_stream_urls;
+      DROP TABLE m3u_stream_urls;
+      ALTER TABLE m3u_stream_urls_v13 RENAME TO m3u_stream_urls;
+
+      CREATE TABLE m3u_meta_v13 (
+        source_id TEXT NOT NULL DEFAULT 'default',
+        key       TEXT NOT NULL,
+        value     TEXT NOT NULL,
+        PRIMARY KEY (source_id, key)
+      );
+      INSERT INTO m3u_meta_v13 (source_id, key, value)
+        SELECT 'default', key, value FROM m3u_meta;
+      DROP TABLE m3u_meta;
+      ALTER TABLE m3u_meta_v13 RENAME TO m3u_meta;
+
+      -- 6. EPG, Downloads, Reminders, Library
+      ALTER TABLE epg_programmes ADD COLUMN source_id TEXT NOT NULL DEFAULT 'default';
+      CREATE INDEX IF NOT EXISTS idx_epg_source_channel ON epg_programmes(source_id, epg_channel_id);
+
+      CREATE TABLE epg_meta_v13 (
+        source_id TEXT NOT NULL DEFAULT 'default',
+        key       TEXT NOT NULL,
+        value     TEXT NOT NULL,
+        PRIMARY KEY (source_id, key)
+      );
+      INSERT INTO epg_meta_v13 (source_id, key, value)
+        SELECT 'default', key, value FROM epg_meta;
+      DROP TABLE epg_meta;
+      ALTER TABLE epg_meta_v13 RENAME TO epg_meta;
+
+      ALTER TABLE download_queue    ADD COLUMN source_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE download_history  ADD COLUMN source_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE programme_reminders ADD COLUMN source_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE library_items     ADD COLUMN source_id TEXT NOT NULL DEFAULT 'default';
+    `
   }
 ]
 

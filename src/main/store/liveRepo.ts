@@ -3,7 +3,7 @@
  * Mirrors catalogRepo/seriesRepo. The EPG is volatile and never persisted here.
  */
 
-import { wrapNeighbors } from '@shared/index'
+import { DEFAULT_SOURCE_ID, wrapNeighbors } from '@shared/index'
 import type {
   ChannelNeighbors,
   ListLiveRequest,
@@ -16,6 +16,7 @@ import { getDb } from './db'
 import { nameRelevanceOrder, nameSearch } from './searchText'
 
 interface CategoryRow {
+  source_id: string
   category_id: string
   category_name: string
   parent_id: number
@@ -23,6 +24,7 @@ interface CategoryRow {
 }
 
 export interface ChannelRow {
+  source_id: string
   stream_id: number
   name: string
   icon: string | null
@@ -32,8 +34,18 @@ export interface ChannelRow {
   has_archive: number
 }
 
+function normalizeSourceIds(sourceIds?: readonly string[]): string[] {
+  if (!sourceIds) return [DEFAULT_SOURCE_ID]
+  return [...new Set(sourceIds.filter(Boolean))]
+}
+
+function sourceInClause(col: string, sourceIds: readonly string[]): string {
+  return `${col} IN (${sourceIds.map(() => '?').join(', ')})`
+}
+
 function mapCategory(r: CategoryRow): LiveCategory {
   return {
+    sourceId: r.source_id,
     categoryId: r.category_id,
     categoryName: r.category_name,
     parentId: r.parent_id,
@@ -43,6 +55,7 @@ function mapCategory(r: CategoryRow): LiveCategory {
 
 export function mapChannel(r: ChannelRow): LiveStream {
   return {
+    sourceId: r.source_id,
     streamId: r.stream_id,
     name: r.name,
     icon: r.icon,
@@ -55,48 +68,58 @@ export function mapChannel(r: ChannelRow): LiveStream {
 
 // --- categories ---
 
-export function upsertCategories(categories: LiveCategory[]): void {
+export function upsertCategories(categories: LiveCategory[], sourceId = DEFAULT_SOURCE_ID): void {
   const db = getDb()
   const now = Date.now()
   const stmt = db.prepare(
-    `INSERT INTO live_categories (category_id, category_name, parent_id, updated_at)
-     VALUES (@categoryId, @categoryName, @parentId, @now)
-     ON CONFLICT(category_id) DO UPDATE SET
+    `INSERT INTO live_categories (source_id, category_id, category_name, parent_id, updated_at)
+     VALUES (@sourceId, @categoryId, @categoryName, @parentId, @now)
+     ON CONFLICT(source_id, category_id) DO UPDATE SET
        category_name = excluded.category_name,
        parent_id     = excluded.parent_id,
        updated_at    = excluded.updated_at`
   )
   const tx = db.transaction((items: LiveCategory[]) => {
     for (const c of items) {
-      stmt.run({ categoryId: c.categoryId, categoryName: c.categoryName, parentId: c.parentId, now })
+      stmt.run({
+        sourceId: c.sourceId ?? sourceId,
+        categoryId: c.categoryId,
+        categoryName: c.categoryName,
+        parentId: c.parentId,
+        now
+      })
     }
   })
   tx(categories)
 }
 
-export function listCategories(): LiveCategory[] {
+export function listCategories(sourceIds?: readonly string[]): LiveCategory[] {
+  const ids = normalizeSourceIds(sourceIds)
+  if (ids.length === 0) return []
   const rows = getDb()
     .prepare(
-      `SELECT c.category_id, c.category_name, c.parent_id,
-              (SELECT COUNT(*) FROM live_streams s WHERE s.category_id = c.category_id) AS channel_count
+      `SELECT c.source_id, c.category_id, c.category_name, c.parent_id,
+              (SELECT COUNT(*) FROM live_streams s
+               WHERE s.source_id = c.source_id AND s.category_id = c.category_id) AS channel_count
        FROM live_categories c
+       WHERE ${sourceInClause('c.source_id', ids)}
        ORDER BY c.category_name COLLATE NOCASE`
     )
-    .all() as CategoryRow[]
+    .all(...ids) as CategoryRow[]
   return rows.map(mapCategory)
 }
 
 // --- channels ---
 
-export function upsertChannels(channels: LiveStream[]): void {
+export function upsertChannels(channels: LiveStream[], sourceId = DEFAULT_SOURCE_ID): void {
   const db = getDb()
   const now = Date.now()
   const stmt = db.prepare(
     `INSERT INTO live_streams
-       (stream_id, name, icon, number, epg_channel_id, category_id, has_archive, updated_at)
+       (source_id, stream_id, name, icon, number, epg_channel_id, category_id, has_archive, updated_at)
      VALUES
-       (@streamId, @name, @icon, @number, @epgChannelId, @categoryId, @hasArchive, @now)
-     ON CONFLICT(stream_id) DO UPDATE SET
+       (@sourceId, @streamId, @name, @icon, @number, @epgChannelId, @categoryId, @hasArchive, @now)
+     ON CONFLICT(source_id, stream_id) DO UPDATE SET
        name           = excluded.name,
        icon           = excluded.icon,
        number         = excluded.number,
@@ -108,6 +131,7 @@ export function upsertChannels(channels: LiveStream[]): void {
   const tx = db.transaction((items: LiveStream[]) => {
     for (const s of items) {
       stmt.run({
+        sourceId: s.sourceId ?? sourceId,
         streamId: s.streamId,
         name: s.name,
         icon: s.icon,
@@ -128,17 +152,27 @@ const SORT_COLUMNS: Record<NonNullable<ListLiveRequest['sortBy']>, string> = {
   name: 'name COLLATE NOCASE'
 }
 
-export function listChannels(req: ListLiveRequest): Page<LiveStream> {
+export function listChannels(
+  req: ListLiveRequest,
+  sourceIds?: readonly string[]
+): Page<LiveStream> {
   const db = getDb()
   const page = Math.max(1, req.page)
   const pageSize = Math.min(500, Math.max(1, req.pageSize))
+  const ids = normalizeSourceIds(sourceIds)
+  if (ids.length === 0) return { items: [], page, pageSize, total: 0 }
   const offset = (page - 1) * pageSize
   const sortKey = req.sortBy ?? 'number'
   const sortCol = Object.hasOwn(SORT_COLUMNS, sortKey) ? SORT_COLUMNS[sortKey] : SORT_COLUMNS.number
   const dir = req.sortDir === 'desc' ? 'DESC' : 'ASC'
 
-  const where = req.categoryId ? 'WHERE category_id = ?' : ''
-  const params = req.categoryId ? [req.categoryId] : []
+  const clauses = [sourceInClause('source_id', ids)]
+  const params: (string | number)[] = [...ids]
+  if (req.categoryId) {
+    clauses.push('category_id = ?')
+    params.push(req.categoryId)
+  }
+  const where = `WHERE ${clauses.join(' AND ')}`
 
   const total = (
     db.prepare(`SELECT COUNT(*) AS n FROM live_streams ${where}`).get(...params) as { n: number }
@@ -151,10 +185,15 @@ export function listChannels(req: ListLiveRequest): Page<LiveStream> {
   return { items: rows.map(mapChannel), page, pageSize, total }
 }
 
-export function searchChannels(req: SearchLiveRequest): Page<LiveStream> {
+export function searchChannels(
+  req: SearchLiveRequest,
+  sourceIds?: readonly string[]
+): Page<LiveStream> {
   const db = getDb()
   const page = Math.max(1, req.page)
   const pageSize = Math.min(500, Math.max(1, req.pageSize))
+  const ids = normalizeSourceIds(sourceIds)
+  if (ids.length === 0) return { items: [], page, pageSize, total: 0 }
   const offset = (page - 1) * pageSize
   // Accent-insensitive, words in any order (see searchText.ts).
   const match = nameSearch('name', req.query)
@@ -164,12 +203,15 @@ export function searchChannels(req: SearchLiveRequest): Page<LiveStream> {
   const dir = req.sortDir === 'desc' ? 'DESC' : 'ASC'
 
   const catClause = req.categoryId ? 'AND category_id = ?' : ''
-  const baseParams: (string | number)[] = [...match.params]
+  const srcClause = sourceInClause('source_id', ids)
+  const baseParams: (string | number)[] = [...ids, ...match.params]
   if (req.categoryId) baseParams.push(req.categoryId)
 
   const total = (
     db
-      .prepare(`SELECT COUNT(*) AS n FROM live_streams WHERE ${match.clause} ${catClause}`)
+      .prepare(
+        `SELECT COUNT(*) AS n FROM live_streams WHERE ${srcClause} AND ${match.clause} ${catClause}`
+      )
       .get(...baseParams) as { n: number }
   ).n
 
@@ -178,7 +220,7 @@ export function searchChannels(req: SearchLiveRequest): Page<LiveStream> {
   const rows = db
     .prepare(
       `SELECT * FROM live_streams
-       WHERE ${match.clause} ${catClause}
+       WHERE ${srcClause} AND ${match.clause} ${catClause}
        ORDER BY ${orderClause}
        LIMIT ? OFFSET ?`
     )
@@ -191,38 +233,57 @@ export function searchChannels(req: SearchLiveRequest): Page<LiveStream> {
  * The channels before / after `streamId` in its category (by channel number,
  * unnumbered last), wrapping around — what a remote's P+ / P− would do.
  */
-export function channelNeighbors(streamId: number): ChannelNeighbors {
-  const current = getChannel(streamId)
+export function channelNeighbors(
+  streamId: number,
+  sourceId = DEFAULT_SOURCE_ID
+): ChannelNeighbors {
+  const current = getChannel(streamId, sourceId)
   if (!current) return { previous: null, next: null }
   const rows = getDb()
     .prepare(
-      `SELECT * FROM live_streams WHERE category_id = ?
+      `SELECT * FROM live_streams WHERE source_id = ? AND category_id = ?
        ORDER BY number IS NULL, number, name COLLATE NOCASE`
     )
-    .all(current.categoryId) as ChannelRow[]
+    .all(sourceId, current.categoryId) as ChannelRow[]
   return wrapNeighbors(rows.map(mapChannel), (c) => c.streamId, streamId)
 }
 
-export function getChannel(streamId: number): LiveStream | null {
+export function getChannel(streamId: number, sourceId = DEFAULT_SOURCE_ID): LiveStream | null {
   const row = getDb()
-    .prepare('SELECT * FROM live_streams WHERE stream_id = ?')
-    .get(streamId) as ChannelRow | undefined
+    .prepare('SELECT * FROM live_streams WHERE source_id = ? AND stream_id = ?')
+    .get(sourceId, streamId) as ChannelRow | undefined
   return row ? mapChannel(row) : null
 }
 
-export function liveCounts(): { categories: number; channels: number } {
+export function liveCounts(sourceIds?: readonly string[]): { categories: number; channels: number } {
   const db = getDb()
+  const ids = normalizeSourceIds(sourceIds)
+  if (ids.length === 0) return { categories: 0, channels: 0 }
+  const clause = sourceInClause('source_id', ids)
   return {
-    categories: (db.prepare('SELECT COUNT(*) AS n FROM live_categories').get() as { n: number }).n,
-    channels: (db.prepare('SELECT COUNT(*) AS n FROM live_streams').get() as { n: number }).n
+    categories: (
+      db.prepare(`SELECT COUNT(*) AS n FROM live_categories WHERE ${clause}`).get(...ids) as {
+        n: number
+      }
+    ).n,
+    channels: (
+      db.prepare(`SELECT COUNT(*) AS n FROM live_streams WHERE ${clause}`).get(...ids) as {
+        n: number
+      }
+    ).n
   }
 }
 
-/** Clear cached live categories and channels (e.g. source switch or M3U replace). */
-export function clearAll(): void {
+/** Clear cached live categories and channels for a single source (or all if omitted). */
+export function clearAll(sourceId?: string): void {
   const db = getDb()
   db.transaction(() => {
-    db.prepare('DELETE FROM live_streams').run()
-    db.prepare('DELETE FROM live_categories').run()
+    if (sourceId) {
+      db.prepare('DELETE FROM live_streams WHERE source_id = ?').run(sourceId)
+      db.prepare('DELETE FROM live_categories WHERE source_id = ?').run(sourceId)
+    } else {
+      db.prepare('DELETE FROM live_streams').run()
+      db.prepare('DELETE FROM live_categories').run()
+    }
   })()
 }

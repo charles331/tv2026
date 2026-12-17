@@ -5,7 +5,13 @@
  */
 import { useEffect, useMemo, useState, type ReactElement } from 'react'
 import { displayName } from '@shared/displayName'
-import type { GuideSearchHit, GuideSearchResult, LiveStream, ReminderMode } from '@shared/index'
+import type {
+  GuideSearchHit,
+  GuideSearchResult,
+  LiveStream,
+  ReminderMode,
+  SourceScope
+} from '@shared/index'
 import { api, describeError, unwrap } from '../../lib/ipc'
 import { useReminders } from '../../lib/reminders'
 import { useToast } from '../../lib/toast'
@@ -37,9 +43,11 @@ function sinceLabel(ms: number | null): string {
 
 export function GuideSearchResults({
   query,
+  sourceScope,
   onPlayChannel
 }: {
   query: string
+  sourceScope?: SourceScope
   onPlayChannel: (channel: LiveStream) => void
 }): ReactElement | null {
   const [result, setResult] = useState<GuideSearchResult | null>(null)
@@ -54,7 +62,7 @@ export function GuideSearchResults({
     setLoading(true)
     setError(null)
     api()
-      .live.searchGuide(query)
+      .live.searchGuide(query, sourceScope)
       .then((r) => {
         if (!cancelled) setResult(unwrap(r))
       })
@@ -67,7 +75,7 @@ export function GuideSearchResults({
     return () => {
       cancelled = true
     }
-  }, [query, nonce])
+  }, [query, sourceScope, nonce])
 
   const nowSecs = Math.floor(Date.now() / 1000)
   const groups = useMemo(() => {

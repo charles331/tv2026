@@ -1,9 +1,11 @@
-import { useState, type ReactElement } from 'react'
+import { useEffect, useState, type ReactElement } from 'react'
 import { displayName } from '@shared/displayName'
 import type { FavoriteItem, VodCategory, VodStream, WatchProgress } from '@shared/index'
 import { api, unwrap } from '../../lib/ipc'
 import { useAsync, useDebounced } from '../../lib/hooks'
 import { useDownloads } from '../../lib/downloads'
+import { useConnections } from '../../lib/connections'
+import { SourceScopeBar } from '../../components/SourceScopeBar'
 import { useFavorites, FAVORITES_CATEGORY_ID } from '../../lib/favorites'
 import { FavoritesView } from '../favorites/FavoritesView'
 import { useProgress, CONTINUE_CATEGORY_ID } from '../../lib/progress'
@@ -36,6 +38,7 @@ const SORT_OPTIONS: { value: `${SortBy}:${'asc' | 'desc'}`; label: string }[] = 
 /** Build a minimal VodStream from a favorite snapshot (to open the detail). */
 function favToVodStream(f: FavoriteItem): VodStream {
   return {
+    sourceId: f.sourceId,
     streamId: f.itemId,
     name: f.name,
     streamIcon: f.image,
@@ -67,6 +70,7 @@ export function CatalogScreen({
   const [sortBy, sortDir] = sort.split(':') as [SortBy, 'asc' | 'desc']
 
   const { downloadedStreamIds } = useDownloads()
+  const { scope } = useConnections()
   const favorites = useFavorites()
   const isFavorites = categoryId === FAVORITES_CATEGORY_ID
   // "Reprendre": started but not finished. Like Favoris, it is a list of its
@@ -75,16 +79,23 @@ export function CatalogScreen({
   const isContinue = categoryId === CONTINUE_CATEGORY_ID
   const isPinned = isFavorites || isContinue
 
+  useEffect(() => {
+    setCategoryId((prev) =>
+      prev === FAVORITES_CATEGORY_ID || prev === CONTINUE_CATEGORY_ID ? prev : null
+    )
+  }, [scope])
+
   const categoriesState = useAsync<VodCategory[]>(
-    () => api().catalog.listCategories().then(unwrap),
-    []
+    () => api().catalog.listCategories(scope).then(unwrap),
+    [scope]
   )
 
   const feed = useStreamFeed({
     categoryId: isPinned ? null : categoryId,
     query: isPinned ? '' : query,
     sortBy,
-    sortDir
+    sortDir,
+    sourceScope: scope
   })
 
   // Remote control: once the first page is there, the grid takes the selection
@@ -124,7 +135,7 @@ export function CatalogScreen({
         {/* Toolbar */}
         <FocusZone
           focusKey="catalog-toolbar"
-          className="flex items-center gap-3 border-b border-white/10 px-5 py-3"
+          className="flex flex-wrap items-center gap-3 border-b border-white/10 px-5 py-3"
         >
           <div className="relative max-w-md flex-1">
             <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">
@@ -139,6 +150,7 @@ export function CatalogScreen({
               disabled={isPinned}
             />
           </div>
+          <SourceScopeBar />
           <SelectMenu
             focusKey="catalog-sort"
             value={sort}

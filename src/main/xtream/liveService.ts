@@ -12,19 +12,25 @@ import { parseXmltvByteStream } from './xmltv'
 import { appLog } from '../log/logger'
 import { withRefreshLog } from './refreshLog'
 import { isM3uSource, refreshM3uAll, resolveM3uEpgUrl } from '../m3u/m3uService'
+import { getMasterConnectionId } from '../secrets/connectionsStore'
+
+function resolveSid(sourceId?: string): string {
+  return sourceId || getMasterConnectionId()
+}
 
 /** A populated live cache exists if it has at least one channel. */
-export function isLivePopulated(): boolean {
-  return liveRepo.liveCounts().channels > 0
+export function isLivePopulated(sourceId?: string): boolean {
+  const sid = resolveSid(sourceId)
+  return liveRepo.liveCounts([sid]).channels > 0
 }
 
 /**
  * Refresh the live cache from the provider: categories + the full channel list.
- * Single-connection-safe (only player_api.php metadata, sequential).
  */
-export async function refreshLive(force: boolean): Promise<RefreshLiveResult> {
-  if (!force && isLivePopulated()) {
-    const counts = liveRepo.liveCounts()
+export async function refreshLive(force: boolean, sourceId?: string): Promise<RefreshLiveResult> {
+  const sid = resolveSid(sourceId)
+  if (!force && isLivePopulated(sid)) {
+    const counts = liveRepo.liveCounts([sid])
     return { categories: counts.categories, channels: counts.channels, refreshedAt: Date.now() }
   }
 
@@ -32,36 +38,33 @@ export async function refreshLive(force: boolean): Promise<RefreshLiveResult> {
     'live',
     'Liste des chaînes',
     async () => {
-      if (isM3uSource()) {
-        await refreshM3uAll(force)
-        // Best-effort XMLTV guide refresh when an EPG URL is configured or declared in #EXTM3U.
-        await refreshGuide().catch((e) =>
+      if (isM3uSource(sid)) {
+        await refreshM3uAll(force, sid)
+        await refreshGuide(sid).catch((e) =>
           appLog.warn(
             'live',
             `Guide des programmes non mis à jour : ${e instanceof Error ? e.message : String(e)}`
           )
         )
-        const counts = liveRepo.liveCounts()
+        const counts = liveRepo.liveCounts([sid])
         return { categories: counts.categories, channels: counts.channels, refreshedAt: Date.now() }
       }
-      const client = getXtreamClient()
+      const client = getXtreamClient(sid)
       try {
         const categories = await client.getLiveCategories()
-        liveRepo.upsertCategories(categories)
+        liveRepo.upsertCategories(categories, sid)
 
         const channels = await client.getLiveStreams()
-        liveRepo.upsertChannels(channels)
+        liveRepo.upsertChannels(channels, sid)
 
-        // The guide search depends on the channel list: refresh it too (best-effort,
-        // a guide failure must not fail the channel refresh).
-        await refreshGuide().catch((e) =>
+        await refreshGuide(sid).catch((e) =>
           appLog.warn(
             'live',
             `Guide des programmes non mis à jour : ${e instanceof Error ? e.message : String(e)}`
           )
         )
 
-        const counts = liveRepo.liveCounts()
+        const counts = liveRepo.liveCounts([sid])
         return { categories: counts.categories, channels: counts.channels, refreshedAt: Date.now() }
       } finally {
         await client.close()
@@ -73,26 +76,31 @@ export async function refreshLive(force: boolean): Promise<RefreshLiveResult> {
 
 /** Short-EPG in-memory cache: the guide changes slowly; avoid hammering. */
 const EPG_TTL_MS = 60_000
-const epgCache = new Map<number, { at: number; entries: EpgEntry[] }>()
+const epgCache = new Map<string, { at: number; entries: EpgEntry[] }>()
 
 /**
- * Now/next programmes for one channel. Cached in memory for 60s. Best-effort:
- * never throws for EPG-less channels (the client returns []).
+ * Now/next programmes for one channel. Cached in memory for 60s.
  */
-export async function getShortEpg(streamId: number, limit = 2): Promise<EpgEntry[]> {
-  if (isM3uSource()) {
-    const ch = liveRepo.getChannel(streamId)
+export async function getShortEpg(
+  streamId: number,
+  limit = 2,
+  sourceId?: string
+): Promise<EpgEntry[]> {
+  const sid = resolveSid(sourceId)
+  if (isM3uSource(sid)) {
+    const ch = liveRepo.getChannel(streamId, sid)
     if (!ch?.epgChannelId) return []
-    return epgRepo.listForChannel(ch.epgChannelId, Math.floor(Date.now() / 1000), limit)
+    return epgRepo.listForChannel(ch.epgChannelId, Math.floor(Date.now() / 1000), limit, sid)
   }
 
-  const hit = epgCache.get(streamId)
+  const key = `${sid}:${streamId}`
+  const hit = epgCache.get(key)
   if (hit && Date.now() - hit.at < EPG_TTL_MS) return hit.entries
 
-  const client = getXtreamClient()
+  const client = getXtreamClient(sid)
   try {
     const entries = await client.getShortEpg(streamId, limit)
-    epgCache.set(streamId, { at: Date.now(), entries })
+    epgCache.set(key, { at: Date.now(), entries })
     return entries
   } finally {
     await client.close()
@@ -101,36 +109,47 @@ export async function getShortEpg(streamId: number, limit = 2): Promise<EpgEntry
 
 /** Full-EPG in-memory cache: the full guide is larger; cache it for 5 min. */
 const FULL_EPG_TTL_MS = 5 * 60_000
-const fullEpgCache = new Map<number, { at: number; entries: EpgEntry[] }>()
+const fullEpgCache = new Map<string, { at: number; entries: EpgEntry[] }>()
 
 /**
- * The complete programme guide for one channel (get_simple_data_table). Cached
- * in memory for 5 min. Best-effort: returns [] for EPG-less channels.
+ * The complete programme guide for one channel (get_simple_data_table).
  */
-export async function getFullEpg(streamId: number): Promise<EpgEntry[]> {
-  if (isM3uSource()) {
-    const ch = liveRepo.getChannel(streamId)
+export async function getFullEpg(streamId: number, sourceId?: string): Promise<EpgEntry[]> {
+  const sid = resolveSid(sourceId)
+  if (isM3uSource(sid)) {
+    const ch = liveRepo.getChannel(streamId, sid)
     if (!ch?.epgChannelId) return []
-    return epgRepo.listForChannel(ch.epgChannelId, Math.floor(Date.now() / 1000))
+    return epgRepo.listForChannel(ch.epgChannelId, Math.floor(Date.now() / 1000), undefined, sid)
   }
 
-  const hit = fullEpgCache.get(streamId)
+  const key = `${sid}:${streamId}`
+  const hit = fullEpgCache.get(key)
   if (hit && Date.now() - hit.at < FULL_EPG_TTL_MS) return hit.entries
 
-  const client = getXtreamClient()
+  const client = getXtreamClient(sid)
   try {
     const entries = await client.getFullEpg(streamId)
-    fullEpgCache.set(streamId, { at: Date.now(), entries })
+    fullEpgCache.set(key, { at: Date.now(), entries })
     return entries
   } finally {
     await client.close()
   }
 }
 
-/** Clear in-memory EPG caches (e.g. when switching source type). */
-export function clearEpgMemoryCache(): void {
-  epgCache.clear()
-  fullEpgCache.clear()
+/** Clear in-memory EPG caches for a single source (or all if omitted). */
+export function clearEpgMemoryCache(sourceId?: string): void {
+  if (!sourceId) {
+    epgCache.clear()
+    fullEpgCache.clear()
+    return
+  }
+  const prefix = `${sourceId}:`
+  for (const key of epgCache.keys()) {
+    if (key.startsWith(prefix)) epgCache.delete(key)
+  }
+  for (const key of fullEpgCache.keys()) {
+    if (key.startsWith(prefix)) fullEpgCache.delete(key)
+  }
 }
 
 // ------------------------------------------------------------ guide search
@@ -138,42 +157,40 @@ export function clearEpgMemoryCache(): void {
 /** A guide older than this is re-downloaded before searching. */
 const GUIDE_MAX_AGE_MS = 6 * 60 * 60 * 1000
 const GUIDE_TIMEOUT_MS = 180_000
-let guideInFlight: Promise<number> | null = null
+const guideInFlightBySource = new Map<string, Promise<number>>()
 
 /**
- * Download the provider's full XMLTV guide (~60 MB, gzip) and replace the local
- * copy, keeping only programmes not yet ended on the user's channels. Streams
- * the body through the parser (never holds the raw file). Concurrent calls
- * share one download. Returns the number of programmes stored.
+ * Download the provider's full XMLTV guide and replace the local copy for `sourceId`.
  */
-export function refreshGuide(): Promise<number> {
-  if (!guideInFlight) {
-    guideInFlight = downloadGuide().finally(() => {
-      guideInFlight = null
+export function refreshGuide(sourceId?: string): Promise<number> {
+  const sid = resolveSid(sourceId)
+  let p = guideInFlightBySource.get(sid)
+  if (!p) {
+    p = downloadGuide(sid).finally(() => {
+      guideInFlightBySource.delete(sid)
     })
+    guideInFlightBySource.set(sid, p)
   }
-  return guideInFlight
+  return p
 }
 
-async function downloadGuide(): Promise<number> {
+async function downloadGuide(sourceId: string): Promise<number> {
   const started = Date.now()
   let url: string
-  if (isM3uSource()) {
-    const m3uEpg = resolveM3uEpgUrl()
+  if (isM3uSource(sourceId)) {
+    const m3uEpg = resolveM3uEpgUrl(sourceId)
     if (!m3uEpg) return 0
     url = m3uEpg
   } else {
-    const client = getXtreamClient()
+    const client = getXtreamClient(sourceId)
     url = client.buildXmltvUrl()
     void client.close().catch(() => undefined)
   }
 
-  const known = epgRepo.knownEpgChannelIds()
+  const known = epgRepo.knownEpgChannelIds(sourceId)
   const nowSecs = Math.floor(Date.now() / 1000)
   const kept: GuideProgrammeRow[] = []
 
-  // fetch() transparently gunzips Content-Encoding: gzip, while
-  // parseXmltvByteStream handles raw `.xml.gz` responses without that header.
   const res = await fetch(url, {
     headers: { 'user-agent': 'tv2026', accept: 'application/xml,text/xml,application/gzip,*/*' },
     signal: AbortSignal.timeout(GUIDE_TIMEOUT_MS)
@@ -198,38 +215,53 @@ async function downloadGuide(): Promise<number> {
   })
   if (seen === 0) throw new Error('guide vide ou illisible')
 
-  const stored = epgRepo.replaceGuide(kept, Date.now())
+  const stored = epgRepo.replaceGuide(kept, Date.now(), sourceId)
   appLog.info(
     'live',
-    `Guide des programmes mis à jour : ${stored} programmes à venir sur vos chaînes (${seen} dans le fichier) en ${Math.round((Date.now() - started) / 100) / 10} s`
+    `Guide des programmes [${sourceId}] mis à jour : ${stored} programmes à venir (${seen} dans le fichier) en ${Math.round((Date.now() - started) / 100) / 10} s`
   )
   return stored
 }
 
 /**
  * Search programme titles/descriptions in the local guide (on air + upcoming),
- * re-downloading it first when missing or older than 6 h.
+ * re-downloading stale guides first for the active source(s).
  */
-export async function searchGuide(query: string, limit = 150): Promise<GuideSearchResult> {
-  const fetchedAt = epgRepo.guideFetchedAt()
-  if (fetchedAt == null || Date.now() - fetchedAt > GUIDE_MAX_AGE_MS) {
-    try {
-      await refreshGuide()
-    } catch (e) {
-      // Stale guide is better than none: search what we have, if anything.
-      appLog.warn(
-        'live',
-        `Guide des programmes non mis à jour : ${e instanceof Error ? e.message : String(e)}`
-      )
-      if (fetchedAt == null) throw e
+export async function searchGuide(
+  query: string,
+  limit = 150,
+  sourceIds?: readonly string[]
+): Promise<GuideSearchResult> {
+  const ids = sourceIds && sourceIds.length > 0 ? [...sourceIds] : [getMasterConnectionId()]
+  let firstError: unknown = null
+  let anyAvailable = false
+
+  for (const sid of ids) {
+    const fetchedAt = epgRepo.guideFetchedAt(sid)
+    if (fetchedAt != null) anyAvailable = true
+    if (fetchedAt == null || Date.now() - fetchedAt > GUIDE_MAX_AGE_MS) {
+      try {
+        await refreshGuide(sid)
+        anyAvailable = true
+      } catch (e) {
+        appLog.warn(
+          'live',
+          `Guide des programmes [${sid}] non mis à jour : ${e instanceof Error ? e.message : String(e)}`
+        )
+        if (!firstError) firstError = e
+      }
     }
   }
+
+  if (!anyAvailable && firstError) throw firstError
+
   const nowSecs = Math.floor(Date.now() / 1000)
-  const { hits, truncated } = epgRepo.searchGuide(query, nowSecs, limit)
+  const { hits, truncated } = epgRepo.searchGuide(query, nowSecs, limit, ids)
+  const primaryFetched = epgRepo.guideFetchedAt(ids[0])
   return {
     hits,
     truncated,
-    guideFetchedAt: epgRepo.guideFetchedAt(),
-    guideProgrammes: epgRepo.upcomingCount(nowSecs)
+    guideFetchedAt: primaryFetched,
+    guideProgrammes: epgRepo.upcomingCount(nowSecs, ids)
   }
 }

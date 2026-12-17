@@ -29,6 +29,8 @@ import {
 import { RemoteTester } from './RemoteTester'
 import { PhoneRemoteCard } from './PhoneRemoteCard'
 import { ExtraLibraryDirsCard } from './ExtraLibraryDirsCard'
+import { MultiConnectionsCard } from './MultiConnectionsCard'
+import { useConnections } from '../../lib/connections'
 import { formatDateFromEpochSecs, formatPercent, formatSpeed } from '../../lib/format'
 
 /**
@@ -381,18 +383,20 @@ export function SettingsScreen({
     }
   }, [onSourceChanged])
 
+  const { reload: reloadConnections } = useConnections()
   const handleTest = useCallback(async () => {
     setTesting(true)
     setTestError(null)
     setTestResult(null)
     try {
       setTestResult(unwrap(await api().connection.test()))
+      void reloadConnections()
     } catch (err) {
       setTestError(describeError(err))
     } finally {
       setTesting(false)
     }
-  }, [])
+  }, [reloadConnections])
 
   const handlePickDir = useCallback(async () => {
     setPickingDir(true)
@@ -709,6 +713,7 @@ export function SettingsScreen({
 
       {/* Connexion */}
       {tab === 'connexion' && (
+      <>
       <section className="rounded-xl border border-white/10 bg-surface-raised p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -961,6 +966,21 @@ export function SettingsScreen({
           </div>
         )}
       </section>
+      <MultiConnectionsCard
+        onChanged={(catalogChanged) => {
+          void api()
+            .connection.getCredentialsStatus()
+            .then((r) => {
+              if (r.ok) {
+                setCreds(r.data)
+                setBaseUrl(r.data.baseUrl ?? '')
+                setUsername(r.data.username ?? '')
+              }
+            })
+          onSourceChanged?.(catalogChanged)
+        }}
+      />
+      </>
       )}
 
       {/* Dossier de téléchargement */}

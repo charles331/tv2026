@@ -3,11 +3,13 @@
  * download-engineer drives state transitions through these functions.
  */
 
+import { DEFAULT_SOURCE_ID } from '@shared/index'
 import type { DownloadItem, DownloadKind, DownloadStatus } from '@shared/index'
 import { getDb } from './db'
 
 interface QueueRow {
   id: number
+  source_id: string
   stream_id: number
   kind: DownloadKind
   name: string
@@ -35,6 +37,7 @@ function mapItem(r: QueueRow): DownloadItem {
       : null
   return {
     id: r.id,
+    sourceId: r.source_id ?? DEFAULT_SOURCE_ID,
     streamId: r.stream_id,
     kind: r.kind ?? 'movie',
     name: r.name,
@@ -58,6 +61,7 @@ function mapItem(r: QueueRow): DownloadItem {
 }
 
 export interface NewDownload {
+  sourceId?: string
   streamId: number
   kind: DownloadKind
   name: string
@@ -73,8 +77,9 @@ export interface NewDownload {
 
 export function addDownload(d: NewDownload): DownloadItem {
   const db = getDb()
+  const sourceId = d.sourceId ?? DEFAULT_SOURCE_ID
   // Dedupe: if an active (queued/downloading/retrying/paused) or still-listed
-  // completed download for the same stream + kind already exists, return it
+  // completed download for the same source + stream + kind already exists, return it
   // instead of enqueuing a duplicate — avoids two queue rows / two .part files
   // for one stream (e.g. a per-episode click racing a "download the whole
   // season" run). 'retrying' counts as active: it is going to run on its own.
@@ -82,11 +87,11 @@ export function addDownload(d: NewDownload): DownloadItem {
   const existing = db
     .prepare(
       `SELECT id FROM download_queue
-       WHERE stream_id = ? AND kind = ?
+       WHERE source_id = ? AND stream_id = ? AND kind = ?
          AND status IN ('queued','downloading','retrying','paused','completed')
        ORDER BY id ASC LIMIT 1`
     )
-    .get(d.streamId, d.kind) as { id: number } | undefined
+    .get(sourceId, d.streamId, d.kind) as { id: number } | undefined
   if (existing) return getDownload(existing.id)!
 
   const now = Date.now()
@@ -97,12 +102,13 @@ export function addDownload(d: NewDownload): DownloadItem {
   const info = db
     .prepare(
       `INSERT INTO download_queue
-         (stream_id, kind, name, file_name, dest_path, container_extension, status,
+         (source_id, stream_id, kind, name, file_name, dest_path, container_extension, status,
           received_bytes, queue_position, created_at, updated_at,
           image, series_id, series_name, season, episode_num)
-       VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
+      sourceId,
       d.streamId,
       d.kind,
       d.name,
@@ -170,9 +176,10 @@ export function archiveToHistory(id: number, finalStatus: 'completed' | 'cancele
     if (!row) return
     db.prepare(
       `INSERT INTO download_history
-         (stream_id, kind, name, file_name, dest_path, total_bytes, status, completed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+         (source_id, stream_id, kind, name, file_name, dest_path, total_bytes, status, completed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
+      row.source_id ?? DEFAULT_SOURCE_ID,
       row.stream_id,
       row.kind ?? 'movie',
       row.name,
@@ -196,13 +203,17 @@ export function clearFinished(): number {
 }
 
 /** True if a completed download exists in history for the given stream + kind. */
-export function isDownloaded(streamId: number, kind: DownloadKind = 'movie'): boolean {
+export function isDownloaded(
+  streamId: number,
+  kind: DownloadKind = 'movie',
+  sourceId = DEFAULT_SOURCE_ID
+): boolean {
   const row = getDb()
     .prepare(
       `SELECT 1 FROM download_history
-       WHERE stream_id = ? AND kind = ? AND status = 'completed' LIMIT 1`
+       WHERE source_id = ? AND stream_id = ? AND kind = ? AND status = 'completed' LIMIT 1`
     )
-    .get(streamId, kind)
+    .get(sourceId, streamId, kind)
   return Boolean(row)
 }
 
@@ -212,20 +223,24 @@ export function isDownloaded(streamId: number, kind: DownloadKind = 'movie'): bo
  * history table; the most recently completed wins. Does NOT verify the file
  * exists on disk — the caller (handler) does that check.
  */
-export function getCompletedPath(streamId: number, kind: DownloadKind = 'movie'): string | null {
+export function getCompletedPath(
+  streamId: number,
+  kind: DownloadKind = 'movie',
+  sourceId = DEFAULT_SOURCE_ID
+): string | null {
   const row = getDb()
     .prepare(
       `SELECT dest_path FROM (
          SELECT dest_path, updated_at AS ts FROM download_queue
-           WHERE stream_id = ? AND kind = ? AND status = 'completed'
+           WHERE source_id = ? AND stream_id = ? AND kind = ? AND status = 'completed'
          UNION ALL
          SELECT dest_path, completed_at AS ts FROM download_history
-           WHERE stream_id = ? AND kind = ? AND status = 'completed'
+           WHERE source_id = ? AND stream_id = ? AND kind = ? AND status = 'completed'
        )
        ORDER BY ts DESC
        LIMIT 1`
     )
-    .get(streamId, kind, streamId, kind) as { dest_path: string } | undefined
+    .get(sourceId, streamId, kind, sourceId, streamId, kind) as { dest_path: string } | undefined
   return row?.dest_path ?? null
 }
 
@@ -237,14 +252,25 @@ export function getCompletedPath(streamId: number, kind: DownloadKind = 'movie')
  * (movie stream ids and series episode ids share the renderer's "downloaded"
  * set, mirroring the queue-derived behaviour).
  */
-export function listCompletedStreamIds(): number[] {
-  const rows = getDb()
-    .prepare(
-      `SELECT stream_id FROM download_queue WHERE status = 'completed'
-       UNION
-       SELECT stream_id FROM download_history WHERE status = 'completed'`
-    )
-    .all() as { stream_id: number }[]
+export function listCompletedStreamIds(sourceId?: string): number[] {
+  const db = getDb()
+  const rows = (
+    sourceId
+      ? db
+          .prepare(
+            `SELECT stream_id FROM download_queue WHERE source_id = ? AND status = 'completed'
+             UNION
+             SELECT stream_id FROM download_history WHERE source_id = ? AND status = 'completed'`
+          )
+          .all(sourceId, sourceId)
+      : db
+          .prepare(
+            `SELECT stream_id FROM download_queue WHERE status = 'completed'
+             UNION
+             SELECT stream_id FROM download_history WHERE status = 'completed'`
+          )
+          .all()
+  ) as { stream_id: number }[]
   return rows.map((r) => r.stream_id)
 }
 

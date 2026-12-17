@@ -11,6 +11,8 @@ import type {
 import { api, unwrap } from '../../lib/ipc'
 import { useAsync, useDebounced } from '../../lib/hooks'
 import { useFavorites, FAVORITES_CATEGORY_ID } from '../../lib/favorites'
+import { useConnections } from '../../lib/connections'
+import { SourceScopeBar } from '../../components/SourceScopeBar'
 import { FavoritesView } from '../favorites/FavoritesView'
 import { useProgress, RECENT_CATEGORY_ID } from '../../lib/progress'
 import {
@@ -53,6 +55,7 @@ function toSidebarCategories(cats: LiveCategory[]): VodCategory[] {
 /** Build a minimal LiveStream from a favorite snapshot (to play it). */
 function favToLive(f: FavoriteItem): LiveStream {
   return {
+    sourceId: f.sourceId,
     streamId: f.itemId,
     name: f.name,
     icon: f.image,
@@ -66,6 +69,7 @@ function favToLive(f: FavoriteItem): LiveStream {
 /** Build a minimal LiveStream from a recently watched channel's snapshot. */
 function recentToLive(p: WatchProgress): LiveStream {
   return {
+    sourceId: p.sourceId,
     streamId: p.itemId,
     name: p.name,
     icon: p.image,
@@ -104,6 +108,7 @@ export function LiveScreen({
   }
 
   const favorites = useFavorites()
+  const { scope } = useConnections()
   const isFavorites = categoryId === FAVORITES_CATEGORY_ID
   // "Récentes": the channels watched lately, most recent first. Like Favoris,
   // a list of its own (no catalogue query, no search).
@@ -111,15 +116,22 @@ export function LiveScreen({
   const isRecent = categoryId === RECENT_CATEGORY_ID
   const isPinned = isFavorites || isRecent
 
+  useEffect(() => {
+    setCategoryId((prev) =>
+      prev === FAVORITES_CATEGORY_ID || prev === RECENT_CATEGORY_ID ? prev : null
+    )
+  }, [scope])
+
   const categoriesState = useAsync<LiveCategory[]>(
-    () => api().live.listCategories().then(unwrap),
-    []
+    () => api().live.listCategories(scope).then(unwrap),
+    [scope]
   )
   const feed = useLiveFeed({
     categoryId: isPinned ? null : categoryId,
     query: isPinned ? '' : query,
     sortBy: 'number',
-    sortDir: 'asc'
+    sortDir: 'asc',
+    sourceScope: scope
   })
 
   // Remote control: once channels are listed, the list takes the selection.
@@ -176,7 +188,7 @@ export function LiveScreen({
       <div className="flex min-w-0 flex-1 flex-col">
         <FocusZone
           focusKey="live-toolbar"
-          className="flex items-center gap-3 border-b border-white/10 px-5 py-3"
+          className="flex flex-wrap items-center gap-3 border-b border-white/10 px-5 py-3"
         >
           <div className="relative max-w-md flex-1">
             <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">
@@ -193,6 +205,7 @@ export function LiveScreen({
               disabled={isPinned}
             />
           </div>
+          <SourceScopeBar />
           <label
             className="flex cursor-pointer select-none items-center gap-2 text-sm text-gray-300"
             title="Cherche aussi dans les titres et descriptions des programmes, du programme en cours au dernier jour du guide (≈ 5 jours). Seules les chaînes qui ont un guide sont couvertes."
@@ -235,7 +248,11 @@ export function LiveScreen({
         {/* "live-grid": the screen's main content (ScreenSlot prefers `<route>-grid`). */}
         <FocusZone focusKey="live-grid" className="min-h-0 flex-1 overflow-y-auto px-4 pb-2 pt-2">
           {showGuideResults && (
-            <GuideSearchResults query={query.trim()} onPlayChannel={onPlayChannel} />
+            <GuideSearchResults
+              query={query.trim()}
+              sourceScope={scope}
+              onPlayChannel={onPlayChannel}
+            />
           )}
           {showGuideResults && (
             <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-gray-400">
@@ -259,7 +276,7 @@ export function LiveScreen({
               <div className="space-y-2">
                 {recentChannels.map((p) => (
                   <LiveChannelRow
-                    key={p.itemId}
+                    key={`${p.sourceId ?? 'default'}:${p.itemId}`}
                     channel={recentToLive(p)}
                     onPlay={onPlayChannel}
                     onOpenGuide={setGuideChannel}
@@ -302,7 +319,7 @@ export function LiveScreen({
             <div className="space-y-2">
               {feed.items.map((c) => (
                 <LiveChannelRow
-                  key={c.streamId}
+                  key={`${c.sourceId ?? 'default'}:${c.streamId}`}
                   channel={c}
                   onPlay={onPlayChannel}
                   onOpenGuide={setGuideChannel}

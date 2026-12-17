@@ -8,6 +8,8 @@ import type { EpgEntry, LiveStream, SeriesStream, VodStream } from '@shared/inde
 import { api, unwrap } from '../../lib/ipc'
 import { useAsync, useDebounced } from '../../lib/hooks'
 import { useDownloads } from '../../lib/downloads'
+import { useConnections } from '../../lib/connections'
+import { SourceScopeBar } from '../../components/SourceScopeBar'
 import { Button, TextInput, IconSearch, LoadingState, EmptyState, ErrorState } from '../../components/ui'
 import { PosterCard } from '../catalog/PosterCard'
 import { SeriesCard } from '../series/SeriesCard'
@@ -81,18 +83,19 @@ export function SearchScreen({
   const query = useDebounced(rawQuery, 300).trim()
   const [guideChannel, setGuideChannel] = useState<LiveStream | null>(null)
   const { downloadedStreamIds } = useDownloads()
+  const { scope, setScope, hasMultiple } = useConnections()
   const active = query.length >= MIN_QUERY
 
   const results = useAsync<Results | null>(async () => {
     if (!active) return null
-    const page = { query, categoryId: null, page: 1 }
+    const page = { query, categoryId: null, page: 1, sourceScope: scope }
     const [movies, series, channels] = await Promise.all([
       api().catalog.search({ ...page, pageSize: POSTERS_SHOWN, sortBy: 'addedAt', sortDir: 'desc' }),
       api().series.search({ ...page, pageSize: POSTERS_SHOWN, sortBy: 'lastModified', sortDir: 'desc' }),
       api().live.search({ ...page, pageSize: CHANNELS_SHOWN, sortBy: 'number', sortDir: 'asc' })
     ])
     return { movies: unwrap(movies), series: unwrap(series), channels: unwrap(channels) }
-  }, [query, active])
+  }, [query, active, scope])
 
   const data = active ? results.data : null
   const nothing =
@@ -100,7 +103,7 @@ export function SearchScreen({
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-3 border-b border-white/10 px-5 py-3">
+      <div className="flex flex-wrap items-center gap-3 border-b border-white/10 px-5 py-3">
         <div className="relative max-w-xl flex-1">
           <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">
             <IconSearch size={16} />
@@ -114,6 +117,7 @@ export function SearchScreen({
             onChange={(e) => onQueryChange(e.target.value)}
           />
         </div>
+        <SourceScopeBar />
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
@@ -132,6 +136,13 @@ export function SearchScreen({
             icon={<IconSearch size={36} />}
             title="Aucun résultat"
             description={`Rien ne correspond à « ${query} » dans les films, les séries ou les chaînes.`}
+            action={
+              hasMultiple && scope !== 'mix' ? (
+                <Button variant="secondary" onClick={() => setScope('mix')}>
+                  Chercher dans toutes les connexions (Mix)
+                </Button>
+              ) : undefined
+            }
           />
         ) : (
           <div className={results.loading ? 'opacity-60' : ''}>
@@ -148,7 +159,7 @@ export function SearchScreen({
                 onActivate={onSelectMovie}
                 renderCard={(m, _i, active, onPointerSelect) => (
                   <PosterCard
-                    key={m.streamId}
+                    key={`${m.sourceId ?? 'default'}:${m.streamId}`}
                     stream={m}
                     downloaded={downloadedStreamIds.has(m.streamId)}
                     onSelect={onSelectMovie}
@@ -171,7 +182,7 @@ export function SearchScreen({
                 onActivate={onSelectSeries}
                 renderCard={(s, _i, active, onPointerSelect) => (
                   <SeriesCard
-                    key={s.seriesId}
+                    key={`${s.sourceId ?? 'default'}:${s.seriesId}`}
                     series={s}
                     onSelect={onSelectSeries}
                     active={active}
@@ -189,7 +200,7 @@ export function SearchScreen({
               <div className="space-y-2">
                 {data.channels.items.map((c) => (
                   <LiveChannelRow
-                    key={c.streamId}
+                    key={`${c.sourceId ?? 'default'}:${c.streamId}`}
                     channel={c}
                     onPlay={onPlayChannel}
                     onOpenGuide={setGuideChannel}

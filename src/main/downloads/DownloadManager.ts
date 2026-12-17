@@ -37,10 +37,10 @@ import type {
   DownloadStatus,
   EventEmitterFn
 } from '@shared/index'
-import { EventChannels } from '@shared/index'
+import { DEFAULT_SOURCE_ID, EventChannels } from '@shared/index'
 
 import { downloadsRepo, settingsRepo } from '../store'
-import { connectionLock, type LockToken } from '../lock/ConnectionLock'
+import { connectionLockPool, type LockToken } from '../lock/ConnectionLock'
 import { resolveStreamUrl } from '../m3u/m3uService'
 import { appLog } from '../log/logger'
 import { addCompletedDownload } from '../library/libraryFeed'
@@ -130,6 +130,7 @@ class TransferInterrupt extends Error {
 
 interface ActiveTransfer {
   id: number
+  sourceId: string
   controller: AbortController
   /** Why we are aborting, set just before controller.abort(). */
   interruptReason: TransferInterrupt['reason'] | null
@@ -152,18 +153,23 @@ export class DownloadManager {
   private retryTimer: NodeJS.Timeout | null = null
   private started = false
   /**
-   * Set when playback is preempting / holds the connection. While true the queue
-   * loop will not start a new transfer, so playback wins the single connection.
-   * Set by onPreemptRequested (playback queued behind us) and cleared by
-   * onBusyChange when playback finally releases the lock.
+   * Sources where playback is currently preempting / saturating all slots.
+   * Downloads on OTHER connections (or on a multi-slot connection with a free
+   * slot) are unaffected and keep draining normally.
    */
-  private playbackActive = false
+  private readonly playbackBlockedSources = new Set<string>()
   private unsubscribeBusy: (() => void) | null = null
   private unsubscribePreempt: (() => void) | null = null
 
   /** Wire the typed event emitter (called once from main/index.ts). */
   attachEmitter(emit: DownloadEventEmitter): void {
     this.emit = emit
+  }
+
+  private isSourceBlocked(sourceId: string): boolean {
+    if (this.playbackBlockedSources.has(sourceId)) return true
+    const lock = connectionLockPool.forSource(sourceId)
+    return lock.hasActive('playback') && lock.activeCount >= lock.getCapacity()
   }
 
   /**
@@ -174,32 +180,22 @@ export class DownloadManager {
     if (this.started) return
     this.started = true
 
-    // PREEMPTION (the effective playback-priority mechanism). Fires the moment a
-    // higher-priority holder (playback) is queued behind our in-progress
-    // download — i.e. exactly the case onBusyChange does NOT cover, because the
-    // lock holder hasn't changed yet. On 'download' we mark playback active and
-    // interrupt the active transfer with reason 'playback'. interruptActive is
-    // idempotent, so repeated/duplicate signals are no-ops. The transfer aborts,
-    // runItem's finally release()s our token, and the FIFO lock is handed to the
-    // waiting player. The interrupted item returns to 'queued' (see
-    // handleTransferError) so it resumes via Range after playback ends.
-    this.unsubscribePreempt = connectionLock.onPreemptRequested((holderToYield) => {
+    this.unsubscribePreempt = connectionLockPool.onPreemptRequested((srcId, holderToYield) => {
       if (holderToYield !== 'download') return
-      this.playbackActive = true
-      this.interruptActive('playback')
+      this.playbackBlockedSources.add(srcId)
+      if (this.active?.sourceId === srcId) {
+        this.interruptActive('playback')
+      }
     })
 
-    // Busy-state is used for two non-preemption purposes:
-    //  - mark playbackActive while the player actually holds the connection, so
-    //    the queue loop won't start a new transfer underneath it;
-    //  - detect when playback releases the lock, to re-kick the queue.
-    this.unsubscribeBusy = connectionLock.onBusyChange((state) => {
-      const playbackNow = state.busy && state.reason === 'playback'
-      if (playbackNow) {
-        this.playbackActive = true
-      } else if (this.playbackActive && !playbackNow) {
-        // Player released (or never held) the lock — resume draining the queue.
-        this.playbackActive = false
+    this.unsubscribeBusy = connectionLockPool.onBusyChange((ev) => {
+      const srcId = ev.sourceId
+      const lock = connectionLockPool.forSource(srcId)
+      const blocked = lock.hasActive('playback') && lock.activeCount >= lock.getCapacity()
+      if (blocked) {
+        this.playbackBlockedSources.add(srcId)
+      } else if (this.playbackBlockedSources.has(srcId)) {
+        this.playbackBlockedSources.delete(srcId)
         void this.kick()
       }
     })
@@ -221,6 +217,7 @@ export class DownloadManager {
     // Pending retries are in-memory only; reconcileOnStartup() re-queues the
     // 'retrying' rows on the next launch, so nothing is stranded.
     this.retries.clear()
+    this.playbackBlockedSources.clear()
     this.started = false
   }
 
@@ -235,6 +232,7 @@ export class DownloadManager {
    * Persists the queue row and kicks the loop.
    */
   add(opts: {
+    sourceId?: string
     streamId: number
     kind: 'movie' | 'series'
     name: string
@@ -360,13 +358,18 @@ export class DownloadManager {
    */
   private nextQueued(): DownloadItem | null {
     const items = downloadsRepo.listDownloads()
-    const queued = items.find((i) => i.status === 'queued')
+    const canRun = (i: DownloadItem): boolean =>
+      !this.isSourceBlocked(i.sourceId ?? DEFAULT_SOURCE_ID)
+    const queued = items.find((i) => i.status === 'queued' && canRun(i))
     if (queued) return queued
 
     const now = Date.now()
     return (
       items.find(
-        (i) => i.status === 'retrying' && (this.retries.get(i.id)?.retryAt ?? 0) <= now
+        (i) =>
+          i.status === 'retrying' &&
+          canRun(i) &&
+          (this.retries.get(i.id)?.retryAt ?? 0) <= now
       ) ?? null
     )
   }
@@ -456,7 +459,6 @@ export class DownloadManager {
     this.looping = true
     try {
       while (true) {
-        if (this.playbackActive || connectionLock.current() === 'playback') return
         const next = this.nextQueued()
         if (!next) return
         await this.runItem(next)
@@ -476,11 +478,11 @@ export class DownloadManager {
    * states. Never throws; records 'failed' on unexpected errors.
    */
   private async runItem(item: DownloadItem): Promise<void> {
-    // Re-read fresh state (it may have been paused/canceled between selection
-    // and now) and mark downloading optimistically only after acquiring lock.
+    const sourceId = item.sourceId ?? DEFAULT_SOURCE_ID
+    const lock = connectionLockPool.forSource(sourceId)
     let token: LockToken | null = null
     const controller = new AbortController()
-    this.active = { id: item.id, controller, interruptReason: null }
+    this.active = { id: item.id, sourceId, controller, interruptReason: null }
 
     try {
       // Free-space pre-check (best effort; refuse if clearly insufficient).
@@ -490,13 +492,13 @@ export class DownloadManager {
         return
       }
 
-      token = await connectionLock.acquire('download')
+      token = await lock.acquire('download')
 
       // While we waited for the lock, the user may have paused/canceled this
       // item or playback may have been requested. Honor that before opening a
       // connection, then release the lock for the next holder.
       const pending = this.active.interruptReason
-      if (pending === 'playback' || this.playbackActive) {
+      if (pending === 'playback' || this.playbackBlockedSources.has(sourceId)) {
         downloadsRepo.updateStatus(item.id, 'queued')
         return
       }
@@ -520,7 +522,7 @@ export class DownloadManager {
     } catch (e) {
       await this.handleTransferError(item, e)
     } finally {
-      if (token) connectionLock.release(token)
+      if (token) lock.release(token)
       this.active = null
     }
   }
@@ -534,6 +536,7 @@ export class DownloadManager {
     // Re-resolve the canonical URL on every (re)start (Xtream or M3U) — signed
     // 302 targets expire and are NEVER persisted.
     const url = resolveStreamUrl({
+      sourceId: item.sourceId,
       kind: item.kind === 'series' ? 'series' : 'movie',
       streamId: item.streamId,
       containerExtension: item.containerExtension

@@ -9,8 +9,11 @@
  * decodes them. The short EPG is volatile and fetched on demand (not persisted).
  */
 
+import type { SourceScope } from './settings'
+
 /** A live category (same shape as a VOD/series category). */
 export interface LiveCategory {
+  sourceId?: string
   categoryId: string
   categoryName: string
   parentId: number
@@ -20,6 +23,7 @@ export interface LiveCategory {
 
 /** A live TV channel as listed in a category. */
 export interface LiveStream {
+  sourceId?: string
   streamId: number
   name: string
   /** Channel logo URL. */
@@ -59,6 +63,7 @@ export interface EpgEntry {
 /** Listing request for live channels, with optional category filter. */
 export interface ListLiveRequest {
   categoryId?: string | null
+  sourceScope?: SourceScope
   page: number
   pageSize: number
   sortBy?: 'name' | 'number'
@@ -69,6 +74,7 @@ export interface ListLiveRequest {
 export interface SearchLiveRequest {
   query: string
   categoryId?: string | null
+  sourceScope?: SourceScope
   page: number
   pageSize: number
   /** Sort field (default: name). */
@@ -85,6 +91,7 @@ export interface ChannelNeighbors {
 /** Short-EPG request: now + next programmes for one channel. */
 export interface ShortEpgRequest {
   streamId: number
+  sourceId?: string
   /** How many upcoming programmes to return (default 2 = now + next). */
   limit?: number
 }
@@ -92,6 +99,7 @@ export interface ShortEpgRequest {
 /** Full-EPG request: the complete guide for one channel. */
 export interface FullEpgRequest {
   streamId: number
+  sourceId?: string
 }
 
 /** One programme found by a search inside the live guides. */

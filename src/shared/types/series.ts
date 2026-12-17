@@ -6,8 +6,11 @@
  * `/series/USER/PASS/{episodeId}.{containerExtension}` (NOT the series id).
  */
 
+import type { SourceScope } from './settings'
+
 /** A series category (same shape as a VOD category). */
 export interface SeriesCategory {
+  sourceId?: string
   categoryId: string
   categoryName: string
   parentId: number
@@ -17,6 +20,7 @@ export interface SeriesCategory {
 
 /** A series as listed in a category grid (lightweight). */
 export interface SeriesStream {
+  sourceId?: string
   seriesId: number
   name: string
   /** Poster / cover image URL. */
@@ -60,6 +64,7 @@ export interface Season {
 
 /** Full detail for a series (from get_series_info). */
 export interface SeriesInfo {
+  sourceId?: string
   seriesId: number
   name: string
   plot: string | null
@@ -87,6 +92,7 @@ export interface EpisodeNeighbors {
 /** Catalogue listing request for series, with optional category filter. */
 export interface ListSeriesRequest {
   categoryId?: string | null
+  sourceScope?: SourceScope
   page: number
   pageSize: number
   sortBy?: 'name' | 'lastModified' | 'rating' | 'year'
@@ -97,6 +103,7 @@ export interface ListSeriesRequest {
 export interface SearchSeriesRequest {
   query: string
   categoryId?: string | null
+  sourceScope?: SourceScope
   page: number
   pageSize: number
   /** Sort field (default: name). */

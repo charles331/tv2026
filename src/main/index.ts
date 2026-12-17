@@ -19,7 +19,8 @@ import {
   wireConnectionLockEvents,
   makeEmitter
 } from './ipc/register'
-import { connectionLock } from './lock/ConnectionLock'
+import { connectionLockPool } from './lock/ConnectionLock'
+import { initConnectionLocks } from './secrets/connectionsStore'
 import { downloadManager } from './downloads/DownloadManager'
 import { playerController } from './player/PlayerController'
 import { createProgressSink } from './player/progressTracker'
@@ -287,8 +288,9 @@ if (!gotLock) {
       appLog.error('app', `Processus ${details.type} terminé : ${details.reason}`)
     })
 
-    // Initialize store + reconcile any download left mid-flight by a crash.
+    // Initialize store + multi-connection lock capacities + reconcile any download left mid-flight.
     initDatabase()
+    initConnectionLocks()
     downloadsRepo.reconcileOnStartup()
     // Bibliothèque: once per install, list the downloads already on disk.
     void backfillLibraryOnce()
@@ -437,7 +439,7 @@ app.on('before-quit', () => {
   playerController.disposeForShutdown()
   downloadManager.stop()
   unwireLock?.()
-  connectionLock.reset()
+  connectionLockPool.resetAll()
   unregisterIpcHandlers()
   closeDatabase()
 })

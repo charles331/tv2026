@@ -4,6 +4,17 @@
  * and NEVER cross IPC inside a settings object except when explicitly setting them.
  */
 
+/** Stable default source id assigned to the primary / migrated IPTV connection. */
+export const DEFAULT_SOURCE_ID = 'default'
+
+/**
+ * Which IPTV connection(s) to query for browsing or searching:
+ *  - `'master'` (default): Master connection only (zero pollution).
+ *  - `'mix'`: Master + all Child connections with `includeInMix: true`.
+ *  - any specific connection `id`: that single connection only.
+ */
+export type SourceScope = 'master' | 'mix' | (string & {})
+
 /** Active IPTV source mode: Xtream Codes panel OR standard M3U/M3U8 playlist. */
 export type SourceType = 'xtream' | 'm3u'
 
@@ -37,6 +48,53 @@ export interface XtreamCredentials {
   password: string
 }
 
+/** Non-secret IPTV connection profile (Master or Child) safe to expose to renderer & remote. */
+export interface IptvConnectionProfile {
+  /** Stable unique identifier ('default' for migrated account, generated slug for children). */
+  id: string
+  /** User-chosen short display name (e.g. "Principal", "Secours", "Sport"). */
+  name: string
+  /** Exactly one connection is the Master (default for browsing & search). */
+  isMaster: boolean
+  /** Provider protocol for this connection. */
+  sourceType: SourceType
+  /** True when Xtream credentials or M3U config are saved for this connection. */
+  configured: boolean
+  /** Non-secret Xtream server URL, if configured. */
+  baseUrl: string | null
+  /** Non-secret Xtream username, if configured. */
+  username: string | null
+  /** Non-secret M3U status for this connection. */
+  m3u: M3uStatus
+  /**
+   * Max simultaneous connections detected automatically at auth/test time
+   * (Xtream `user_info.max_connections`), clamped >= 1. Default 1.
+   */
+  maxConnections: number
+  /** Optional manual override for simultaneous connections (null = use auto-detected). */
+  maxConnectionsOverride: number | null
+  /** Whether this Child connection is included when Mix mode is active (Master is always included). */
+  includeInMix: boolean
+}
+
+/** Input payload to create or update a connection profile (Master or Child). */
+export interface SaveConnectionInput {
+  /** Omit to create a new Child connection; pass an existing id to update it. */
+  id?: string
+  name: string
+  sourceType: SourceType
+  includeInMix?: boolean
+  maxConnectionsOverride?: number | null
+  /** Xtream credentials (password optional on update to keep existing encrypted password). */
+  xtream?: {
+    baseUrl: string
+    username: string
+    password?: string
+  }
+  /** M3U configuration (optional on update to keep existing encrypted M3U config). */
+  m3u?: M3uConfigInput
+}
+
 /** Whether credentials / active source are currently stored (without revealing secrets). */
 export interface CredentialsStatus {
   /** True when the ACTIVE source (Xtream or M3U) is configured and ready. */
@@ -52,6 +110,10 @@ export interface CredentialsStatus {
   m3u: M3uStatus
   /** True if OS-level encryption (safeStorage) is available. */
   encryptionAvailable: boolean
+  /** All configured IPTV connection profiles (1 Master + 0..N Children). */
+  connections?: IptvConnectionProfile[]
+  /** ID of the current Master connection. */
+  masterConnectionId?: string
 }
 
 /** Summary returned by CONNECTION_TEST when the active source is an M3U playlist. */
@@ -169,6 +231,8 @@ export interface AppSettings {
   startInBackground: boolean
   /** Active IPTV source mode: Xtream Codes panel (default) or M3U playlist. */
   sourceType: SourceType
+  /** Default catalog/search scope: Master only (default, zero pollution) or Mix (Master + enabled Children). */
+  defaultSourceScope: 'master' | 'mix'
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -194,7 +258,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   minimizeToTray: false,
   remoteServerKeepAwake: false,
   startInBackground: false,
-  sourceType: 'xtream'
+  sourceType: 'xtream',
+  defaultSourceScope: 'master'
 }
 
 /** Whether a TMDB API key is stored (without revealing it). */

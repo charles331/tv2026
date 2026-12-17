@@ -22,7 +22,10 @@ import type {
   AppSettings,
   ConnectionTestResult,
   CredentialsStatus,
+  IptvConnectionProfile,
   M3uConfigInput,
+  SaveConnectionInput,
+  SourceScope,
   TmdbKeyStatus,
   UpdateCheckOutcome,
   UpdateStatusEvent,
@@ -121,6 +124,12 @@ export interface AppApi {
 
 export interface ConnectionApi {
   test(): Promise<Result<ConnectionTestResult>>
+  /** Multi-IPTV profiles (Master + 0..N Children). */
+  list(): Promise<Result<IptvConnectionProfile[]>>
+  save(input: SaveConnectionInput): Promise<Result<IptvConnectionProfile>>
+  remove(id: string): Promise<Result<IptvConnectionProfile[]>>
+  setMaster(id: string): Promise<Result<IptvConnectionProfile[]>>
+  testById(id: string): Promise<Result<ConnectionTestResult>>
   /** Stored-credentials / source status (never exposes passwords or raw M3U URLs). */
   getCredentialsStatus(): Promise<Result<CredentialsStatus>>
   setCredentials(creds: XtreamCredentials): Promise<Result<CredentialsStatus>>
@@ -145,47 +154,51 @@ export interface TmdbApi {
 }
 
 export interface CatalogApi {
-  listCategories(): Promise<Result<VodCategory[]>>
+  listCategories(sourceScope?: SourceScope): Promise<Result<VodCategory[]>>
   listStreams(req: ListStreamsRequest): Promise<Result<Page<VodStream>>>
-  getInfo(streamId: number): Promise<Result<VodInfo>>
+  getInfo(streamId: number, sourceId?: string): Promise<Result<VodInfo>>
   /**
    * Real file size + quality inputs. Served from the local cache when already
    * known; otherwise probes the provider unless the setting is off and
    * `manual` is false.
    */
-  checkFile(streamId: number, manual?: boolean): Promise<Result<FileCheckResult>>
+  checkFile(streamId: number, manual?: boolean, sourceId?: string): Promise<Result<FileCheckResult>>
   /** "Analyser": real resolution + codec read from the first frame (a few seconds). */
-  analyzeFile(streamId: number): Promise<Result<FileCheckResult>>
+  analyzeFile(streamId: number, sourceId?: string): Promise<Result<FileCheckResult>>
   search(req: SearchRequest): Promise<Result<Page<VodStream>>>
   refresh(req: RefreshCatalogRequest): Promise<Result<RefreshCatalogResult>>
 }
 
 export interface SeriesApi {
-  listCategories(): Promise<Result<SeriesCategory[]>>
+  listCategories(sourceScope?: SourceScope): Promise<Result<SeriesCategory[]>>
   list(req: ListSeriesRequest): Promise<Result<Page<SeriesStream>>>
-  getInfo(seriesId: number): Promise<Result<SeriesInfo>>
+  getInfo(seriesId: number, sourceId?: string): Promise<Result<SeriesInfo>>
   /** Episodes before / after one episode (from the series info). */
-  episodeNeighbors(seriesId: number, episodeId: number): Promise<Result<EpisodeNeighbors>>
+  episodeNeighbors(
+    seriesId: number,
+    episodeId: number,
+    sourceId?: string
+  ): Promise<Result<EpisodeNeighbors>>
   search(req: SearchSeriesRequest): Promise<Result<Page<SeriesStream>>>
   refresh(req: RefreshCatalogRequest): Promise<Result<RefreshSeriesResult>>
 }
 
 export interface LiveApi {
-  listCategories(): Promise<Result<LiveCategory[]>>
+  listCategories(sourceScope?: SourceScope): Promise<Result<LiveCategory[]>>
   list(req: ListLiveRequest): Promise<Result<Page<LiveStream>>>
   search(req: SearchLiveRequest): Promise<Result<Page<LiveStream>>>
   refresh(req: RefreshCatalogRequest): Promise<Result<RefreshLiveResult>>
   /** Channels before / after one channel in its category, wrapping around. */
-  neighbors(streamId: number): Promise<Result<ChannelNeighbors>>
+  neighbors(streamId: number, sourceId?: string): Promise<Result<ChannelNeighbors>>
   /** Now/next programmes for a channel (empty when no EPG). */
-  epg(streamId: number, limit?: number): Promise<Result<EpgEntry[]>>
+  epg(streamId: number, limit?: number, sourceId?: string): Promise<Result<EpgEntry[]>>
   /** Full programme guide for a channel, sorted by start (empty when no EPG). */
-  fullEpg(streamId: number): Promise<Result<EpgEntry[]>>
+  fullEpg(streamId: number, sourceId?: string): Promise<Result<EpgEntry[]>>
   /**
    * Search programme titles/descriptions across all guides (on air + upcoming).
    * Downloads the full guide first when it is missing or older than 6 h.
    */
-  searchGuide(query: string): Promise<Result<GuideSearchResult>>
+  searchGuide(query: string, sourceScope?: SourceScope): Promise<Result<GuideSearchResult>>
 }
 
 export interface FavoritesApi {
@@ -194,14 +207,14 @@ export interface FavoritesApi {
   /** Pin a favorite (idempotent; refreshes the snapshot). */
   add(req: AddFavoriteRequest): Promise<Result<{ ok: true }>>
   /** Unpin a favorite. */
-  remove(kind: FavoriteKind, itemId: number): Promise<Result<{ ok: true }>>
+  remove(kind: FavoriteKind, itemId: number, sourceId?: string): Promise<Result<{ ok: true }>>
 }
 
 export interface ProgressApi {
   /** Every watch-progress row, most recent first. */
   list(): Promise<Result<WatchProgress[]>>
   /** Forget an item's progress (start over / remove from "Reprendre"). */
-  clear(kind: ProgressKind, itemId: number): Promise<Result<{ ok: true }>>
+  clear(kind: ProgressKind, itemId: number, sourceId?: string): Promise<Result<{ ok: true }>>
   /** Mark an item watched / not watched by hand. */
   setWatched(req: SetWatchedRequest): Promise<Result<{ ok: true }>>
   /** A row changed (playback stopped, a channel was started). */
@@ -258,14 +271,22 @@ export interface DownloadsApi {
    * Resolve the on-disk path of an already-downloaded movie for local playback.
    * Returns `{ path: null }` if not downloaded or the file no longer exists.
    */
-  localPath(streamId: number, kind?: DownloadKind): Promise<Result<LocalPathResult>>
+  localPath(
+    streamId: number,
+    kind?: DownloadKind,
+    sourceId?: string
+  ): Promise<Result<LocalPathResult>>
   /**
    * All stream ids with a completed download on record (queue + history). Used to
    * persistently flag "already downloaded" items, even after a restart.
    */
   completedIds(): Promise<Result<{ ids: number[] }>>
   /** The movie / series a download comes from, to open its page (null if unknown). */
-  findSource(streamId: number, kind: DownloadKind): Promise<Result<DownloadSource>>
+  findSource(
+    streamId: number,
+    kind: DownloadKind,
+    sourceId?: string
+  ): Promise<Result<DownloadSource>>
   /** Subscribe to per-item byte/speed/ETA progress ticks. */
   onProgress(cb: (e: DownloadProgressEvent) => void): Unsubscribe
   /** Subscribe to status transitions (completed/failed/etc.). */

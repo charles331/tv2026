@@ -5,8 +5,11 @@
  */
 
 import type { VideoInfo } from '../quality'
+import type { SourceScope } from './settings'
 
 export interface VodCategory {
+  /** Connection profile id this category belongs to (omitted = default/master). */
+  sourceId?: string
   categoryId: string
   categoryName: string
   parentId: number
@@ -16,6 +19,8 @@ export interface VodCategory {
 
 /** A movie entry as listed in a category grid (lightweight). */
 export interface VodStream {
+  /** Connection profile id this movie belongs to (omitted = default/master). */
+  sourceId?: string
   streamId: number
   name: string
   /** Poster / cover image URL. */
@@ -60,6 +65,7 @@ export type FileCheckResult =
 
 /** Full detail for a movie (from get_vod_info). */
 export interface VodInfo {
+  sourceId?: string
   streamId: number
   name: string
   /** Original/clean title. */
@@ -95,6 +101,8 @@ export interface VodInfo {
 export interface ListStreamsRequest {
   /** Filter by category; null/undefined = all categories. */
   categoryId?: string | null
+  /** Connection scope ('master' | 'mix' | specific connection id). Defaults to 'master'. */
+  sourceScope?: SourceScope
   page: number
   pageSize: number
   /** Sort field. */
@@ -107,6 +115,8 @@ export interface SearchRequest {
   query: string
   /** Optional category constraint. */
   categoryId?: string | null
+  /** Connection scope ('master' | 'mix' | specific connection id). Defaults to 'master'. */
+  sourceScope?: SourceScope
   page: number
   pageSize: number
   /** Sort field (default: name). */
@@ -118,6 +128,8 @@ export interface SearchRequest {
 export interface RefreshCatalogRequest {
   /** If true, refetch categories + streams from the provider into the cache. */
   force: boolean
+  /** Optional connection id to refresh (defaults to Master). */
+  sourceId?: string
 }
 
 export interface RefreshCatalogResult {

@@ -16,6 +16,7 @@ import { readFile, stat } from 'node:fs/promises'
 import type { ConnectionTestResult, SourceType } from '@shared/index'
 import { catalogRepo, epgRepo, getDb, liveRepo, m3uRepo, seriesRepo, settingsRepo } from '../store'
 import { getM3uConfig } from '../secrets/m3uConfig'
+import { getMasterConnectionId, getSourceTypeFor } from '../secrets/connectionsStore'
 import { streamUrlTransform } from '../secrets/urlCipher'
 import { getXtreamClient, XtreamError } from '../xtream'
 import { clearEpgMemoryCache } from '../xtream/liveService'
@@ -29,43 +30,62 @@ const MAX_PLAYLIST_BYTES = 150 * 1024 * 1024
 /** Reuse a freshly imported M3U snapshot across back-to-back catalog/series/live calls. */
 const IMPORT_DEDUP_MS = 15_000
 
-let lastImportAt = 0
-let importInFlight: Promise<ParsedM3uPlaylist> | null = null
+const lastImportAtBySource = new Map<string, number>()
+const importInFlightBySource = new Map<string, Promise<ParsedM3uPlaylist>>()
 
-/** Active source mode persisted in SQLite settings ('xtream' by default). */
-export function getActiveSourceType(): SourceType {
+function resolveSid(sourceId?: string): string {
+  return sourceId || getMasterConnectionId()
+}
+
+/** Active source mode for a connection (defaults to Master / legacy settings). */
+export function getActiveSourceType(sourceId?: string): SourceType {
+  if (sourceId) {
+    return getSourceTypeFor(sourceId)
+  }
   try {
-    return settingsRepo.getSettings().sourceType
+    return getSourceTypeFor(getMasterConnectionId())
   } catch {
-    return 'xtream'
+    try {
+      return settingsRepo.getSettings().sourceType
+    } catch {
+      return 'xtream'
+    }
   }
 }
 
-/** True when the active source is M3U. */
-export function isM3uSource(): boolean {
-  return getActiveSourceType() === 'm3u'
+/** True when the given connection (or Master) is M3U. */
+export function isM3uSource(sourceId?: string): boolean {
+  return getActiveSourceType(sourceId) === 'm3u'
 }
 
-/** Clear all cached catalogues + EPG + M3U URLs (called when switching source type). */
-export function clearAllCatalogCaches(): void {
+/** Clear cached catalogues + EPG + M3U URLs for one connection (or all if omitted). */
+export function clearAllCatalogCaches(sourceId?: string): void {
   getDb().transaction(() => {
-    catalogRepo.clearAll()
-    seriesRepo.clearAll()
-    liveRepo.clearAll()
-    epgRepo.clearGuide()
-    m3uRepo.clearAll()
+    catalogRepo.clearAll(sourceId)
+    seriesRepo.clearAll(sourceId)
+    liveRepo.clearAll(sourceId)
+    epgRepo.clearGuide(sourceId)
+    m3uRepo.clearAll(sourceId)
   })()
-  clearEpgMemoryCache()
-  lastImportAt = 0
+  clearEpgMemoryCache(sourceId)
+  if (sourceId) {
+    lastImportAtBySource.delete(sourceId)
+  } else {
+    lastImportAtBySource.clear()
+  }
 }
 
 /** Reset the M3U import dedup window (e.g. after the user edits their M3U config). */
-export function invalidateM3uImportCache(): void {
-  lastImportAt = 0
+export function invalidateM3uImportCache(sourceId?: string): void {
+  if (sourceId) {
+    lastImportAtBySource.delete(sourceId)
+  } else {
+    lastImportAtBySource.clear()
+  }
 }
 
-async function readM3uText(): Promise<string> {
-  const cfg = getM3uConfig()
+async function readM3uText(sourceId?: string): Promise<string> {
+  const cfg = getM3uConfig(sourceId)
   if (!cfg) {
     throw new XtreamError(
       'NO_CREDENTIALS',
@@ -136,8 +156,8 @@ async function readM3uText(): Promise<string> {
 }
 
 /** Fetch/read & parse the configured M3U playlist without mutating SQLite. */
-export async function loadM3uPlaylist(): Promise<ParsedM3uPlaylist> {
-  const text = await readM3uText()
+export async function loadM3uPlaylist(sourceId?: string): Promise<ParsedM3uPlaylist> {
+  const text = await readM3uText(sourceId)
   const parsed = parseM3u(text)
   if (parsed.streamUrls.length === 0) {
     throw new XtreamError(
@@ -152,9 +172,9 @@ export async function loadM3uPlaylist(): Promise<ParsedM3uPlaylist> {
  * Test the configured M3U playlist: reads & parses it and returns counts of
  * detected live channels, movies, series and whether an XMLTV EPG URL is known.
  */
-export async function testM3uConnection(): Promise<ConnectionTestResult> {
-  const cfg = getM3uConfig()
-  const parsed = await loadM3uPlaylist()
+export async function testM3uConnection(sourceId?: string): Promise<ConnectionTestResult> {
+  const cfg = getM3uConfig(sourceId)
+  const parsed = await loadM3uPlaylist(sourceId)
   return {
     status: 'active',
     expiresAt: null,
@@ -173,64 +193,70 @@ export async function testM3uConnection(): Promise<ConnectionTestResult> {
 
 /**
  * Import the configured M3U playlist into SQLite (all 3 catalogues + encrypted
- * stream URLs). If an import just succeeded within `IMPORT_DEDUP_MS`, this is a
- * fast no-op so "Tout mettre à jour" only downloads & parses the file once.
+ * stream URLs) for `sourceId`. If an import just succeeded within
+ * `IMPORT_DEDUP_MS`, this is a fast no-op so "Tout mettre à jour" only downloads
+ * & parses the file once.
  */
-export async function refreshM3uAll(force: boolean): Promise<void> {
-  if (!force && lastImportAt > 0) return
-  if (lastImportAt > 0 && Date.now() - lastImportAt < IMPORT_DEDUP_MS) return
+export async function refreshM3uAll(force: boolean, sourceId?: string): Promise<void> {
+  const sid = resolveSid(sourceId)
+  const lastAt = lastImportAtBySource.get(sid) ?? 0
+  if (!force && lastAt > 0) return
+  if (lastAt > 0 && Date.now() - lastAt < IMPORT_DEDUP_MS) return
 
-  if (!importInFlight) {
-    importInFlight = doImport().finally(() => {
-      importInFlight = null
+  let inFlight = importInFlightBySource.get(sid)
+  if (!inFlight) {
+    inFlight = doImport(sid).finally(() => {
+      importInFlightBySource.delete(sid)
     })
+    importInFlightBySource.set(sid, inFlight)
   }
-  await importInFlight
+  await inFlight
 }
 
-async function doImport(): Promise<ParsedM3uPlaylist> {
+async function doImport(sourceId: string): Promise<ParsedM3uPlaylist> {
   const t0 = Date.now()
-  const parsed = await loadM3uPlaylist()
+  const parsed = await loadM3uPlaylist(sourceId)
 
-  // Replace all 3 catalogue sections + encrypted stream URLs in ONE atomic
-  // SQLite transaction (nested repo transactions become savepoints, and the
-  // series_info_cache loop commits once instead of N disk fsyncs).
+  // Replace all 3 catalogue sections + encrypted stream URLs for this source in ONE atomic
+  // SQLite transaction (nested repo transactions become savepoints).
   getDb().transaction(() => {
-    catalogRepo.clearAll()
-    catalogRepo.upsertCategories(parsed.movieCategories)
-    catalogRepo.upsertStreams(parsed.movies)
+    catalogRepo.clearAll(sourceId)
+    catalogRepo.upsertCategories(parsed.movieCategories, sourceId)
+    catalogRepo.upsertStreams(parsed.movies, sourceId)
 
-    seriesRepo.clearAll()
-    seriesRepo.upsertCategories(parsed.seriesCategories)
-    seriesRepo.upsertSeries(parsed.series)
+    seriesRepo.clearAll(sourceId)
+    seriesRepo.upsertCategories(parsed.seriesCategories, sourceId)
+    seriesRepo.upsertSeries(parsed.series, sourceId)
     for (const info of parsed.seriesInfos) {
-      seriesRepo.cacheSeriesInfo(info)
+      seriesRepo.cacheSeriesInfo(info, sourceId)
     }
 
-    liveRepo.clearAll()
-    liveRepo.upsertCategories(parsed.liveCategories)
-    liveRepo.upsertChannels(parsed.liveChannels)
+    liveRepo.clearAll(sourceId)
+    liveRepo.upsertCategories(parsed.liveCategories, sourceId)
+    liveRepo.upsertChannels(parsed.liveChannels, sourceId)
 
     m3uRepo.replaceStreamUrls(
       parsed.streamUrls,
       { playlistEpgUrl: parsed.epgUrl, refreshedAt: Date.now() },
-      streamUrlTransform
+      streamUrlTransform,
+      sourceId
     )
   })()
 
-  lastImportAt = Date.now()
+  lastImportAtBySource.set(sourceId, Date.now())
   appLog.info(
     'm3u',
-    `Playlist M3U importée : ${parsed.liveChannels.length} chaînes, ${parsed.movies.length} films, ${parsed.series.length} séries (${parsed.streamUrls.length} flux) en ${Math.round((Date.now() - t0) / 100) / 10} s`
+    `Playlist M3U [${sourceId}] importée : ${parsed.liveChannels.length} chaînes, ${parsed.movies.length} films, ${parsed.series.length} séries (${parsed.streamUrls.length} flux) en ${Math.round((Date.now() - t0) / 100) / 10} s`
   )
   return parsed
 }
 
 /** Resolve the XMLTV guide URL in M3U mode (explicit setting > playlist url-tvg > null). */
-export function resolveM3uEpgUrl(): string | null {
-  const cfg = getM3uConfig()
+export function resolveM3uEpgUrl(sourceId?: string): string | null {
+  const sid = resolveSid(sourceId)
+  const cfg = getM3uConfig(sid)
   if (cfg?.epgUrl) return cfg.epgUrl
-  return m3uRepo.getPlaylistEpgUrl(streamUrlTransform)
+  return m3uRepo.getPlaylistEpgUrl(streamUrlTransform, sid)
 }
 
 export interface StreamTarget {
@@ -248,19 +274,21 @@ export interface StreamTarget {
  * - In Xtream mode: builds the canonical unsigned URL via `XtreamClient`.
  */
 export function resolveStreamTarget(req: {
+  sourceId?: string
   kind: 'live' | 'movie' | 'series' | 'archive'
   streamId: number
   containerExtension?: string
   archive?: { start: string; durationMin: number }
 }): StreamTarget {
-  if (isM3uSource()) {
+  const sid = resolveSid(req.sourceId)
+  if (isM3uSource(sid)) {
     if (req.kind === 'archive') {
       throw new XtreamError(
         'MALFORMED',
         'Le rattrapage (timeshift) n’est pas pris en charge avec une playlist M3U.'
       )
     }
-    const target = m3uRepo.getStreamTarget(req.kind, req.streamId, streamUrlTransform)
+    const target = m3uRepo.getStreamTarget(req.kind, req.streamId, streamUrlTransform, sid)
     if (!target || !/^https?:\/\//i.test(target.url)) {
       throw new XtreamError(
         'NOT_FOUND',
@@ -274,7 +302,7 @@ export function resolveStreamTarget(req: {
     }
   }
 
-  const client = getXtreamClient()
+  const client = getXtreamClient(sid)
   try {
     if (req.kind === 'live') {
       return { url: client.buildLiveUrl(req.streamId, req.containerExtension ?? 'ts') }
@@ -298,6 +326,7 @@ export function resolveStreamTarget(req: {
 
 /** Convenience wrapper returning only the canonical stream URL. */
 export function resolveStreamUrl(req: {
+  sourceId?: string
   kind: 'live' | 'movie' | 'series' | 'archive'
   streamId: number
   containerExtension?: string

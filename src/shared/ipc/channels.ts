@@ -24,6 +24,11 @@ export const InvokeChannels = {
 
   // --- connection / settings ---
   CONNECTION_TEST: 'connection:test',
+  CONNECTIONS_LIST: 'connections:list',
+  CONNECTIONS_SAVE: 'connections:save',
+  CONNECTIONS_DELETE: 'connections:delete',
+  CONNECTIONS_SET_MASTER: 'connections:setMaster',
+  CONNECTIONS_TEST: 'connections:test',
   CREDENTIALS_GET: 'credentials:get', // returns status only, never the password
   CREDENTIALS_SET: 'credentials:set',
   CREDENTIALS_CLEAR: 'credentials:clear',

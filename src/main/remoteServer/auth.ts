@@ -28,6 +28,7 @@ export interface MediaTokenPayload {
   type: RemoteMediaType
   id: number
   seriesId?: number
+  sourceId?: string
   client?: RemoteMediaClient
   exp: number
 }
@@ -35,7 +36,13 @@ export interface MediaTokenPayload {
 /** Mint a short-lived HMAC-signed token scoped to ONE media item (for external players like VLC). */
 export function signMediaToken(
   pairingToken: string,
-  input: { type: RemoteMediaType; id: number; seriesId?: number; client?: RemoteMediaClient },
+  input: {
+    type: RemoteMediaType
+    id: number
+    seriesId?: number
+    sourceId?: string
+    client?: RemoteMediaClient
+  },
   ttlSecs = MEDIA_TOKEN_TTL_SECS,
   nowSecs = Math.floor(Date.now() / 1000)
 ): string {
@@ -46,6 +53,9 @@ export function signMediaToken(
   }
   if (typeof input.seriesId === 'number' && Number.isInteger(input.seriesId) && input.seriesId > 0) {
     payloadObj.s = input.seriesId
+  }
+  if (typeof input.sourceId === 'string' && input.sourceId.length > 0 && input.sourceId.length <= 64) {
+    payloadObj.src = input.sourceId
   }
   if (input.client === 'tizen' || input.client === 'phone') {
     payloadObj.c = input.client === 'tizen' ? 't' : 'p'
@@ -80,6 +90,7 @@ export function verifyMediaToken(
       t?: unknown
       i?: unknown
       s?: unknown
+      src?: unknown
       c?: unknown
       exp?: unknown
     }
@@ -99,6 +110,12 @@ export function verifyMediaToken(
     if (parsed.s !== undefined) {
       if (typeof parsed.s !== 'number' || !Number.isInteger(parsed.s) || parsed.s <= 0) return null
       out.seriesId = parsed.s
+    }
+    if (parsed.src !== undefined) {
+      if (typeof parsed.src !== 'string' || parsed.src.length === 0 || parsed.src.length > 64) {
+        return null
+      }
+      out.sourceId = parsed.src
     }
     if (parsed.c !== undefined) {
       if (parsed.c === 't') out.client = 'tizen'

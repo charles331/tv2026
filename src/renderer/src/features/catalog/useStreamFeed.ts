@@ -8,7 +8,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Page, VodStream } from '@shared/index'
+import type { Page, SourceScope, VodStream } from '@shared/index'
 import { api, describeError, unwrap } from '../../lib/ipc'
 
 export const PAGE_SIZE = 60
@@ -19,6 +19,7 @@ export interface StreamFeedParams {
   query: string
   sortBy: 'name' | 'addedAt' | 'rating' | 'year'
   sortDir: 'asc' | 'desc'
+  sourceScope?: SourceScope
 }
 
 export interface StreamFeed {
@@ -33,7 +34,7 @@ export interface StreamFeed {
 }
 
 export function useStreamFeed(params: StreamFeedParams): StreamFeed {
-  const { categoryId, query, sortBy, sortDir } = params
+  const { categoryId, query, sortBy, sortDir, sourceScope } = params
   const [items, setItems] = useState<VodStream[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
@@ -55,7 +56,8 @@ export function useStreamFeed(params: StreamFeedParams): StreamFeed {
             page: pageToLoad,
             pageSize: PAGE_SIZE,
             sortBy,
-            sortDir
+            sortDir,
+            sourceScope
           })
         )
       }
@@ -65,11 +67,12 @@ export function useStreamFeed(params: StreamFeedParams): StreamFeed {
           page: pageToLoad,
           pageSize: PAGE_SIZE,
           sortBy,
-          sortDir
+          sortDir,
+          sourceScope
         })
       )
     },
-    [categoryId, query, sortBy, sortDir]
+    [categoryId, query, sortBy, sortDir, sourceScope]
   )
 
   // Reset + load first page whenever the query parameters change.
@@ -107,10 +110,11 @@ export function useStreamFeed(params: StreamFeedParams): StreamFeed {
       .then((res) => {
         if (token !== reqToken.current) return
         setItems((prev) => {
-          // Dedupe by streamId in case of overlap.
-          const seen = new Set(prev.map((it) => it.streamId))
+          // Dedupe by (sourceId, streamId) in case of overlap (safe in Mix mode).
+          const keyOf = (it: VodStream): string => `${it.sourceId ?? 'default'}:${it.streamId}`
+          const seen = new Set(prev.map(keyOf))
           const merged = [...prev]
-          for (const it of res.items) if (!seen.has(it.streamId)) merged.push(it)
+          for (const it of res.items) if (!seen.has(keyOf(it))) merged.push(it)
           return merged
         })
         setTotal(res.total)

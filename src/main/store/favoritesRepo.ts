@@ -6,10 +6,12 @@
  * table (vod_streams / series / live_streams) — that's the "offline" status.
  */
 
+import { DEFAULT_SOURCE_ID } from '@shared/index'
 import type { AddFavoriteRequest, FavoriteItem, FavoriteKind } from '@shared/index'
 import { getDb } from './db'
 
 interface FavRow {
+  source_id: string
   kind: FavoriteKind
   item_id: number
   name: string
@@ -23,14 +25,15 @@ interface FavRow {
 /** SQL expression telling whether a favorite row still exists in its cache. */
 const AVAILABLE_EXPR = `
   CASE f.kind
-    WHEN 'movie'  THEN EXISTS(SELECT 1 FROM vod_streams  v WHERE v.stream_id = f.item_id)
-    WHEN 'series' THEN EXISTS(SELECT 1 FROM series       s WHERE s.series_id = f.item_id)
-    WHEN 'live'   THEN EXISTS(SELECT 1 FROM live_streams l WHERE l.stream_id = f.item_id)
+    WHEN 'movie'  THEN EXISTS(SELECT 1 FROM vod_streams  v WHERE v.source_id = f.source_id AND v.stream_id = f.item_id)
+    WHEN 'series' THEN EXISTS(SELECT 1 FROM series       s WHERE s.source_id = f.source_id AND s.series_id = f.item_id)
+    WHEN 'live'   THEN EXISTS(SELECT 1 FROM live_streams l WHERE l.source_id = f.source_id AND l.stream_id = f.item_id)
     ELSE 0
   END`
 
 function mapRow(r: FavRow): FavoriteItem {
   return {
+    sourceId: r.source_id,
     kind: r.kind,
     itemId: r.item_id,
     name: r.name,
@@ -43,17 +46,19 @@ function mapRow(r: FavRow): FavoriteItem {
 }
 
 export function addFavorite(f: AddFavoriteRequest): void {
+  const sourceId = f.sourceId ?? DEFAULT_SOURCE_ID
   getDb()
     .prepare(
-      `INSERT INTO favorites (kind, item_id, name, image, container_extension, category_id, added_at)
-       VALUES (@kind, @itemId, @name, @image, @containerExtension, @categoryId, @addedAt)
-       ON CONFLICT(kind, item_id) DO UPDATE SET
+      `INSERT INTO favorites (source_id, kind, item_id, name, image, container_extension, category_id, added_at)
+       VALUES (@sourceId, @kind, @itemId, @name, @image, @containerExtension, @categoryId, @addedAt)
+       ON CONFLICT(source_id, kind, item_id) DO UPDATE SET
          name = excluded.name,
          image = excluded.image,
          container_extension = excluded.container_extension,
          category_id = excluded.category_id`
     )
     .run({
+      sourceId,
       kind: f.kind,
       itemId: f.itemId,
       name: f.name,
@@ -64,21 +69,48 @@ export function addFavorite(f: AddFavoriteRequest): void {
     })
 }
 
-export function removeFavorite(kind: FavoriteKind, itemId: number): void {
-  getDb().prepare('DELETE FROM favorites WHERE kind = ? AND item_id = ?').run(kind, itemId)
+export function removeFavorite(
+  kind: FavoriteKind,
+  itemId: number,
+  sourceId = DEFAULT_SOURCE_ID
+): void {
+  getDb()
+    .prepare('DELETE FROM favorites WHERE source_id = ? AND kind = ? AND item_id = ?')
+    .run(sourceId, kind, itemId)
 }
 
-export function isFavorite(kind: FavoriteKind, itemId: number): boolean {
+export function isFavorite(
+  kind: FavoriteKind,
+  itemId: number,
+  sourceId = DEFAULT_SOURCE_ID
+): boolean {
   return Boolean(
-    getDb().prepare('SELECT 1 FROM favorites WHERE kind = ? AND item_id = ? LIMIT 1').get(kind, itemId)
+    getDb()
+      .prepare('SELECT 1 FROM favorites WHERE source_id = ? AND kind = ? AND item_id = ? LIMIT 1')
+      .get(sourceId, kind, itemId)
   )
 }
 
 /** List favorites of a kind (newest first), each with its live `available` flag. */
-export function listFavorites(kind: FavoriteKind): FavoriteItem[] {
-  const rows = getDb()
+export function listFavorites(kind: FavoriteKind, sourceIds?: readonly string[]): FavoriteItem[] {
+  const db = getDb()
+  if (sourceIds && sourceIds.length > 0) {
+    const ids = [...new Set(sourceIds.filter(Boolean))]
+    const clause = `f.source_id IN (${ids.map(() => '?').join(', ')})`
+    const rows = db
+      .prepare(
+        `SELECT f.source_id, f.kind, f.item_id, f.name, f.image, f.container_extension, f.category_id, f.added_at,
+                ${AVAILABLE_EXPR} AS available
+         FROM favorites f
+         WHERE f.kind = ? AND ${clause}
+         ORDER BY f.added_at DESC`
+      )
+      .all(kind, ...ids) as FavRow[]
+    return rows.map(mapRow)
+  }
+  const rows = db
     .prepare(
-      `SELECT f.kind, f.item_id, f.name, f.image, f.container_extension, f.category_id, f.added_at,
+      `SELECT f.source_id, f.kind, f.item_id, f.name, f.image, f.container_extension, f.category_id, f.added_at,
               ${AVAILABLE_EXPR} AS available
        FROM favorites f
        WHERE f.kind = ?

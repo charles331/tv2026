@@ -15,7 +15,7 @@ import {
   type ReactElement,
   type ReactNode
 } from 'react'
-import { resumeStart } from '@shared/index'
+import { DEFAULT_SOURCE_ID, resumeStart } from '@shared/index'
 import type { ProgressKind, SetWatchedRequest, WatchProgress } from '@shared/index'
 import { api, describeError, unwrap } from './ipc'
 
@@ -25,19 +25,20 @@ export const RECENT_CATEGORY_ID = '__recent__'
 
 interface ProgressContextValue {
   /** Progress of one item, if it was ever played. */
-  get: (kind: ProgressKind, itemId: number) => WatchProgress | undefined
+  get: (kind: ProgressKind, itemId: number, sourceId?: string) => WatchProgress | undefined
   /** Started but not finished, most recent first ("Reprendre"). */
   inProgress: (kind: 'movie' | 'series') => WatchProgress[]
   /** Recently watched live channels, most recent first. */
   recentChannels: WatchProgress[]
   /** Forget an item's progress. */
-  clear: (kind: ProgressKind, itemId: number) => Promise<void>
+  clear: (kind: ProgressKind, itemId: number, sourceId?: string) => Promise<void>
   /** Mark an item watched / not watched by hand. */
   setWatched: (req: SetWatchedRequest) => Promise<void>
 }
 
 const ProgressContext = createContext<ProgressContextValue | null>(null)
-const keyOf = (kind: ProgressKind, itemId: number): string => `${kind}:${itemId}`
+const keyOf = (kind: ProgressKind, itemId: number, sourceId?: string): string =>
+  `${sourceId ?? DEFAULT_SOURCE_ID}:${kind}:${itemId}`
 
 export function ProgressProvider({ children }: { children: ReactNode }): ReactElement {
   const [rows, setRows] = useState<WatchProgress[]>([])
@@ -55,16 +56,19 @@ export function ProgressProvider({ children }: { children: ReactNode }): ReactEl
     return api().progress.onChanged(() => void reload())
   }, [reload])
 
-  const byKey = useMemo(() => new Map(rows.map((r) => [keyOf(r.kind, r.itemId), r])), [rows])
+  const byKey = useMemo(
+    () => new Map(rows.map((r) => [keyOf(r.kind, r.itemId, r.sourceId), r])),
+    [rows]
+  )
 
   const value = useMemo<ProgressContextValue>(
     () => ({
-      get: (kind, itemId) => byKey.get(keyOf(kind, itemId)),
+      get: (kind, itemId, sourceId) => byKey.get(keyOf(kind, itemId, sourceId)),
       inProgress: (kind) => rows.filter((r) => r.kind === kind && resumeStart(r) != null),
       recentChannels: rows.filter((r) => r.kind === 'live'),
-      clear: async (kind, itemId) => {
+      clear: async (kind, itemId, sourceId) => {
         try {
-          unwrap(await api().progress.clear(kind, itemId))
+          unwrap(await api().progress.clear(kind, itemId, sourceId))
         } catch (e) {
           console.warn('progress.clear a échoué :', describeError(e))
         }

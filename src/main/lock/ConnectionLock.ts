@@ -87,21 +87,68 @@ const PRIORITY: Record<LockHolder, number> = {
   playback: 2
 }
 
+import { DEFAULT_SOURCE_ID } from '@shared/index'
+
 export class ConnectionLock {
-  private heldBy: LockToken | null = null
+  private readonly active = new Map<number, LockToken>()
   private readonly queue: Waiter[] = []
   private nextId = 1
+  private capacity: number
   private readonly listeners = new Set<BusyListener>()
   private readonly preemptListeners = new Set<PreemptListener>()
 
-  /** Whether the single connection is currently held. */
-  isBusy(): boolean {
-    return this.heldBy !== null
+  constructor(capacity = 1) {
+    this.capacity = Math.max(1, Math.min(16, Math.floor(capacity) || 1))
   }
 
-  /** Who currently holds the connection, or null. */
+  /** Configured maximum simultaneous slots for this IPTV connection. */
+  getCapacity(): number {
+    return this.capacity
+  }
+
+  /** Update max simultaneous slots (e.g. from Xtream `user_info.max_connections`). */
+  setCapacity(next: number): void {
+    const clamped = Math.max(1, Math.min(16, Math.floor(next) || 1))
+    if (clamped === this.capacity) return
+    this.capacity = clamped
+    this.drainQueue()
+  }
+
+  /** Number of currently active holders. */
+  get activeCount(): number {
+    return this.active.size
+  }
+
+  /** Whether all simultaneous connection slots are currently occupied. */
+  isBusy(): boolean {
+    return this.active.size >= this.capacity
+  }
+
+  /** Whether at least one holder is active (optionally of a specific kind). */
+  hasActive(holder?: LockHolder): boolean {
+    if (!holder) return this.active.size > 0
+    for (const t of this.active.values()) {
+      if (t.holder === holder) return true
+    }
+    return false
+  }
+
+  /** Highest-priority current holder, or null when idle. */
   current(): LockHolder | null {
-    return this.heldBy?.holder ?? null
+    let best: LockHolder | null = null
+    for (const t of this.active.values()) {
+      if (!best || PRIORITY[t.holder] > PRIORITY[best]) best = t.holder
+    }
+    return best
+  }
+
+  /** Lowest-priority current holder, or null when idle (target for preemption). */
+  private lowestActiveHolder(): LockHolder | null {
+    let lowest: LockHolder | null = null
+    for (const t of this.active.values()) {
+      if (!lowest || PRIORITY[t.holder] < PRIORITY[lowest]) lowest = t.holder
+    }
+    return lowest
   }
 
   /** Number of callers currently waiting. */
@@ -110,18 +157,18 @@ export class ConnectionLock {
   }
 
   /**
-   * Acquire the connection. Resolves with a token once held.
+   * Acquire a connection slot. Resolves with a token once a slot is held.
    * The returned token MUST be passed to release().
    *
-   * If the lock is held by a lower-priority holder than `holder`, a preemption
-   * request is emitted so that holder yields (see class docs).
+   * If all slots are occupied and a lower-priority holder holds a slot, a
+   * preemption request is emitted so that holder yields.
    *
    * Rejects with {@link LockResetError} if reset() is called while waiting.
    */
   acquire(holder: LockHolder): Promise<LockToken> {
-    if (this.heldBy === null) {
+    if (this.active.size < this.capacity) {
       const token: LockToken = { id: this.nextId++, holder }
-      this.heldBy = token
+      this.active.set(token.id, token)
       this.emit()
       return Promise.resolve(token)
     }
@@ -130,45 +177,49 @@ export class ConnectionLock {
       this.queue.push({ holder, resolve, reject })
     })
 
-    // PREEMPTION: if a higher-priority holder is now waiting behind a
-    // lower-priority current holder, ask the current holder to yield.
-    const current = this.heldBy.holder
-    if (PRIORITY[holder] > PRIORITY[current]) {
-      this.emitPreempt(current)
+    // PREEMPTION: if all slots are full and a higher-priority holder is waiting
+    // behind a lower-priority active holder, ask the lower-priority holder to yield.
+    const lowest = this.lowestActiveHolder()
+    if (lowest && PRIORITY[holder] > PRIORITY[lowest]) {
+      this.emitPreempt(lowest)
     }
 
     return promise
   }
 
-  /** Non-blocking acquire. Returns a token if free, otherwise null. */
+  /** Non-blocking acquire. Returns a token if a slot is free, otherwise null. */
   tryAcquire(holder: LockHolder): LockToken | null {
-    if (this.heldBy !== null) return null
+    if (this.active.size >= this.capacity) return null
     const token: LockToken = { id: this.nextId++, holder }
-    this.heldBy = token
+    this.active.set(token.id, token)
     this.emit()
     return token
   }
 
   /**
-   * Release the connection using the token from acquire().
-   * No-op (with warning) if the token does not match the current holder.
-   * Hands the lock to the next FIFO waiter, if any.
+   * Release a slot using the token from acquire()/tryAcquire().
+   * No-op (with warning) if the token does not match an active holder.
+   * Hands freed slot(s) to waiting FIFO callers, if any.
    */
   release(token: LockToken): void {
-    if (!this.heldBy || this.heldBy.id !== token.id) {
+    if (!this.active.delete(token.id)) {
       console.warn('[ConnectionLock] release() with stale/foreign token ignored')
       return
     }
-    const next = this.queue.shift()
-    if (next) {
+    this.drainQueue()
+  }
+
+  private drainQueue(): void {
+    const granted: Array<{ waiter: Waiter; token: LockToken }> = []
+    while (this.active.size < this.capacity && this.queue.length > 0) {
+      const next = this.queue.shift()!
       const nextToken: LockToken = { id: this.nextId++, holder: next.holder }
-      this.heldBy = nextToken
-      // Holder changed; notify, then deliver the lock to the waiter.
-      this.emit()
-      next.resolve(nextToken)
-    } else {
-      this.heldBy = null
-      this.emit()
+      this.active.set(nextToken.id, nextToken)
+      granted.push({ waiter: next, token: nextToken })
+    }
+    this.emit()
+    for (const g of granted) {
+      g.waiter.resolve(g.token)
     }
   }
 
@@ -178,7 +229,7 @@ export class ConnectionLock {
    * error state instead of blocking forever.
    */
   reset(): void {
-    this.heldBy = null
+    this.active.clear()
     const pending = this.queue.splice(0, this.queue.length)
     this.emit()
     for (const w of pending) {
@@ -198,9 +249,8 @@ export class ConnectionLock {
 
   /**
    * Subscribe to preemption requests. The callback receives the holder that
-   * should yield the lock (currently always the lower-priority current holder,
-   * e.g. 'download' when 'playback' is waiting). The subscriber is expected to
-   * stop its work and release() its token promptly. Returns an unsubscribe fn.
+   * should yield a slot (e.g. 'download' when 'playback' is waiting and all
+   * slots are full). Returns an unsubscribe fn.
    */
   onPreemptRequested(listener: PreemptListener): () => void {
     this.preemptListeners.add(listener)
@@ -229,5 +279,97 @@ export class ConnectionLock {
   }
 }
 
-/** Singleton instance shared across the main process. */
-export const connectionLock = new ConnectionLock()
+/** Singleton lock for the default/primary IPTV connection (legacy-compatible). */
+export const connectionLock = new ConnectionLock(1)
+
+export type PoolPreemptListener = (sourceId: string, holderToYield: LockHolder) => void
+export type PoolBusyListener = (state: {
+  sourceId: string
+  busy: boolean
+  reason: LockHolder | null
+  anyBusy: boolean
+  topReason: LockHolder | null
+}) => void
+
+/**
+ * Per-connection lock pool: each IPTV connection (Master + 0..N Children) owns
+ * an independent ConnectionLock sized to its detected `maxConnections`.
+ */
+export class ConnectionLockPool {
+  private readonly locks = new Map<string, ConnectionLock>([[DEFAULT_SOURCE_ID, connectionLock]])
+  private readonly busyListeners = new Set<PoolBusyListener>()
+  private readonly preemptListeners = new Set<PoolPreemptListener>()
+
+  constructor() {
+    this.attachLock(DEFAULT_SOURCE_ID, connectionLock)
+  }
+
+  private attachLock(sourceId: string, lock: ConnectionLock): void {
+    lock.onBusyChange((st) => {
+      const agg = this.aggregateState()
+      for (const l of this.busyListeners) {
+        try {
+          l({ sourceId, busy: st.busy, reason: st.reason, anyBusy: agg.busy, topReason: agg.reason })
+        } catch (e) {
+          console.error('[ConnectionLockPool] busy listener threw', e)
+        }
+      }
+    })
+    lock.onPreemptRequested((holder) => {
+      for (const l of this.preemptListeners) {
+        try {
+          l(sourceId, holder)
+        } catch (e) {
+          console.error('[ConnectionLockPool] preempt listener threw', e)
+        }
+      }
+    })
+  }
+
+  /** Get or create the dedicated ConnectionLock for `sourceId`. */
+  forSource(sourceId?: string | null): ConnectionLock {
+    const key = sourceId && sourceId.trim() ? sourceId.trim() : DEFAULT_SOURCE_ID
+    let lock = this.locks.get(key)
+    if (!lock) {
+      lock = new ConnectionLock(1)
+      this.locks.set(key, lock)
+      this.attachLock(key, lock)
+    }
+    return lock
+  }
+
+  /** Update slot capacity for a connection (e.g. from Xtream `max_connections`). */
+  setCapacity(sourceId: string, capacity: number): void {
+    this.forSource(sourceId).setCapacity(capacity)
+  }
+
+  /** Aggregated busy state across all configured connections. */
+  aggregateState(): { busy: boolean; reason: LockHolder | null } {
+    let anyBusy = false
+    let best: LockHolder | null = null
+    for (const lock of this.locks.values()) {
+      if (lock.isBusy()) anyBusy = true
+      const cur = lock.current()
+      if (cur && (!best || PRIORITY[cur] > PRIORITY[best])) best = cur
+    }
+    return { busy: anyBusy, reason: best }
+  }
+
+  onBusyChange(listener: PoolBusyListener): () => void {
+    this.busyListeners.add(listener)
+    return () => this.busyListeners.delete(listener)
+  }
+
+  onPreemptRequested(listener: PoolPreemptListener): () => void {
+    this.preemptListeners.add(listener)
+    return () => this.preemptListeners.delete(listener)
+  }
+
+  /** Reset every connection lock on graceful shutdown. */
+  resetAll(): void {
+    for (const lock of this.locks.values()) lock.reset()
+  }
+}
+
+/** Shared pool across the main process (one independent multi-slot lock per IPTV connection). */
+export const connectionLockPool = new ConnectionLockPool()

@@ -5,6 +5,7 @@
  * are kept; the whole guide is replaced on each refresh.
  */
 
+import { DEFAULT_SOURCE_ID } from '@shared/index'
 import type { EpgEntry, GuideSearchHit } from '@shared/index'
 import { getDb } from './db'
 import { mapChannel, type ChannelRow } from './liveRepo'
@@ -19,54 +20,76 @@ export interface GuideProgrammeRow {
   description: string | null
 }
 
+function normalizeSourceIds(sourceIds?: readonly string[]): string[] {
+  if (!sourceIds) return [DEFAULT_SOURCE_ID]
+  return [...new Set(sourceIds.filter(Boolean))]
+}
+
+function sourceInClause(col: string, sourceIds: readonly string[]): string {
+  return `${col} IN (${sourceIds.map(() => '?').join(', ')})`
+}
+
 /** Guide ids of the user's live channels (trimmed), to filter the import. */
-export function knownEpgChannelIds(): Set<string> {
+export function knownEpgChannelIds(sourceId = DEFAULT_SOURCE_ID): Set<string> {
   const rows = getDb()
-    .prepare(`SELECT DISTINCT TRIM(epg_channel_id) AS id FROM live_streams
-              WHERE epg_channel_id IS NOT NULL AND TRIM(epg_channel_id) <> ''`)
-    .all() as { id: string }[]
+    .prepare(
+      `SELECT DISTINCT TRIM(epg_channel_id) AS id FROM live_streams
+       WHERE source_id = ? AND epg_channel_id IS NOT NULL AND TRIM(epg_channel_id) <> ''`
+    )
+    .all(sourceId) as { id: string }[]
   return new Set(rows.map((r) => r.id))
 }
 
 /**
- * Replace the whole guide atomically: readers see the old guide until commit.
+ * Replace the guide for one source atomically: readers see the old guide until commit.
  * Returns the number of programmes stored.
  */
-export function replaceGuide(programmes: Iterable<GuideProgrammeRow>, fetchedAt: number): number {
+export function replaceGuide(
+  programmes: Iterable<GuideProgrammeRow>,
+  fetchedAt: number,
+  sourceId = DEFAULT_SOURCE_ID
+): number {
   const db = getDb()
   const insert = db.prepare(
-    `INSERT INTO epg_programmes (epg_channel_id, start_secs, end_secs, title, description)
-     VALUES (?, ?, ?, ?, ?)`
+    `INSERT INTO epg_programmes (source_id, epg_channel_id, start_secs, end_secs, title, description)
+     VALUES (?, ?, ?, ?, ?, ?)`
   )
   let n = 0
   db.transaction(() => {
-    db.prepare('DELETE FROM epg_programmes').run()
+    db.prepare('DELETE FROM epg_programmes WHERE source_id = ?').run(sourceId)
     for (const p of programmes) {
-      insert.run(p.channel, p.startSecs, p.endSecs, p.title, p.description)
+      insert.run(sourceId, p.channel, p.startSecs, p.endSecs, p.title, p.description)
       n++
     }
     db.prepare(`INSERT INTO epg_fts(epg_fts) VALUES ('rebuild')`).run()
     db.prepare(
-      `INSERT INTO epg_meta (key, value) VALUES ('fetched_at', ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-    ).run(String(fetchedAt))
+      `INSERT INTO epg_meta (source_id, key, value) VALUES (?, 'fetched_at', ?)
+       ON CONFLICT(source_id, key) DO UPDATE SET value = excluded.value`
+    ).run(sourceId, String(fetchedAt))
   })()
   return n
 }
 
 /** When the local guide was downloaded (epoch ms), or null if never. */
-export function guideFetchedAt(): number | null {
-  const r = getDb().prepare(`SELECT value FROM epg_meta WHERE key = 'fetched_at'`).get() as
-    | { value: string }
-    | undefined
+export function guideFetchedAt(sourceId = DEFAULT_SOURCE_ID): number | null {
+  const r = getDb()
+    .prepare(`SELECT value FROM epg_meta WHERE source_id = ? AND key = 'fetched_at'`)
+    .get(sourceId) as { value: string } | undefined
   const v = r ? Number(r.value) : NaN
   return Number.isFinite(v) ? v : null
 }
 
 /** Programmes not yet ended in the local guide. */
-export function upcomingCount(nowSecs: number): number {
+export function upcomingCount(nowSecs: number, sourceIds?: readonly string[]): number {
+  const ids = normalizeSourceIds(sourceIds)
+  if (ids.length === 0) return 0
   return (
-    getDb().prepare('SELECT COUNT(*) AS n FROM epg_programmes WHERE end_secs > ?').get(nowSecs) as {
+    getDb()
+      .prepare(
+        `SELECT COUNT(*) AS n FROM epg_programmes
+         WHERE ${sourceInClause('source_id', ids)} AND end_secs > ?`
+      )
+      .get(...ids, nowSecs) as {
       n: number
     }
   ).n
@@ -79,14 +102,18 @@ export function upcomingCount(nowSecs: number): number {
 export function searchGuide(
   query: string,
   nowSecs: number,
-  limit: number
+  limit: number,
+  sourceIds?: readonly string[]
 ): { hits: GuideSearchHit[]; truncated: boolean } {
   const db = getDb()
   const normQ = normalizeForSearch(query)
   if (!normQ) return { hits: [], truncated: false }
+  const ids = normalizeSourceIds(sourceIds)
+  if (ids.length === 0) return { hits: [], truncated: false }
 
   type ProgRow = {
     id: number
+    source_id: string
     epg_channel_id: string
     start_secs: number
     end_secs: number
@@ -95,18 +122,21 @@ export function searchGuide(
   }
 
   const channelsFor = db.prepare(
-    `SELECT * FROM live_streams WHERE TRIM(epg_channel_id) = ?
+    `SELECT * FROM live_streams WHERE source_id = ? AND TRIM(epg_channel_id) = ?
      ORDER BY number IS NULL, number, name COLLATE NOCASE`
   )
   const cache = new Map<string, ChannelRow[]>()
-  const getChannels = (epgId: string): ChannelRow[] => {
-    let rows = cache.get(epgId)
+  const getChannels = (srcId: string, epgId: string): ChannelRow[] => {
+    const key = `${srcId}\u0000${epgId}`
+    let rows = cache.get(key)
     if (!rows) {
-      rows = channelsFor.all(epgId) as ChannelRow[]
-      cache.set(epgId, rows)
+      rows = channelsFor.all(srcId, epgId) as ChannelRow[]
+      cache.set(key, rows)
     }
     return rows
   }
+
+  const pSrcClause = sourceInClause('p.source_id', ids)
 
   // Special shortcut: "ce soir" → tonight's prime-time programmes (20:00–22:30 local time).
   if (normQ === 'ce soir' || normQ === 'prime' || normQ === 'soiree') {
@@ -117,18 +147,21 @@ export function searchGuide(
     const winEnd = Math.floor(primeEnd.getTime() / 1000)
     const rows = db
       .prepare(
-        `SELECT p.id, p.epg_channel_id, p.start_secs, p.end_secs, p.title, p.description
+        `SELECT p.id, p.source_id, p.epg_channel_id, p.start_secs, p.end_secs, p.title, p.description
          FROM epg_programmes p
-         WHERE p.start_secs >= ? AND p.start_secs <= ? AND p.end_secs > ?
-           AND EXISTS (SELECT 1 FROM live_streams ls WHERE TRIM(ls.epg_channel_id) = p.epg_channel_id)
+         WHERE ${pSrcClause} AND p.start_secs >= ? AND p.start_secs <= ? AND p.end_secs > ?
+           AND EXISTS (
+             SELECT 1 FROM live_streams ls
+             WHERE ls.source_id = p.source_id AND TRIM(ls.epg_channel_id) = p.epg_channel_id
+           )
          ORDER BY p.start_secs, p.title
          LIMIT ?`
       )
-      .all(winStart, winEnd, nowSecs, limit + 1) as ProgRow[]
+      .all(...ids, winStart, winEnd, nowSecs, limit + 1) as ProgRow[]
     const truncated = rows.length > limit
     const hits: GuideSearchHit[] = []
     for (const p of rows.slice(0, limit)) {
-      const chRows = getChannels(p.epg_channel_id)
+      const chRows = getChannels(p.source_id, p.epg_channel_id)
       if (chRows.length === 0) continue
       hits.push({
         title: p.title,
@@ -147,28 +180,28 @@ export function searchGuide(
   // 1. Match programmes by channel name (e.g. "TF1", "M6", "Arte", "Canal+").
   const chMatch = nameSearch('name', query)
   if (chMatch) {
-    const epgIds = (
-      db
-        .prepare(
-          `SELECT DISTINCT TRIM(epg_channel_id) AS epg_id
-           FROM live_streams
-           WHERE epg_channel_id IS NOT NULL AND TRIM(epg_channel_id) != '' AND ${chMatch.clause}
-           LIMIT 25`
-        )
-        .all(...chMatch.params) as { epg_id: string }[]
-    ).map((r) => r.epg_id)
-    if (epgIds.length > 0) {
-      const placeholders = epgIds.map(() => '?').join(', ')
+    const epgPairs = db
+      .prepare(
+        `SELECT DISTINCT source_id, TRIM(epg_channel_id) AS epg_id
+         FROM live_streams
+         WHERE ${sourceInClause('source_id', ids)}
+           AND epg_channel_id IS NOT NULL AND TRIM(epg_channel_id) != '' AND ${chMatch.clause}
+         LIMIT 25`
+      )
+      .all(...ids, ...chMatch.params) as { source_id: string; epg_id: string }[]
+    if (epgPairs.length > 0) {
       const horizonSecs = nowSecs + 18 * 3600
+      const pairClauses = epgPairs.map(() => '(source_id = ? AND epg_channel_id = ?)').join(' OR ')
+      const pairParams = epgPairs.flatMap((pair) => [pair.source_id, pair.epg_id])
       const chProgs = db
         .prepare(
-          `SELECT id, epg_channel_id, start_secs, end_secs, title, description
+          `SELECT id, source_id, epg_channel_id, start_secs, end_secs, title, description
            FROM epg_programmes
-           WHERE epg_channel_id IN (${placeholders}) AND end_secs > ? AND start_secs <= ?
+           WHERE (${pairClauses}) AND end_secs > ? AND start_secs <= ?
            ORDER BY start_secs, title
            LIMIT ?`
         )
-        .all(...epgIds, nowSecs, horizonSecs, limit + 1) as ProgRow[]
+        .all(...pairParams, nowSecs, horizonSecs, limit + 1) as ProgRow[]
       if (chProgs.length > limit) truncated = true
       for (const p of chProgs.slice(0, limit)) byId.set(p.id, p)
     }
@@ -179,13 +212,13 @@ export function searchGuide(
   if (ftsMatch) {
     const programmes = db
       .prepare(
-        `SELECT p.id, p.epg_channel_id, p.start_secs, p.end_secs, p.title, p.description
+        `SELECT p.id, p.source_id, p.epg_channel_id, p.start_secs, p.end_secs, p.title, p.description
          FROM epg_fts f JOIN epg_programmes p ON p.id = f.rowid
-         WHERE epg_fts MATCH ? AND p.end_secs > ?
+         WHERE epg_fts MATCH ? AND ${pSrcClause} AND p.end_secs > ?
          ORDER BY p.start_secs, p.title
          LIMIT ?`
       )
-      .all(ftsMatch, nowSecs, limit + 1) as ProgRow[]
+      .all(ftsMatch, ...ids, nowSecs, limit + 1) as ProgRow[]
     if (programmes.length > limit) truncated = true
     for (const p of programmes.slice(0, limit)) byId.set(p.id, p)
   }
@@ -197,7 +230,7 @@ export function searchGuide(
 
   const hits: GuideSearchHit[] = []
   for (const p of merged.slice(0, limit)) {
-    const rows = getChannels(p.epg_channel_id)
+    const rows = getChannels(p.source_id, p.epg_channel_id)
     if (rows.length === 0) continue
     hits.push({
       title: p.title,
@@ -217,7 +250,8 @@ export function searchGuide(
 export function listForChannel(
   epgChannelId: string,
   nowSecs: number,
-  limit?: number
+  limit?: number,
+  sourceId = DEFAULT_SOURCE_ID
 ): EpgEntry[] {
   const id = epgChannelId.trim()
   if (!id) return []
@@ -225,15 +259,19 @@ export function listForChannel(
     limit != null && limit > 0
       ? `SELECT id, start_secs, end_secs, title, description
          FROM epg_programmes
-         WHERE epg_channel_id = ? AND end_secs > ?
+         WHERE source_id = ? AND epg_channel_id = ? AND end_secs > ?
          ORDER BY start_secs ASC
          LIMIT ?`
       : `SELECT id, start_secs, end_secs, title, description
          FROM epg_programmes
-         WHERE epg_channel_id = ? AND end_secs > ?
+         WHERE source_id = ? AND epg_channel_id = ? AND end_secs > ?
          ORDER BY start_secs ASC`
   const stmt = getDb().prepare(sql)
-  const rows = (limit != null && limit > 0 ? stmt.all(id, nowSecs, limit) : stmt.all(id, nowSecs)) as {
+  const rows = (
+    limit != null && limit > 0
+      ? stmt.all(sourceId, id, nowSecs, limit)
+      : stmt.all(sourceId, id, nowSecs)
+  ) as {
     id: number
     start_secs: number
     end_secs: number
@@ -250,12 +288,17 @@ export function listForChannel(
   }))
 }
 
-/** Remove all stored guide programmes and metadata (e.g. on source switch). */
-export function clearGuide(): void {
+/** Remove stored guide programmes and metadata for a single source (or all if omitted). */
+export function clearGuide(sourceId?: string): void {
   const db = getDb()
   db.transaction(() => {
-    db.prepare('DELETE FROM epg_programmes').run()
+    if (sourceId) {
+      db.prepare('DELETE FROM epg_programmes WHERE source_id = ?').run(sourceId)
+      db.prepare('DELETE FROM epg_meta WHERE source_id = ?').run(sourceId)
+    } else {
+      db.prepare('DELETE FROM epg_programmes').run()
+      db.prepare('DELETE FROM epg_meta').run()
+    }
     db.prepare(`INSERT INTO epg_fts(epg_fts) VALUES ('rebuild')`).run()
-    db.prepare('DELETE FROM epg_meta').run()
   })()
 }
