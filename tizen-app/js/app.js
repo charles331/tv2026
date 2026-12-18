@@ -1320,7 +1320,17 @@
         window.TV2026Player.stop();
         return;
       }
-      if (k === 415 || k === 19 || k === 10252) { // MediaPlay / MediaPause / MediaPlayPause
+      if (k === 415) { // MediaPlay
+        e.preventDefault();
+        window.TV2026Player.resume();
+        return;
+      }
+      if (k === 19) { // MediaPause
+        e.preventDefault();
+        window.TV2026Player.pause();
+        return;
+      }
+      if (k === 10252) { // MediaPlayPause
         e.preventDefault();
         window.TV2026Player.togglePause();
         return;

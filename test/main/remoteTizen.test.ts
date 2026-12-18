@@ -1867,4 +1867,143 @@ describe('Remote playback activity tracking (PC "Qui regarde quoi")', () => {
     }
     expect(stateJson.tizen.player.payload).toEqual({ type: 'episode', id: 9901, seriesId: 99 })
   })
+
+  it('auto-hides Tizen OSD action bars after pausing and resuming playback', async () => {
+    vi.useFakeTimers()
+    try {
+      const makeClassList = () => {
+        const set = new Set<string>()
+        return {
+          add: (...cls: string[]) => cls.forEach((c) => set.add(c)),
+          remove: (...cls: string[]) => cls.forEach((c) => set.delete(c)),
+          toggle: (c: string, force?: boolean) => {
+            if (force === undefined) {
+              if (set.has(c)) set.delete(c)
+              else set.add(c)
+            } else if (force) set.add(c)
+            else set.delete(c)
+          },
+          contains: (c: string) => set.has(c)
+        }
+      }
+      const elements = new Map<string, Record<string, unknown>>()
+      const getEl = (id: string) => {
+        let el = elements.get(id)
+        if (!el) {
+          el = {
+            id,
+            textContent: '',
+            style: {},
+            classList: makeClassList(),
+            focus: vi.fn(),
+            pause: vi.fn(),
+            play: vi.fn().mockResolvedValue(undefined),
+            removeAttribute: vi.fn(),
+            load: vi.fn(),
+            paused: false
+          }
+          elements.set(id, el)
+        }
+        return el
+      }
+
+      let avState = 'IDLE'
+      const mockAvplay = {
+        open: vi.fn(() => {
+          avState = 'IDLE'
+        }),
+        setDisplayRect: vi.fn(),
+        setDisplayMethod: vi.fn(),
+        setListener: vi.fn(),
+        prepareAsync: vi.fn((ok: () => void) => {
+          avState = 'READY'
+          ok()
+        }),
+        getDuration: vi.fn(() => 7200_000),
+        getTotalTrackInfo: vi.fn(() => []),
+        play: vi.fn(() => {
+          avState = 'PLAYING'
+        }),
+        pause: vi.fn(() => {
+          avState = 'PAUSED'
+        }),
+        stop: vi.fn(() => {
+          avState = 'IDLE'
+        }),
+        close: vi.fn(() => {
+          avState = 'NONE'
+        }),
+        getState: vi.fn(() => avState)
+      }
+
+      const sandboxWindow: Record<string, unknown> = {
+        webapis: { avplay: mockAvplay },
+        TV2026Api: {
+          post: vi.fn(async (url: string) => {
+            if (url === '/api/media-link') {
+              return { streamUrl: 'http://192.168.1.50:8765/media/tok', title: 'Test Film', durationSecs: 7200 }
+            }
+            return { ok: true }
+          })
+        }
+      }
+      const sandboxDocument = {
+        hidden: false,
+        body: { classList: makeClassList() },
+        getElementById: getEl,
+        addEventListener: vi.fn()
+      }
+
+      const code = fs.readFileSync(path.resolve('tizen-app/js/avplay.js'), 'utf8')
+      const ctx = vm.createContext({
+        window: sandboxWindow,
+        document: sandboxDocument,
+        URL,
+        setTimeout,
+        clearTimeout,
+        Date,
+        Math,
+        Number,
+        String,
+        Boolean,
+        Array,
+        Object,
+        JSON,
+        isFinite
+      })
+      vm.runInContext(code, ctx)
+
+      const player = sandboxWindow.TV2026Player as {
+        play: (payload: { type: string; id: number }, opts?: { title?: string }) => Promise<void>
+        togglePause: () => void
+        pause: () => void
+        resume: () => void
+        isOsdVisible: () => boolean
+        getState: () => { state: string }
+      }
+
+      // 1. Start playback -> OSD visible, then auto-hides after 4.5s
+      await player.play({ type: 'movie', id: 42 }, { title: 'Test Film' })
+      expect(player.getState().state).toBe('playing')
+      expect(player.isOsdVisible()).toBe(true)
+      vi.advanceTimersByTime(4600)
+      expect(player.isOsdVisible()).toBe(false)
+
+      // 2. Pause -> OSD appears and stays visible indefinitely while paused
+      player.togglePause()
+      expect(player.getState().state).toBe('paused')
+      expect(player.isOsdVisible()).toBe(true)
+      vi.advanceTimersByTime(15000)
+      expect(player.isOsdVisible()).toBe(true)
+
+      // 3. Resume -> OSD MUST auto-hide cleanly (~2.5s) instead of staying stuck!
+      player.togglePause()
+      expect(player.getState().state).toBe('playing')
+      expect(player.isOsdVisible()).toBe(true)
+      vi.advanceTimersByTime(2600)
+      expect(player.isOsdVisible()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -77,15 +77,24 @@
     el('playerSpinner').classList.add('hidden');
   }
 
-  function showOsd() {
+  function showOsd(delayMs) {
     el('playerOsd').classList.remove('osd-hidden');
     clearTimeout(state.osdTimer);
+    state.osdTimer = null;
     if (!state.paused) {
+      var ms = typeof delayMs === 'number' && delayMs > 0 ? delayMs : 4500;
       state.osdTimer = setTimeout(function () {
+        state.osdTimer = null;
         if (state.active && !state.paused) {
           el('playerOsd').classList.add('osd-hidden');
         }
-      }, 4500);
+      }, ms);
+    }
+  }
+
+  function ensureOsdAutoHide() {
+    if (state.active && !state.paused && !state.osdTimer && !el('playerOsd').classList.contains('osd-hidden')) {
+      showOsd(3000);
     }
   }
 
@@ -120,6 +129,7 @@
 
   function stopHardwareEngines() {
     clearTimeout(state.osdTimer);
+    state.osdTimer = null;
     clearTimeout(state.retryTimer);
     state.retryTimer = null;
     el('subBox').textContent = '';
@@ -248,6 +258,7 @@
         var relSecs = Math.floor((ms || 0) / 1000);
         state.positionSecs = state.usingHls ? (state.hlsStartSecs + relSecs) : relSecs;
         updateProgressUi();
+        ensureOsdAutoHide();
         syncProgress(false);
       },
       onsubtitlechange: function (_dur, text) {
@@ -399,6 +410,7 @@
       var rel = Math.floor(fv.currentTime || 0);
       state.positionSecs = state.usingHls ? (state.hlsStartSecs + rel) : rel;
       updateProgressUi();
+      ensureOsdAutoHide();
       syncProgress(false);
     };
     fv.onended = function () {
@@ -576,7 +588,6 @@
 
   function togglePause() {
     if (!state.active) return;
-    showOsd();
     if (state.usingAvplay && hasAvplay()) {
       try {
         if (state.paused) {
@@ -594,6 +605,8 @@
       else { fv.pause(); state.paused = true; syncProgress(true); }
     }
     el('osdToggle').textContent = state.paused ? '▶ Reprendre' : '⏸ Pause';
+    // Schedule auto-hide AFTER state.paused is updated so resuming clears the OSD bars
+    showOsd(state.paused ? undefined : 2500);
     notifyStateChange();
   }
 
