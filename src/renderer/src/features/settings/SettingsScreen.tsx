@@ -179,31 +179,17 @@ export function SettingsScreen({
   }, [loadLogs])
 
   const handleCopyLogs = useCallback(async () => {
-    const text = logs
-      .map((e) => `${new Date(e.tsMs).toISOString()} ${e.level.toUpperCase()} [${e.scope}] ${e.message}`)
-      .join('\n')
     try {
-      await navigator.clipboard.writeText(text)
-      setLogsMessage('Journal copié dans le presse-papiers.')
-      return
-    } catch {
-      // Fallback for Electron / unfocused clipboard permission errors
+      const { count } = unwrap(await api().logs.copy(300, logLevel))
+      setLogsMessage(
+        count > 1
+          ? `${count} entrées copiées dans le presse-papiers.`
+          : 'Journal copié dans le presse-papiers.'
+      )
+    } catch (err) {
+      setLogsMessage(describeError(err))
     }
-    try {
-      const ta = document.createElement('textarea')
-      ta.value = text
-      ta.style.position = 'fixed'
-      ta.style.top = '-9999px'
-      ta.style.opacity = '0'
-      document.body.appendChild(ta)
-      ta.select()
-      const ok = document.execCommand('copy')
-      ta.remove()
-      setLogsMessage(ok ? 'Journal copié dans le presse-papiers.' : 'Impossible de copier le journal.')
-    } catch {
-      setLogsMessage('Impossible de copier le journal.')
-    }
-  }, [logs])
+  }, [logLevel])
 
   const handleClearLogs = useCallback(async () => {
     try {
@@ -1647,7 +1633,12 @@ export function SettingsScreen({
           >
             Actualiser
           </Button>
-          <Button variant="ghost" size="sm" onClick={handleCopyLogs} disabled={logs.length === 0}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void handleCopyLogs()}
+            disabled={logsLoading || logs.length === 0}
+          >
             Copier
           </Button>
           <Button variant="ghost" size="sm" onClick={() => void api().logs.openFolder()}>

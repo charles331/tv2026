@@ -1314,7 +1314,6 @@
 
     if (window.TV2026Player.isActive()) {
       var osdWasVisible = window.TV2026Player.isOsdVisible();
-      window.TV2026Player.showOsd();
       if (k === 10009 || k === 27 || k === 413) { // Return / Escape / MediaStop
         e.preventDefault();
         window.TV2026Player.stop();
@@ -1337,13 +1336,21 @@
       }
       if (k === 412) { e.preventDefault(); window.TV2026Player.seekDelta(-30); return; } // Rewind
       if (k === 417) { e.preventDefault(); window.TV2026Player.seekDelta(30); return; } // FastForward
-      if (k === 403) { e.preventDefault(); window.TV2026Player.cycleAudio(); return; } // Red
-      if (k === 404) { e.preventDefault(); window.TV2026Player.cycleSubtitle(); return; } // Green
-      // When OSD was hidden, OK toggles pause (never accidentally clicks Stop!) and arrows just reveal OSD
+      if (k === 403) { e.preventDefault(); window.TV2026Player.showOsd(); window.TV2026Player.cycleAudio(); return; } // Red
+      if (k === 404) { e.preventDefault(); window.TV2026Player.showOsd(); window.TV2026Player.cycleSubtitle(); return; } // Green
+      // When OSD was hidden, OK toggles pause (never accidentally clicks Stop!) and arrows reveal OSD + refocus Play/Pause
       if (!osdWasVisible && (k === 13 || k === 37 || k === 38 || k === 39 || k === 40)) {
         e.preventDefault();
-        if (k === 13) window.TV2026Player.togglePause();
+        if (k === 13) {
+          window.TV2026Player.togglePause();
+        } else {
+          window.TV2026Player.showOsd();
+          if (el('osdToggle')) el('osdToggle').focus();
+        }
         return;
+      }
+      if (k === 13 || k === 37 || k === 38 || k === 39 || k === 40) {
+        window.TV2026Player.showOsd();
       }
     }
 
@@ -1358,7 +1365,11 @@
       }
       try {
         if (typeof window.tizen !== 'undefined' && window.tizen.application) {
-          window.tizen.application.getCurrentApplication().exit();
+          stopPcAutoReconnectLoop();
+          notifyRemoteOffline();
+          setTimeout(function () {
+            try { window.tizen.application.getCurrentApplication().exit(); } catch (_eExit) {}
+          }, 120);
         }
       } catch (_e) {}
       return;
@@ -1568,6 +1579,10 @@
     } else {
       resumeRemoteLinks();
     }
+  });
+  window.addEventListener('pagehide', function () {
+    stopPcAutoReconnectLoop();
+    notifyRemoteOffline();
   });
   window.addEventListener('pageshow', resumeRemoteLinks);
 

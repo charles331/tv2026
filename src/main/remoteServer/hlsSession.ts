@@ -191,7 +191,7 @@ export function buildFfmpegHlsArgs(opts: {
   if (!opts.live) {
     // Pace ALL VOD remux (local and remote) at 1.02x realtime after a 16s initial burst:
     // keeps startup instant, prevents 4K MKVs from flooding tmpfs/SSD, and stays well inside
-    // the 12-minute sliding window (HLS_VOD_LIST_SIZE = 180) even on 4-hour movies.
+    // the 24-minute sliding window (HLS_VOD_LIST_SIZE = 360) even on 4-hour movies with a 10-min pause.
     args.push('-readrate', '1.02', '-readrate_initial_burst', '16')
   }
 
@@ -265,7 +265,7 @@ export function buildFfmpegHlsArgs(opts: {
 }
 
 const HLS_TMP_PREFIX = 'tv2026-hls-'
-const HLS_VOD_LIST_SIZE = 180
+const HLS_VOD_LIST_SIZE = 360
 
 /** Best-effort startup sweep removing orphaned `tv2026-hls-*` temp dirs after an unclean exit. */
 export function cleanupOrphanHlsDirs(tmpRoot = tmpdir()): void {
@@ -644,7 +644,11 @@ export class HlsTranscodeManager {
       return
     }
 
-    cur.lastAccessAt = Date.now()
+    // For VOD, only actual segment fetches (not periodic `index.m3u8` polls while paused)
+    // refresh the idle timer so ffmpeg cleanly stops after HLS_IDLE_TIMEOUT_MS of pause.
+    if (cur.info.live || assetName !== 'index.m3u8') {
+      cur.lastAccessAt = Date.now()
+    }
     const filePath = join(cur.dir, assetName)
 
     if (assetName === 'index.m3u8') {

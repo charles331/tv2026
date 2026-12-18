@@ -1,8 +1,9 @@
 import { useState, type ReactElement } from 'react'
 import type { RemotePlaybackActivity } from '@shared/index'
 import { formatClock } from '../lib/format'
-import { api } from '../lib/ipc'
+import { api, unwrap } from '../lib/ipc'
 import { remoteActivityDeviceLabel, useRemoteServerStatus } from '../lib/remoteStatus'
+import { FocusButton } from './ui'
 
 /**
  * Slim live status strip displayed at the top of the PC app whenever at least
@@ -15,12 +16,15 @@ export function RemoteActivityBar(): ReactElement | null {
   if (!status?.running || activities.length === 0) return null
 
   return (
-    <div
-      role="status"
-      aria-live="polite"
+    <section
+      aria-label="Lectures distantes en cours"
       className="flex flex-wrap items-center gap-2 border-b border-white/10 bg-surface-raised/90 px-4 py-2 text-xs text-gray-200"
     >
-      <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+      <span
+        role="status"
+        aria-live="polite"
+        className="shrink-0 text-[11px] font-semibold uppercase tracking-wider text-gray-400"
+      >
         {activities.length > 1 ? 'Lectures en cours' : 'Lecture en cours'}
       </span>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -28,12 +32,13 @@ export function RemoteActivityBar(): ReactElement | null {
           <ActivityPill key={act.id} activity={act} />
         ))}
       </div>
-    </div>
+    </section>
   )
 }
 
 function ActivityPill({ activity }: { activity: RemotePlaybackActivity }): ReactElement {
   const [stopping, setStopping] = useState(false)
+  const [stopError, setStopError] = useState<string | null>(null)
   const paused = activity.state === 'paused'
   const deviceIcon = activity.device === 'samsung' ? '📺' : '📱'
   const deviceLabel = remoteActivityDeviceLabel(activity)
@@ -41,8 +46,11 @@ function ActivityPill({ activity }: { activity: RemotePlaybackActivity }): React
 
   const handleStop = async (): Promise<void> => {
     setStopping(true)
+    setStopError(null)
     try {
-      await api().remoteServer.stopActivity(activity.device)
+      unwrap(await api().remoteServer.stopActivity(activity.device))
+    } catch {
+      setStopError('Échec arrêt')
     } finally {
       setStopping(false)
     }
@@ -92,7 +100,8 @@ function ActivityPill({ activity }: { activity: RemotePlaybackActivity }): React
         </span>
       )}
       {clock && <span className="shrink-0 font-mono text-[11px] text-gray-400">{clock}</span>}
-      <button
+      {stopError && <span className="shrink-0 text-[10px] text-rose-300">{stopError}</span>}
+      <FocusButton
         type="button"
         onClick={() => void handleStop()}
         disabled={stopping}
@@ -100,7 +109,7 @@ function ActivityPill({ activity }: { activity: RemotePlaybackActivity }): React
         className="ml-1 shrink-0 rounded-full border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-200 transition hover:bg-rose-500/30 disabled:opacity-50"
       >
         {stopping ? 'Arrêt…' : '⏹ Arrêter'}
-      </button>
+      </FocusButton>
     </div>
   )
 }

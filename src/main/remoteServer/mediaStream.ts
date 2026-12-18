@@ -3,9 +3,11 @@
  * Bibliothèque files and proxied provider streams to external phone players
  * such as VLC for iOS / Android.
  */
+import { lookup } from 'dns/promises'
 import { createReadStream } from 'fs'
 import { stat } from 'fs/promises'
 import type { IncomingMessage, ServerResponse } from 'http'
+import { isIP } from 'net'
 import { extname } from 'path'
 import { scrubSecrets } from '../log/scrub'
 
@@ -248,13 +250,34 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
     if (mapped.includes(':')) return true
     return isPrivateOrLoopbackHost(mapped)
   }
-  if (/^127\./.test(h) || /^10\./.test(h) || /^169\.254\./.test(h) || /^192\.168\./.test(h)) {
+  if (
+    /^0\./.test(h) ||
+    /^127\./.test(h) ||
+    /^10\./.test(h) ||
+    /^169\.254\./.test(h) ||
+    /^192\.168\./.test(h)
+  ) {
     return true
   }
+  const m100 = /^100\.(\d{1,3})\./.exec(h)
+  if (m100 && Number(m100[1]) >= 64 && Number(m100[1]) <= 127) return true
   const m172 = /^172\.(\d{1,3})\./.exec(h)
   if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true
-  if (/^fc|^fd|^fe80/i.test(h)) return true
+  // fc00::/7 (ULA) and fe80::/10 (link-local: fe80..febf)
+  if (/^f[cd]/i.test(h) || /^fe[89ab][0-9a-f]/i.test(h)) return true
   return false
+}
+
+async function resolvesToPrivateHost(hostname: string): Promise<boolean> {
+  if (isPrivateOrLoopbackHost(hostname)) return true
+  const bare = hostname.replace(/^\[|\]$/g, '')
+  if (isIP(bare) !== 0) return false
+  try {
+    const records = await lookup(bare, { all: true, verbatim: true })
+    return records.some((r) => isPrivateOrLoopbackHost(r.address))
+  } catch {
+    return false
+  }
 }
 
 export async function fetchUpstreamSafe(
@@ -301,7 +324,7 @@ export async function fetchUpstreamSafe(
         if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
           throw new Error('Protocole de redirection interdit')
         }
-        if (!initialIsPrivate && isPrivateOrLoopbackHost(resolved.hostname)) {
+        if (!initialIsPrivate && (await resolvesToPrivateHost(resolved.hostname))) {
           throw new Error('Redirection vers une adresse locale refusée')
         }
         currentUrl = resolved.toString()

@@ -91,6 +91,7 @@ export const InvokeChannels = {
 
   // --- journal (lightweight app logs) ---
   LOGS_GET: 'logs:get',
+  LOGS_COPY: 'logs:copy', // copy formatted journal entries via Electron native clipboard
   LOGS_CLEAR: 'logs:clear',
   LOGS_OPEN_FOLDER: 'logs:openFolder', // reveal the on-disk log folder
   LOGS_WRITE: 'logs:write', // renderer append (global error handlers)

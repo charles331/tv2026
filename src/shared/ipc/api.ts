@@ -245,6 +245,8 @@ export interface RemindersApi {
 export interface LogsApi {
   /** Recent journal entries (newest kept when limit trims), optional level filter. */
   list(limit?: number, level?: LogLevel | 'all'): Promise<Result<LogEntry[]>>
+  /** Copy formatted journal entries to the OS clipboard via Electron's native clipboard. */
+  copy(limit?: number, level?: LogLevel | 'all'): Promise<Result<{ count: number }>>
   /** Clear the in-memory buffer + the on-disk file. */
   clear(): Promise<Result<{ ok: true }>>
   /** Reveal the on-disk log folder in the OS file manager. */

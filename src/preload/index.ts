@@ -314,6 +314,10 @@ const api: RendererApi = {
       invoke(InvokeChannels.LOGS_GET, { limit, level }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.LOGS_GET>>
       >,
+    copy: (limit, level) =>
+      invoke(InvokeChannels.LOGS_COPY, { limit, level }) as Promise<
+        Result<IpcResponse<typeof InvokeChannels.LOGS_COPY>>
+      >,
     clear: () =>
       invoke(InvokeChannels.LOGS_CLEAR) as Promise<
         Result<IpcResponse<typeof InvokeChannels.LOGS_CLEAR>>

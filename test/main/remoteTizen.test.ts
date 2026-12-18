@@ -2003,41 +2003,56 @@ describe('Remote playback activity tracking (PC "Qui regarde quoi")', () => {
       expect(player.isOsdVisible()).toBe(true)
       vi.advanceTimersByTime(2600)
       expect(player.isOsdVisible()).toBe(false)
+
+      // 4. Mid-playback network error while PAUSED must NOT auto-resume playback in empty room
+      const listener = mockAvplay.setListener.mock.calls[0]?.[0] as {
+        oncurrentplaytime: (ms: number) => void
+        onerror: (errType: string) => void
+      }
+      listener.oncurrentplaytime(2000)
+      player.pause()
+      expect(player.getState().state).toBe('paused')
+      const playCallsBeforeDrop = mockAvplay.play.mock.calls.length
+      listener.onerror('PLAYER_ERROR_CONNECTION_FAILED')
+      expect(player.getState().state).toBe('paused')
+      expect(mockAvplay.play.mock.calls.length).toBe(playCallsBeforeDrop)
+
+      // Pressing resume after a drop while paused reconnects cleanly
+      player.resume()
+      expect(player.getState().state).toBe('playing')
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('stops a paused Samsung TV playback from PC via stopRemoteActivity and releases the IPTV lock without false undefined/default release', async () => {
+  it('stops a paused Samsung TV playback from PC via stopRemoteActivity, ignores stale active polls, and releases the IPTV lock', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-tizen-stop-'))
     const lock = new ConnectionLock()
     const acquireSpy = vi.fn(() => lock.acquire('playback'))
     const releaseSpy = vi.fn((tok: Parameters<ConnectionLock['release']>[0]) => lock.release(tok))
     const srv = new RemoteServer(dir, '127.0.0.1')
-    srv.attach(
-      makeDeps({
-        getMasterConnectionId: () => 'default',
-        streamLock: {
-          current: () => lock.current(),
-          acquire: acquireSpy,
-          release: releaseSpy,
-          hasFreeSlot: () => !lock.isBusy()
-        }
-      })
-    )
-    await srv.configure({ enabled: true, port: 0 })
-    const initial = srv.getStatus()
-    const token = new URL(initial.pairUrl!).searchParams.get('t')!
-    const pinRes = await fetch(`${initial.baseUrl}/pair-pin`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin: initial.pairingPin, bearer: true })
-    })
-    const { sessionToken } = (await pinRes.json()) as { sessionToken: string }
-    const bearer = `Bearer ${sessionToken}`
-    void token
-
     try {
+      srv.attach(
+        makeDeps({
+          getMasterConnectionId: () => 'default',
+          streamLock: {
+            current: () => lock.current(),
+            acquire: acquireSpy,
+            release: releaseSpy,
+            hasFreeSlot: () => !lock.isBusy()
+          }
+        })
+      )
+      await srv.configure({ enabled: true, port: 0 })
+      const initial = srv.getStatus()
+      const pinRes = await fetch(`${initial.baseUrl}/pair-pin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: initial.pairingPin, bearer: true })
+      })
+      const { sessionToken } = (await pinRes.json()) as { sessionToken: string }
+      const bearer = `Bearer ${sessionToken}`
+
       // 1. Samsung TV reports paused remote playback (sourceId=undefined via telemetry)
       const poll1 = await fetch(`${initial.baseUrl}/api/tizen/poll`, {
         method: 'POST',
@@ -2071,14 +2086,50 @@ describe('Remote playback activity tracking (PC "Qui regarde quoi")', () => {
       expect(lock.isBusy()).toBe(false)
       expect(releaseSpy).toHaveBeenCalledTimes(1)
 
-      // 3. Next TV poll immediately receives the queued stop command
+      // 3. Stale in-flight telemetryOnly poll carrying active:true MUST NOT resurrect banner/lock
+      //    and MUST NOT consume the queued stop command!
+      const staleTelemetry = await fetch(`${initial.baseUrl}/api/tizen/poll`, {
+        method: 'POST',
+        headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          telemetryOnly: true,
+          player: {
+            active: true,
+            state: 'paused',
+            title: 'Ray Gunn (2026)',
+            live: false,
+            local: false,
+            positionSecs: 5146,
+            durationSecs: 7327
+          }
+        })
+      })
+      expect(staleTelemetry.status).toBe(200)
+      expect(srv.getStatus().activities).toHaveLength(0)
+      expect(lock.isBusy()).toBe(false)
+
+      // 4. Next real TV poll (even still carrying active:true before handling stop) receives stop
+      //    and still does NOT resurrect the banner or re-acquire the lock!
       const poll2 = await fetch(`${initial.baseUrl}/api/tizen/poll`, {
         method: 'POST',
         headers: { Authorization: bearer, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ waitMs: 0 })
+        body: JSON.stringify({
+          waitMs: 0,
+          player: {
+            active: true,
+            state: 'paused',
+            title: 'Ray Gunn (2026)',
+            live: false,
+            local: false,
+            positionSecs: 5146,
+            durationSecs: 7327
+          }
+        })
       })
       const p2 = (await poll2.json()) as { commands: Array<{ type: string; action?: string }> }
       expect(p2.commands).toEqual([{ type: 'player', action: 'stop' }])
+      expect(srv.getStatus().activities).toHaveLength(0)
+      expect(lock.isBusy()).toBe(false)
     } finally {
       await srv.stop()
       fs.rmSync(dir, { recursive: true, force: true })

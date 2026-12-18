@@ -20,7 +20,7 @@ import { setSystemKeepAwake } from '../player/keepAwake'
 import { isMpvRemoteKey } from '@shared/mpvRemoteKey'
 import { isTvMode, refreshTvMode } from '../app/tvMode'
 import { isAbsolute, join as pathJoin } from 'path'
-import { app, dialog, shell } from 'electron'
+import { app, clipboard, dialog, shell } from 'electron'
 import type { IpcHandlers } from '@shared/index'
 import {
   InvokeChannels,
@@ -1088,6 +1088,31 @@ export const handlers: IpcHandlers = {
       'invalid log level'
     )
     return ok(appLog.list({ limit, level: level as 'all' | 'info' | 'warn' | 'error' | undefined }))
+  },
+
+  [InvokeChannels.LOGS_COPY]: (req) => {
+    assert(req === undefined || isObject(req), 'request must be an object')
+    const limit = optionalNumber(req, 'limit')
+    const level = optionalString(req, 'level', 8)
+    assert(
+      level === undefined || level === 'all' || level === 'info' || level === 'warn' || level === 'error',
+      'invalid log level'
+    )
+    const entries = appLog.list({
+      limit,
+      level: level as 'all' | 'info' | 'warn' | 'error' | undefined
+    })
+    if (entries.length === 0) {
+      return err('INVALID_INPUT', 'Aucune entrée de journal à copier.')
+    }
+    const text = entries
+      .map(
+        (e) =>
+          `${new Date(e.tsMs).toISOString()} ${e.level.toUpperCase()} [${e.scope}] ${e.message}`
+      )
+      .join('\n')
+    clipboard.writeText(text)
+    return ok({ count: entries.length })
   },
 
   [InvokeChannels.LOGS_CLEAR]: () => {
