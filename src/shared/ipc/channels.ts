@@ -134,7 +134,8 @@ export const InvokeChannels = {
 
   // --- phone remote-control server (LAN) ---
   REMOTE_SERVER_STATUS: 'remoteServer:status',
-  REMOTE_SERVER_REGENERATE_TOKEN: 'remoteServer:regenerateToken'
+  REMOTE_SERVER_REGENERATE_TOKEN: 'remoteServer:regenerateToken',
+  REMOTE_SERVER_STOP_ACTIVITY: 'remoteServer:stopActivity'
 } as const
 
 /** One-way event channels (main -> renderer). */

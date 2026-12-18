@@ -284,10 +284,17 @@
       },
       onerror: function (errType) {
         if (!state.active || seq !== state.playSeq) return;
-        // Mid-playback network hiccup after video already played cleanly: retry Direct Play
-        // at current position instead of panicking into PC CPU transcoding!
-        if (!state.usingHls && state.hasPlayed && state.directRetryCount < 2) {
-          retryDirectPlayback(seq);
+        // Mid-playback network/CDN hiccup after video already played cleanly:
+        // Samsung TV hardware already proved it decodes this codec — keep retrying
+        // Direct Play with progressive backoff instead of dumping into CPU libx264 HLS!
+        if (!state.usingHls && state.hasPlayed) {
+          if (state.directRetryCount < 5) {
+            retryDirectPlayback(seq);
+            return;
+          }
+          hideSpinner();
+          if (state.onToast) state.onToast('Connexion IPTV interrompue (' + errType + ') — réessayez la lecture.');
+          stop();
           return;
         }
         if (state.directXtream) {
@@ -305,14 +312,14 @@
           stop();
           return;
         }
-        // Automatic fallback to PC HLS audio/video remux if Direct Play hits an unsupported codec
+        // Automatic fallback to PC HLS audio/video remux ONLY when initial open/decode fails
         if (!state.usingHls && !state.triedHlsFallback) {
           state.triedHlsFallback = true;
           if (state.onToast) state.onToast('Bascule automatique en conversion audio/vidéo PC…');
           void startHlsPlayback(state.positionSecs || 0);
           return;
         }
-        if (state.usingHls && state.hasPlayed && state.directRetryCount < 1) {
+        if (state.usingHls && state.hasPlayed && state.directRetryCount < 2) {
           state.directRetryCount++;
           state.smoothSince = 0;
           showSpinner('Reconnexion du flux…');
@@ -477,8 +484,13 @@
     state.directRetryCount++;
     state.smoothSince = 0;
     var resumeMs = state.live ? 0 : Math.max(0, Math.floor(state.positionSecs || 0)) * 1000;
+    var delays = [1500, 2500, 4000, 6000, 8000];
+    var delayMs = delays[Math.min(state.directRetryCount - 1, delays.length - 1)];
     stopHardwareEngines();
-    showSpinner('Reconnexion du flux (' + state.directRetryCount + '/2)…');
+    showSpinner('Micro-coupure réseau — reprise (' + state.directRetryCount + '/5)…');
+    if (state.directRetryCount === 1 && state.onToast) {
+      state.onToast('Micro-coupure du flux IPTV — reprise automatique…');
+    }
     state.retryTimer = setTimeout(function () {
       state.retryTimer = null;
       if (!state.active || seq !== state.playSeq) return;
@@ -494,16 +506,15 @@
         })
         .catch(function () {
           if (!state.active || seq !== state.playSeq) return;
-          if (!state.triedHlsFallback) {
-            state.triedHlsFallback = true;
-            void startHlsPlayback(state.positionSecs || 0);
+          if (state.directRetryCount < 5) {
+            retryDirectPlayback(seq);
           } else {
             hideSpinner();
             if (state.onToast) state.onToast('Connexion perdue avec le serveur.');
             stop();
           }
         });
-    }, 1500);
+    }, delayMs);
   }
 
   async function play(payload, opts) {
@@ -707,11 +718,17 @@
     if (state.onClose) state.onClose();
   }
 
-  // Release TV hardware decoder and PC HLS/provider lock immediately when user leaves app (Home / HDMI switch)
+  // Release TV hardware decoder and PC HLS/provider lock immediately when user leaves app (Home / HDMI switch / standby)
   document.addEventListener('visibilitychange', function () {
     if (document.hidden && state.active) {
       stop();
     }
+  });
+  window.addEventListener('pagehide', function () {
+    if (state.active) stop();
+  });
+  window.addEventListener('beforeunload', function () {
+    if (state.active) stop();
   });
 
   el('osdToggle').onclick = togglePause;

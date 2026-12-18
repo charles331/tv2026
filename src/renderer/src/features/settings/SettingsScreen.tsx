@@ -185,6 +185,21 @@ export function SettingsScreen({
     try {
       await navigator.clipboard.writeText(text)
       setLogsMessage('Journal copié dans le presse-papiers.')
+      return
+    } catch {
+      // Fallback for Electron / unfocused clipboard permission errors
+    }
+    try {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.top = '-9999px'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      const ok = document.execCommand('copy')
+      ta.remove()
+      setLogsMessage(ok ? 'Journal copié dans le presse-papiers.' : 'Impossible de copier le journal.')
     } catch {
       setLogsMessage('Impossible de copier le journal.')
     }

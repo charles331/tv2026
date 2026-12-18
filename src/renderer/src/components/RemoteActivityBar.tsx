@@ -1,6 +1,7 @@
-import type { ReactElement } from 'react'
+import { useState, type ReactElement } from 'react'
 import type { RemotePlaybackActivity } from '@shared/index'
 import { formatClock } from '../lib/format'
+import { api } from '../lib/ipc'
 import { remoteActivityDeviceLabel, useRemoteServerStatus } from '../lib/remoteStatus'
 
 /**
@@ -32,10 +33,20 @@ export function RemoteActivityBar(): ReactElement | null {
 }
 
 function ActivityPill({ activity }: { activity: RemotePlaybackActivity }): ReactElement {
+  const [stopping, setStopping] = useState(false)
   const paused = activity.state === 'paused'
   const deviceIcon = activity.device === 'samsung' ? '📺' : '📱'
   const deviceLabel = remoteActivityDeviceLabel(activity)
   const clock = formatActivityClock(activity)
+
+  const handleStop = async (): Promise<void> => {
+    setStopping(true)
+    try {
+      await api().remoteServer.stopActivity(activity.device)
+    } finally {
+      setStopping(false)
+    }
+  }
 
   return (
     <div
@@ -81,6 +92,15 @@ function ActivityPill({ activity }: { activity: RemotePlaybackActivity }): React
         </span>
       )}
       {clock && <span className="shrink-0 font-mono text-[11px] text-gray-400">{clock}</span>}
+      <button
+        type="button"
+        onClick={() => void handleStop()}
+        disabled={stopping}
+        title={`Arrêter la lecture sur ${deviceLabel} et libérer la connexion`}
+        className="ml-1 shrink-0 rounded-full border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-200 transition hover:bg-rose-500/30 disabled:opacity-50"
+      >
+        {stopping ? 'Arrêt…' : '⏹ Arrêter'}
+      </button>
     </div>
   )
 }

@@ -250,6 +250,10 @@ export interface IpcContract {
   // phone remote-control server
   [InvokeChannels.REMOTE_SERVER_STATUS]: { request: void; response: RemoteServerStatus }
   [InvokeChannels.REMOTE_SERVER_REGENERATE_TOKEN]: { request: void; response: RemoteServerStatus }
+  [InvokeChannels.REMOTE_SERVER_STOP_ACTIVITY]: {
+    request: { device: 'samsung' | 'phone' | 'all' }
+    response: RemoteServerStatus
+  }
 }
 
 /** Map of event channel -> payload pushed from main to renderer. */

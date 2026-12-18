@@ -1455,7 +1455,15 @@ export const handlers: IpcHandlers = {
 
   // ---------------- phone remote-control server (LAN) ----------------
   [InvokeChannels.REMOTE_SERVER_STATUS]: () => ok(remoteServer.getStatus()),
-  [InvokeChannels.REMOTE_SERVER_REGENERATE_TOKEN]: () => ok(remoteServer.regenerateToken())
+  [InvokeChannels.REMOTE_SERVER_REGENERATE_TOKEN]: () => ok(remoteServer.regenerateToken()),
+  [InvokeChannels.REMOTE_SERVER_STOP_ACTIVITY]: (req) => {
+    assert(
+      isObject(req) &&
+        (req.device === 'samsung' || req.device === 'phone' || req.device === 'all'),
+      'invalid remote device'
+    )
+    return ok(remoteServer.stopRemoteActivity(req.device))
+  }
 }
 
 let inFlightLibraryScan: Promise<LibraryRefreshResult> | null = null

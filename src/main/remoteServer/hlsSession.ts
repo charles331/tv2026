@@ -30,7 +30,7 @@ import { serveLocalMediaFile } from './mediaStream'
 
 const HLS_SEGMENT_SECS = 4
 const HLS_STARTUP_TIMEOUT_MS = 18_000
-const HLS_IDLE_TIMEOUT_MS = 90_000
+const HLS_IDLE_TIMEOUT_MS = 600_000
 const HLS_REAP_INTERVAL_MS = 15_000
 const FFPROBE_TIMEOUT_MS = 6_000
 const MEDIA_CSP = "default-src 'none'; sandbox"

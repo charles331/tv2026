@@ -1937,6 +1937,7 @@ describe('Remote playback activity tracking (PC "Qui regarde quoi")', () => {
       }
 
       const sandboxWindow: Record<string, unknown> = {
+        addEventListener: vi.fn(),
         webapis: { avplay: mockAvplay },
         TV2026Api: {
           post: vi.fn(async (url: string) => {
@@ -2004,6 +2005,83 @@ describe('Remote playback activity tracking (PC "Qui regarde quoi")', () => {
       expect(player.isOsdVisible()).toBe(false)
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  it('stops a paused Samsung TV playback from PC via stopRemoteActivity and releases the IPTV lock without false undefined/default release', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-tizen-stop-'))
+    const lock = new ConnectionLock()
+    const acquireSpy = vi.fn(() => lock.acquire('playback'))
+    const releaseSpy = vi.fn((tok: Parameters<ConnectionLock['release']>[0]) => lock.release(tok))
+    const srv = new RemoteServer(dir, '127.0.0.1')
+    srv.attach(
+      makeDeps({
+        getMasterConnectionId: () => 'default',
+        streamLock: {
+          current: () => lock.current(),
+          acquire: acquireSpy,
+          release: releaseSpy,
+          hasFreeSlot: () => !lock.isBusy()
+        }
+      })
+    )
+    await srv.configure({ enabled: true, port: 0 })
+    const initial = srv.getStatus()
+    const token = new URL(initial.pairUrl!).searchParams.get('t')!
+    const pinRes = await fetch(`${initial.baseUrl}/pair-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: initial.pairingPin, bearer: true })
+    })
+    const { sessionToken } = (await pinRes.json()) as { sessionToken: string }
+    const bearer = `Bearer ${sessionToken}`
+    void token
+
+    try {
+      // 1. Samsung TV reports paused remote playback (sourceId=undefined via telemetry)
+      const poll1 = await fetch(`${initial.baseUrl}/api/tizen/poll`, {
+        method: 'POST',
+        headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          waitMs: 0,
+          player: {
+            active: true,
+            state: 'paused',
+            title: 'Ray Gunn (2026)',
+            live: false,
+            local: false,
+            positionSecs: 5146,
+            durationSecs: 7327
+          }
+        })
+      })
+      expect(poll1.status).toBe(200)
+      expect(srv.getStatus().activities).toHaveLength(1)
+      expect(srv.getStatus().activities[0]).toMatchObject({
+        device: 'samsung',
+        title: 'Ray Gunn (2026)',
+        state: 'paused'
+      })
+      expect(lock.isBusy()).toBe(true)
+      expect(releaseSpy).not.toHaveBeenCalled()
+
+      // 2. User clicks "⏹ Arrêter" on the PC RemoteActivityBar
+      const afterStop = srv.stopRemoteActivity('samsung')
+      expect(afterStop.activities).toHaveLength(0)
+      expect(lock.isBusy()).toBe(false)
+      expect(releaseSpy).toHaveBeenCalledTimes(1)
+
+      // 3. Next TV poll immediately receives the queued stop command
+      const poll2 = await fetch(`${initial.baseUrl}/api/tizen/poll`, {
+        method: 'POST',
+        headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ waitMs: 0 })
+      })
+      const p2 = (await poll2.json()) as { commands: Array<{ type: string; action?: string }> }
+      expect(p2.commands).toEqual([{ type: 'player', action: 'stop' }])
+    } finally {
+      await srv.stop()
+      fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 })

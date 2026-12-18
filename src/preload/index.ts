@@ -470,6 +470,10 @@ const api: RendererApi = {
       invoke(InvokeChannels.REMOTE_SERVER_REGENERATE_TOKEN) as Promise<
         Result<IpcResponse<typeof InvokeChannels.REMOTE_SERVER_REGENERATE_TOKEN>>
       >,
+    stopActivity: (device) =>
+      invoke(InvokeChannels.REMOTE_SERVER_STOP_ACTIVITY, { device }) as Promise<
+        Result<IpcResponse<typeof InvokeChannels.REMOTE_SERVER_STOP_ACTIVITY>>
+      >,
     onStatus: (cb) => subscribe(EventChannels.REMOTE_SERVER_STATUS, cb),
     onNav: (cb) => subscribe(EventChannels.REMOTE_WEB_NAV, cb),
     onSearch: (cb) => subscribe(EventChannels.REMOTE_WEB_SEARCH, cb),

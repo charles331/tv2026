@@ -674,6 +674,58 @@ export class RemoteServer {
     })
   }
 
+  /** Stop an active/paused remote playback (Samsung TV, phone, or all) from the PC UI. */
+  stopRemoteActivity(device: 'samsung' | 'phone' | 'all'): RemoteServerStatus {
+    const stopSamsung = device === 'samsung' || device === 'all'
+    const stopPhone = device === 'phone' || device === 'all'
+
+    if (stopSamsung) {
+      if (this.isTizenOnline()) {
+        this.enqueueTizenCommand({ type: 'player', action: 'stop' })
+      }
+      this.tizenPlayer = { ...IDLE_TIZEN_PLAYER }
+      this.lastTizenPayload = null
+      this.clearTizenReservation()
+      setSystemKeepAwake('tizen-playback', false)
+      for (const [key, entry] of this.activeMediaEntries) {
+        if (entry.client === 'tizen') {
+          if (entry.graceTimer) clearTimeout(entry.graceTimer)
+          this.activeMediaEntries.delete(key)
+        }
+      }
+      const hls = this.hlsManager.getActiveSession()
+      if (hls?.client === 'tizen') {
+        this.stopAllHls(false)
+      }
+      this.broadcastTizenIfChanged()
+      this.deps?.log('info', 'Lecture distante sur la TV Samsung arrêtée depuis le PC')
+    }
+
+    if (stopPhone) {
+      const hls = this.hlsManager.getActiveSession()
+      if (hls && hls.client !== 'tizen') {
+        this.stopAllHls(false)
+      }
+      for (const [key, entry] of this.activeMediaEntries) {
+        if (entry.client === 'phone') {
+          if (entry.graceTimer) clearTimeout(entry.graceTimer)
+          this.activeMediaEntries.delete(key)
+        }
+      }
+      this.deps?.log('info', 'Lecture distante sur le téléphone arrêtée depuis le PC')
+    }
+
+    // Abort proxied upstream sockets & release remote lock when no remote stream remains.
+    if (device === 'all' || this.activeMediaEntries.size === 0) {
+      this.abortAllProxies(false)
+    }
+    if (!this.needsRemoteLock()) {
+      this.forceReleaseRemoteLock()
+    }
+    this.emitStatus()
+    return this.getStatus()
+  }
+
   /** Rotate pairing secret, immediately revoking all paired phones. */
   regenerateToken(): RemoteServerStatus {
     this.tokenStore.regenerate()
@@ -1075,6 +1127,7 @@ export class RemoteServer {
     this.hlsDurationSecs = null
     setSystemKeepAwake('remote-media', false)
     setSystemKeepAwake('remote-hls', false)
+    setSystemKeepAwake('tizen-playback', false)
     const srv = this.server
     this.server = null
     if (srv) {
@@ -1104,6 +1157,7 @@ export class RemoteServer {
     this.hlsDurationSecs = null
     setSystemKeepAwake('remote-media', false)
     setSystemKeepAwake('remote-hls', false)
+    setSystemKeepAwake('tizen-playback', false)
     const srv = this.server
     this.server = null
     if (!srv) return
@@ -1185,6 +1239,7 @@ export class RemoteServer {
       this.tizenPlayer = this.parseTizenPlayer(rawPlayer)
       if (!this.tizenPlayer.active) this.lastTizenPayload = null
     }
+    setSystemKeepAwake('tizen-playback', Boolean(this.tizenPlayer.active))
     if (this.tizenOfflineTimer) clearTimeout(this.tizenOfflineTimer)
     this.tizenOfflineTimer = setTimeout(() => {
       this.tizenOfflineTimer = null
@@ -1192,6 +1247,7 @@ export class RemoteServer {
         this.tizenPlayer = { ...IDLE_TIZEN_PLAYER }
         this.tizenCommands = []
         this.clearTizenReservation()
+        setSystemKeepAwake('tizen-playback', false)
         this.scheduleRemoteLockRelease(0)
         this.broadcastTizenIfChanged()
       }
@@ -1211,6 +1267,7 @@ export class RemoteServer {
     this.lastTizenPayload = null
     this.tizenCommands = []
     this.clearTizenReservation()
+    setSystemKeepAwake('tizen-playback', false)
     this.scheduleRemoteLockRelease(0)
     this.resolveTizenWaiter([])
     this.broadcastTizenIfChanged()
@@ -1227,6 +1284,7 @@ export class RemoteServer {
     this.lastTizenPayload = null
     this.tizenCommands = []
     this.lastTizenSnapshot = ''
+    setSystemKeepAwake('tizen-playback', false)
   }
 
   private drainTizenCommands(): TizenTvCommand[] {
@@ -3526,16 +3584,24 @@ export class RemoteServer {
     return false
   }
 
+  private normalizeLockSourceId(deps: RemoteServerDeps, sourceId?: string): string {
+    return sourceId || deps.getMasterConnectionId?.() || 'default'
+  }
+
   private async acquireRemoteLock(deps: RemoteServerDeps, sourceId?: string): Promise<number> {
-    if (this.isExternalPlaybackBusy(deps, sourceId)) {
+    const normSid = this.normalizeLockSourceId(deps, sourceId)
+    if (this.isExternalPlaybackBusy(deps, normSid)) {
       throw { status: 409, message: TV_BUSY_MSG } satisfies HttpError
     }
     if (this.remoteLockReleaseTimer) {
       clearTimeout(this.remoteLockReleaseTimer)
       this.remoteLockReleaseTimer = null
     }
-    // Switching remote playback to a different IPTV connection: release old source's lock first.
-    if (this.remoteLockToken && this.remoteLockSourceId !== sourceId) {
+    // Switching remote playback to a genuinely different IPTV connection: release old source's lock first.
+    if (
+      this.remoteLockToken &&
+      this.normalizeLockSourceId(deps, this.remoteLockSourceId) !== normSid
+    ) {
       const oldTok = this.remoteLockToken
       const oldSid = this.remoteLockSourceId
       this.remoteLockToken = null
@@ -3561,11 +3627,11 @@ export class RemoteServer {
         resolveWait?.(null)
       }
       const rawAcquire = lock
-        .acquire(sourceId)
+        .acquire(normSid)
         .then(
           (tok) => {
             if (timedOut || gen !== this.remoteLockGeneration) {
-              lock.release(tok, sourceId)
+              lock.release(tok, normSid)
               return null
             }
             return tok
@@ -3590,10 +3656,10 @@ export class RemoteServer {
         .then((tok) => {
           if (tok && gen === this.remoteLockGeneration) {
             this.remoteLockToken = tok
-            this.remoteLockSourceId = sourceId
+            this.remoteLockSourceId = normSid
             return tok
           }
-          if (tok) lock.release(tok, sourceId)
+          if (tok) lock.release(tok, normSid)
           return null
         })
         .finally(() => {
