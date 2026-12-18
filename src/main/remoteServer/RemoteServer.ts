@@ -74,6 +74,7 @@ import { HlsTranscodeManager, needsTizenAudioTranscode, probeLocalMedia } from '
 import { loadTizenOtaBundle, signTizenOtaBundle } from './tizenBundle'
 import { APPLE_TOUCH_ICON_180_PNG, PWA_ICON_512_PNG } from './iconPng'
 import { proxyUpstreamMedia, safeUrlMediaFilename, serveLocalMediaFile } from './mediaStream'
+import { VodBufferManager } from './vodBuffer'
 import { renderMobileAppHtml, renderUnpairedHtml } from './mobileAppHtml'
 import { pickLanUrls } from './network'
 import { renderQrSvg } from './qrSvg'
@@ -581,6 +582,8 @@ export class RemoteServer {
 
   /** On-demand ffmpeg HLS session manager (built-in iPhone Safari / Tizen fallback player). */
   private hlsManager: HlsTranscodeManager
+  /** Disk-backed read-ahead buffer for remote VOD streaming (Samsung TV / VLC). */
+  private vodBuffer: VodBufferManager
   private hlsMediaKey: string | null = null
   private hlsPositionSecs: number | null = null
   private hlsDurationSecs: number | null = null
@@ -625,6 +628,13 @@ export class RemoteServer {
           this.emitStatusIfChanged()
         }
       })
+    this.vodBuffer = new VodBufferManager({
+      log: (level, message) => this.deps?.log(level, message),
+      isClientStillActive: () => Boolean(this.isTizenOnline() && this.tizenPlayer.active),
+      onIdleReap: () => {
+        this.scheduleRemoteLockRelease(0)
+      }
+    })
   }
 
   private enqueueOp<T>(fn: () => Promise<T>): Promise<T> {
@@ -763,7 +773,11 @@ export class RemoteServer {
         st.state === 'playing' ||
         st.state === 'paused')
     ) {
-      if (this.activeProxyAborts.size > 0 || this.proxyActiveStreams > 0) {
+      if (
+        this.activeProxyAborts.size > 0 ||
+        this.proxyActiveStreams > 0 ||
+        this.vodBuffer.hasActiveSession()
+      ) {
         this.abortAllProxies(false)
       }
       // Only stop remote HLS sessions on TV stream start — local Bibliothèque HLS uses 0 provider connection!
@@ -1119,6 +1133,7 @@ export class RemoteServer {
     this.resetTizenBridge()
     this.abortAllProxies(false)
     this.hlsManager.disposeForShutdown()
+    this.vodBuffer.disposeForShutdown()
     this.forceReleaseRemoteLock()
     this.activeMediaRequests.clear()
     this.clearMediaEntries('all', true)
@@ -3467,16 +3482,21 @@ export class RemoteServer {
     if (this.tizenPlayer.active && this.tizenPlayer.local) {
       // Confirmed local file playback: release any startup reservation immediately.
       this.clearTizenReservation()
+      this.vodBuffer.stopAll()
       this.scheduleRemoteLockRelease(0)
       return
     }
-    // TV became idle (stopped or finished episode): release after short grace unless still needed.
+    // TV became idle (stopped or finished episode): stop background VOD read-ahead and release lock.
+    if (this.vodBuffer.hasActiveSession() && this.proxyActiveStreams === 0) {
+      this.vodBuffer.stopAll()
+    }
     if (this.remoteLockToken && !this.needsRemoteLock()) {
       this.scheduleRemoteLockRelease(TIZEN_STOP_GRACE_MS)
     }
   }
 
   private abortAllProxies(releaseLock = true): void {
+    this.vodBuffer.stopAll()
     for (const ctrl of this.activeProxyAborts) {
       try {
         ctrl.abort()
@@ -3846,6 +3866,9 @@ export class RemoteServer {
     if (this.hlsManager.hasActiveRemoteSession()) {
       this.stopAllHls(false)
     }
+    if (desc.remote.kind === 'live' && this.vodBuffer.hasActiveSession()) {
+      this.vodBuffer.stopAll()
+    }
 
     let leaseGen: number
     try {
@@ -3874,15 +3897,32 @@ export class RemoteServer {
         sendJson(res, 502, { error: 'Flux indisponible auprès du fournisseur.' })
         return
       }
-      await proxyUpstreamMedia(req, res, {
-        url: target.url,
-        userAgent: target.userAgent,
-        referrer: target.referrer,
-        fallbackExt: desc.ext,
-        allowRange: desc.remote.kind !== 'live',
-        abortController,
-        onErrorLog: (msg) => deps.log('warn', `Télécommande /media proxy : ${msg}`)
-      })
+      const vodBuffered =
+        mediaClient === 'tizen' && desc.remote.kind !== 'live'
+          ? await this.vodBuffer.tryServe(
+              {
+                key: `${desc.sourceId ?? 'default'}:${desc.remote.kind}:${desc.remote.streamId}`,
+                url: target.url,
+                userAgent: target.userAgent,
+                referrer: target.referrer,
+                fallbackExt: desc.ext,
+                title: desc.title
+              },
+              req,
+              res
+            )
+          : false
+      if (!vodBuffered) {
+        await proxyUpstreamMedia(req, res, {
+          url: target.url,
+          userAgent: target.userAgent,
+          referrer: target.referrer,
+          fallbackExt: desc.ext,
+          allowRange: desc.remote.kind !== 'live',
+          abortController,
+          onErrorLog: (msg) => deps.log('warn', `Télécommande /media proxy : ${msg}`)
+        })
+      }
     } finally {
       if (activityKey) this.endMediaActivity(activityKey)
       this.activeProxyAborts.delete(abortController)

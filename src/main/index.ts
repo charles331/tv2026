@@ -49,6 +49,7 @@ import {
   refreshTvMode
 } from './app/tvMode'
 import { cleanupOrphanHlsDirs } from './remoteServer/hlsSession'
+import { cleanupOrphanVodBufferDirs } from './remoteServer/vodBuffer'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -263,8 +264,9 @@ if (!gotLock) {
     // Deny all web permissions by default (camera, mic, geolocation, notifications via web API, etc.).
     session.defaultSession.setPermissionRequestHandler((_wc, _perm, callback) => callback(false))
     session.defaultSession.setPermissionCheckHandler(() => false)
-    // Remove any orphaned HLS remux directories left behind by an unclean previous exit.
+    // Remove any orphaned HLS / VOD buffer temp directories left behind by an unclean previous exit.
     cleanupOrphanHlsDirs()
+    cleanupOrphanVodBufferDirs()
 
     electronApp.setAppUserModelId('io.github.charles331.tv2026')
 

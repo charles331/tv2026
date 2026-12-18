@@ -257,7 +257,7 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
   return false
 }
 
-async function fetchUpstreamSafe(
+export async function fetchUpstreamSafe(
   initialUrl: string,
   method: string,
   headers: Record<string, string>,
