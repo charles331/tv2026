@@ -54,7 +54,13 @@ function foldUpdateEvent(
 }
 
 /** Settings tabs: label shown in the tab bar + the header hint for that page. */
-type SettingsTab = 'connexion' | 'catalogues' | 'telechargements' | 'application' | 'journal'
+type SettingsTab =
+  | 'connexion'
+  | 'catalogues'
+  | 'telechargements'
+  | 'telecommande'
+  | 'application'
+  | 'journal'
 /** Block sizes offered, in MiB (mirrors BLOCK_SIZE_CHOICES in the main process). */
 /** Nouveautés: versions shown before « Afficher les versions précédentes ». */
 const RECENT_VERSIONS = 3
@@ -74,9 +80,13 @@ const SETTINGS_TABS: Record<SettingsTab, { label: string; hint: string }> = {
     label: 'Téléchargements',
     hint: 'Dossier de destination, rappels et enregistrements programmés.'
   },
+  telecommande: {
+    label: 'Télécommande',
+    hint: 'Télécommande téléphone (iPhone / Android), TV Samsung, QR code et test des touches.'
+  },
   application: {
     label: 'Application',
-    hint: 'Version, mises à jour et nouveautés.'
+    hint: 'Mises à jour, nouveautés, mode TV et démarrage Windows.'
   },
   journal: {
     label: 'Journal',
@@ -1364,73 +1374,29 @@ export function SettingsScreen({
       </section>
       )}
 
-      {/* Nouveautés (changelog) */}
-      {tab === 'application' && (
-        <section className="rounded-xl border border-white/10 bg-surface-raised p-5">
-          <h2 className="text-base font-medium text-gray-100">Télécommande</h2>
-          <p className="mt-1 text-sm text-gray-400">
-            Vérifiez ce que chaque touche de votre télécommande envoie et si l’application la
-            reconnaît (flèches, OK, Retour).
-          </p>
-          <label className="mt-4 flex cursor-pointer items-start gap-3">
-            <FocusCheckbox
-              className="mt-0.5 h-4 w-4 accent-accent"
-              checked={settings?.tvMode ?? false}
-              onChange={(e) => void handleToggleTvMode(e.target.checked)}
-            />
-            <span className="text-sm text-gray-300">
-              <span className="font-medium text-gray-100">Mode TV</span> — plein écran, textes
-              plus grands, vidéo plein écran pilotée à la télécommande. Le raccourci du mini PC
-              peut aussi le forcer avec l’option <code>--tv</code>.
-            </span>
-          </label>
-          {loginItem !== null && (
-            <>
-              <label className="mt-3 flex cursor-pointer items-start gap-3">
-                <FocusCheckbox
-                  className="mt-0.5 h-4 w-4 accent-accent"
-                  checked={loginItem}
-                  onChange={(e) => void handleToggleLoginItem(e.target.checked)}
-                />
-                <span className="text-sm text-gray-300">
-                  Lancer TV2026 automatiquement au démarrage de Windows.
-                </span>
-              </label>
-              {loginItem && (
-                <label className="mt-2 ml-7 flex cursor-pointer items-start gap-3">
-                  <FocusCheckbox
-                    className="mt-0.5 h-4 w-4 accent-accent"
-                    checked={settings?.startInBackground ?? false}
-                    onChange={(e) =>
-                      void api()
-                        .settings.set({ startInBackground: e.target.checked })
-                        .then((r) => {
-                          if (r.ok) setSettings(r.data)
-                        })
-                    }
-                  />
-                  <span className="text-xs text-gray-400">
-                    Démarrer discrètement en arrière-plan (zone de notification,{' '}
-                    <code>--background</code>) au lieu d’ouvrir en plein écran TV (<code>--tv</code>
-                    ).
-                  </span>
-                </label>
-              )}
-            </>
-          )}
-          <Button className="mt-4" onClick={() => setTesterOpen(true)}>
-            Tester la télécommande
-          </Button>
-          {testerOpen && <RemoteTester onClose={() => setTesterOpen(false)} />}
-        </section>
+      {/* Télécommande (téléphone, TV Samsung & testeur de touches) */}
+      {tab === 'telecommande' && (
+        <>
+          <PhoneRemoteCard settings={settings} onSettingsUpdated={setSettings} />
+          <section className="rounded-xl border border-white/10 bg-surface-raised p-5">
+            <h2 className="text-base font-medium text-gray-100">Télécommande physique / PC</h2>
+            <p className="mt-1 text-sm text-gray-400">
+              Vérifiez ce que chaque touche de votre télécommande envoie et si l’application la
+              reconnaît (flèches, OK, Retour).
+            </p>
+            <Button className="mt-4" onClick={() => setTesterOpen(true)}>
+              Tester la télécommande
+            </Button>
+            {testerOpen && <RemoteTester onClose={() => setTesterOpen(false)} />}
+          </section>
+        </>
       )}
-      {tab === 'application' && (
-        <PhoneRemoteCard settings={settings} onSettingsUpdated={setSettings} />
-      )}
+
+      {/* Application : mises à jour & nouveautés d'abord, puis mode TV / démarrage */}
       {tab === 'application' && (
       <section className="rounded-xl border border-white/10 bg-surface-raised p-5">
         <div className="flex items-center gap-3">
-          <h2 className="text-base font-medium text-gray-100">Nouveautés</h2>
+          <h2 className="text-base font-medium text-gray-100">Mises à jour &amp; Nouveautés</h2>
           {appVersion && <Badge tone="neutral">Version {appVersion}</Badge>}
           <Button
             className="ml-auto"
@@ -1545,6 +1511,58 @@ export function SettingsScreen({
           </Button>
         )}
       </section>
+      )}
+
+      {tab === 'application' && (
+        <section className="rounded-xl border border-white/10 bg-surface-raised p-5">
+          <h2 className="text-base font-medium text-gray-100">Affichage &amp; Démarrage</h2>
+          <label className="mt-4 flex cursor-pointer items-start gap-3">
+            <FocusCheckbox
+              className="mt-0.5 h-4 w-4 accent-accent"
+              checked={settings?.tvMode ?? false}
+              onChange={(e) => void handleToggleTvMode(e.target.checked)}
+            />
+            <span className="text-sm text-gray-300">
+              <span className="font-medium text-gray-100">Mode TV</span> — plein écran, textes
+              plus grands, vidéo plein écran pilotée à la télécommande. Le raccourci du mini PC
+              peut aussi le forcer avec l’option <code>--tv</code>.
+            </span>
+          </label>
+          {loginItem !== null && (
+            <>
+              <label className="mt-3 flex cursor-pointer items-start gap-3">
+                <FocusCheckbox
+                  className="mt-0.5 h-4 w-4 accent-accent"
+                  checked={loginItem}
+                  onChange={(e) => void handleToggleLoginItem(e.target.checked)}
+                />
+                <span className="text-sm text-gray-300">
+                  Lancer TV2026 automatiquement au démarrage de Windows.
+                </span>
+              </label>
+              {loginItem && (
+                <label className="mt-2 ml-7 flex cursor-pointer items-start gap-3">
+                  <FocusCheckbox
+                    className="mt-0.5 h-4 w-4 accent-accent"
+                    checked={settings?.startInBackground ?? false}
+                    onChange={(e) =>
+                      void api()
+                        .settings.set({ startInBackground: e.target.checked })
+                        .then((r) => {
+                          if (r.ok) setSettings(r.data)
+                        })
+                    }
+                  />
+                  <span className="text-xs text-gray-400">
+                    Démarrer discrètement en arrière-plan (zone de notification,{' '}
+                    <code>--background</code>) au lieu d’ouvrir en plein écran TV (<code>--tv</code>
+                    ).
+                  </span>
+                </label>
+              )}
+            </>
+          )}
+        </section>
       )}
 
       {/* Mentions légales & Confidentialité */}

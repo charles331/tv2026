@@ -63,7 +63,9 @@ export function useFocusItem<E extends HTMLElement = HTMLElement>(opts: FocusIte
     },
     onArrowPress: (dir) => optsRef.current.onArrow?.(asDirection(dir)) ?? true,
     onFocus: () => {
-      ref.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      if (document.documentElement.dataset.input === 'keys') {
+        ref.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      }
       optsRef.current.onFocus?.()
     }
   })
