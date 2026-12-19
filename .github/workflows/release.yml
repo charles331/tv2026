@@ -103,7 +103,7 @@ jobs:
           Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg-extract -Force
           $ffmpegExe = Get-ChildItem -Path ffmpeg-extract -Recurse -Filter ffmpeg.exe | Select-Object -First 1
           $ffprobeExe = Get-ChildItem -Path ffmpeg-extract -Recurse -Filter ffprobe.exe | Select-Object -First 1
-          if (-not $ffmpegExe -or -not $ffprobeExe) { throw 'ffmpeg.exe ou ffprobe.exe introuvable dans l’archive' }
+          if (-not $ffmpegExe -or -not $ffprobeExe) { throw "ffmpeg.exe ou ffprobe.exe introuvable dans l'archive" }
           Copy-Item $ffmpegExe.FullName -Destination resources/bin/win/ffmpeg.exe -Force
           Copy-Item $ffprobeExe.FullName -Destination resources/bin/win/ffprobe.exe -Force
           $ffLic = Get-ChildItem -Path ffmpeg-extract -Recurse -Include LICENSE,LICENSE.txt | Select-Object -First 1
