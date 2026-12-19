@@ -629,7 +629,7 @@ function AppShell(): ReactElement {
   }
 
   return (
-    <div className="flex h-full flex-col bg-surface text-gray-100">
+    <div className="flex h-full flex-col overflow-hidden bg-surface text-gray-100">
       {/* Main row: nav + active screen. Shrinks when the player bar is shown. */}
       <div className="flex min-h-0 flex-1">
         <AppNav
@@ -645,7 +645,7 @@ function AppShell(): ReactElement {
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <RemoteActivityBar />
-          <main className="relative min-h-0 min-w-0 flex-1">
+          <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
           {(route === 'search' || visited.has('search')) && (
             <ScreenSlot id="search" active={route === 'search'}>
               <SearchScreen

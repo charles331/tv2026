@@ -114,7 +114,8 @@ export function ScheduledScreen(): ReactElement {
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 p-6 fade-in">
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-3xl space-y-6 p-6 fade-in">
       <header>
         <h1 className="text-2xl font-semibold tracking-tight text-white">Programmés</h1>
         <p className="mt-1 text-sm text-gray-400">
@@ -148,6 +149,7 @@ export function ScheduledScreen(): ReactElement {
           ))}
         </section>
       )}
+      </div>
     </div>
   )
 }
