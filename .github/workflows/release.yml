@@ -53,15 +53,30 @@ jobs:
         # better-sqlite3 est fourni précompilé (N-API) : rien n'est compilé.
         run: pnpm install --frozen-lockfile
 
-      - name: Bundle mpv (épinglé + SHA-256)
+      - name: Bundle mpv (épinglé + SHA-256 + fallback API GitHub)
         # Récupère un build mpv Windows x64 épinglé avec vérification SHA-256.
+        # Si la release épinglée a expiré (rétention ~30 jours), bascule sur la
+        # dernière release GitHub de zhongfly/mpv-winbuild en vérifiant son digest SHA-256.
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path resources/bin/win | Out-Null
-          $mpvUrl = 'https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-05-fada47d158/mpv-x86_64-20261205-git-fada47d158.7z'
-          $mpvSha = '935ee2c6eb948be19bb7188efc6db8bbab791fd0d427526ae3ae584cb48343b6'
-          Invoke-WebRequest -Headers @{ 'User-Agent' = 'gh-actions' } -Uri $mpvUrl -OutFile mpv.7z
+          $mpvUrl = 'https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-18-af46702b05/mpv-x86_64-20261218-git-af46702b05.7z'
+          $mpvSha = 'fec9ce66d868a56465e2aff769ec7be1ad0be8f6e6f5da8e530ed874bb88a6d0'
+          try {
+            Invoke-WebRequest -Headers @{ 'User-Agent' = 'gh-actions' } -Uri $mpvUrl -OutFile mpv.7z
+          } catch {
+            if ($_.Exception.Response.StatusCode.value__ -ne 404) { throw }
+            Write-Warning "Release mpv épinglée expirée (404), récupération de la dernière release GitHub…"
+            $rel = Invoke-RestMethod -Headers @{ 'User-Agent' = 'gh-actions' } -Uri 'https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest'
+            $asset = $rel.assets | Where-Object { $_.name -match '^mpv-x86_64-\d{8}-git-[0-9a-f]+\.7z$' } | Select-Object -First 1
+            if (-not $asset -or -not ($asset.digest -match '^sha256:([0-9a-f]{64})$')) {
+              throw 'Impossible de résoudre la dernière archive mpv-x86_64 avec SHA-256'
+            }
+            $mpvUrl = $asset.browser_download_url
+            $mpvSha = $Matches[1].ToLower()
+            Invoke-WebRequest -Headers @{ 'User-Agent' = 'gh-actions' } -Uri $mpvUrl -OutFile mpv.7z
+          }
           $actual = (Get-FileHash mpv.7z -Algorithm SHA256).Hash.ToLower()
           if ($actual -ne $mpvSha) { throw "SHA-256 mpv inattendu : $actual (attendu $mpvSha)" }
           7z x mpv.7z -ompv-extract -y | Out-Null
@@ -73,23 +88,25 @@ jobs:
             Copy-Item -Destination resources/bin/win/ -Force -ErrorAction SilentlyContinue
           Write-Host "mpv bundled:"; Get-ChildItem resources/bin/win/
 
-      - name: Bundle ffmpeg & ffprobe (épinglé + SHA-256)
+      - name: Bundle ffmpeg & ffprobe (release permanente GyanD + SHA-256)
         # Nécessaire pour Safari HLS (iPhone) et la conversion audio DTS sur TV Samsung.
+        # Release versionnée permanente GyanD/codexffmpeg (recommandée par ffmpeg.org, jamais purgée).
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path resources/bin/win | Out-Null
-          $ffUrl = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-05-12-43/ffmpeg-n8.1.4-3-gdda796fddf-win64-gpl-8.1.zip'
-          $ffSha = '087c06d4a020bbce39d8834d0aeaa7a4c77f88344a9e10df4657655df25faea8'
+          $ffUrl = 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip'
+          $ffSha = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
           Invoke-WebRequest -Headers @{ 'User-Agent' = 'gh-actions' } -Uri $ffUrl -OutFile ffmpeg.zip
           $actual = (Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash.ToLower()
           if ($actual -ne $ffSha) { throw "SHA-256 ffmpeg inattendu : $actual (attendu $ffSha)" }
           Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg-extract -Force
           $ffmpegExe = Get-ChildItem -Path ffmpeg-extract -Recurse -Filter ffmpeg.exe | Select-Object -First 1
           $ffprobeExe = Get-ChildItem -Path ffmpeg-extract -Recurse -Filter ffprobe.exe | Select-Object -First 1
+          if (-not $ffmpegExe -or -not $ffprobeExe) { throw 'ffmpeg.exe ou ffprobe.exe introuvable dans l’archive' }
           Copy-Item $ffmpegExe.FullName -Destination resources/bin/win/ffmpeg.exe -Force
           Copy-Item $ffprobeExe.FullName -Destination resources/bin/win/ffprobe.exe -Force
-          $ffLic = Get-ChildItem -Path ffmpeg-extract -Recurse -Filter LICENSE.txt | Select-Object -First 1
+          $ffLic = Get-ChildItem -Path ffmpeg-extract -Recurse -Include LICENSE,LICENSE.txt | Select-Object -First 1
           if ($ffLic) { Copy-Item $ffLic.FullName -Destination resources/bin/win/FFMPEG-LICENSE.txt -Force }
           Write-Host "ffmpeg/ffprobe bundled:"; Get-ChildItem resources/bin/win/
 
