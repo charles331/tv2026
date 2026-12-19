@@ -1392,7 +1392,59 @@ export function SettingsScreen({
         </>
       )}
 
-      {/* Application : mises à jour & nouveautés d'abord, puis mode TV / démarrage */}
+      {/* Application : affichage & démarrage, puis mises à jour & nouveautés */}
+      {tab === 'application' && (
+        <section className="rounded-xl border border-white/10 bg-surface-raised p-5">
+          <h2 className="text-base font-medium text-gray-100">Affichage &amp; Démarrage</h2>
+          <label className="mt-4 flex cursor-pointer items-start gap-3">
+            <FocusCheckbox
+              className="mt-0.5 h-4 w-4 accent-accent"
+              checked={settings?.tvMode ?? false}
+              onChange={(e) => void handleToggleTvMode(e.target.checked)}
+            />
+            <span className="text-sm text-gray-300">
+              <span className="font-medium text-gray-100">Mode TV</span> — plein écran, textes
+              plus grands, vidéo plein écran pilotée à la télécommande. Le raccourci du mini PC
+              peut aussi le forcer avec l’option <code>--tv</code>.
+            </span>
+          </label>
+          {loginItem !== null && (
+            <>
+              <label className="mt-3 flex cursor-pointer items-start gap-3">
+                <FocusCheckbox
+                  className="mt-0.5 h-4 w-4 accent-accent"
+                  checked={loginItem}
+                  onChange={(e) => void handleToggleLoginItem(e.target.checked)}
+                />
+                <span className="text-sm text-gray-300">
+                  Lancer TV2026 automatiquement au démarrage de Windows.
+                </span>
+              </label>
+              {loginItem && (
+                <label className="mt-2 ml-7 flex cursor-pointer items-start gap-3">
+                  <FocusCheckbox
+                    className="mt-0.5 h-4 w-4 accent-accent"
+                    checked={settings?.startInBackground ?? false}
+                    onChange={(e) =>
+                      void api()
+                        .settings.set({ startInBackground: e.target.checked })
+                        .then((r) => {
+                          if (r.ok) setSettings(r.data)
+                        })
+                    }
+                  />
+                  <span className="text-xs text-gray-400">
+                    Démarrer discrètement en arrière-plan (zone de notification,{' '}
+                    <code>--background</code>) au lieu d’ouvrir en plein écran TV (<code>--tv</code>
+                    ).
+                  </span>
+                </label>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
       {tab === 'application' && (
       <section className="rounded-xl border border-white/10 bg-surface-raised p-5">
         <div className="flex items-center gap-3">
@@ -1511,58 +1563,6 @@ export function SettingsScreen({
           </Button>
         )}
       </section>
-      )}
-
-      {tab === 'application' && (
-        <section className="rounded-xl border border-white/10 bg-surface-raised p-5">
-          <h2 className="text-base font-medium text-gray-100">Affichage &amp; Démarrage</h2>
-          <label className="mt-4 flex cursor-pointer items-start gap-3">
-            <FocusCheckbox
-              className="mt-0.5 h-4 w-4 accent-accent"
-              checked={settings?.tvMode ?? false}
-              onChange={(e) => void handleToggleTvMode(e.target.checked)}
-            />
-            <span className="text-sm text-gray-300">
-              <span className="font-medium text-gray-100">Mode TV</span> — plein écran, textes
-              plus grands, vidéo plein écran pilotée à la télécommande. Le raccourci du mini PC
-              peut aussi le forcer avec l’option <code>--tv</code>.
-            </span>
-          </label>
-          {loginItem !== null && (
-            <>
-              <label className="mt-3 flex cursor-pointer items-start gap-3">
-                <FocusCheckbox
-                  className="mt-0.5 h-4 w-4 accent-accent"
-                  checked={loginItem}
-                  onChange={(e) => void handleToggleLoginItem(e.target.checked)}
-                />
-                <span className="text-sm text-gray-300">
-                  Lancer TV2026 automatiquement au démarrage de Windows.
-                </span>
-              </label>
-              {loginItem && (
-                <label className="mt-2 ml-7 flex cursor-pointer items-start gap-3">
-                  <FocusCheckbox
-                    className="mt-0.5 h-4 w-4 accent-accent"
-                    checked={settings?.startInBackground ?? false}
-                    onChange={(e) =>
-                      void api()
-                        .settings.set({ startInBackground: e.target.checked })
-                        .then((r) => {
-                          if (r.ok) setSettings(r.data)
-                        })
-                    }
-                  />
-                  <span className="text-xs text-gray-400">
-                    Démarrer discrètement en arrière-plan (zone de notification,{' '}
-                    <code>--background</code>) au lieu d’ouvrir en plein écran TV (<code>--tv</code>
-                    ).
-                  </span>
-                </label>
-              )}
-            </>
-          )}
-        </section>
       )}
 
       {/* Mentions légales & Confidentialité */}
