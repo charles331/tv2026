@@ -16,7 +16,8 @@ import {
   IconRefresh,
   IconSettings,
   IconPower,
-  IconHome
+  IconHome,
+  IconMessage
 } from './ui'
 
 export type Route =
@@ -38,7 +39,8 @@ export function AppNav({
   busyReason,
   settingsHasUnseen,
   onUpdateAll,
-  updatingAll
+  updatingAll,
+  onOpenFeedback
 }: {
   route: Route
   onNavigate: (route: Route) => void
@@ -52,6 +54,8 @@ export function AppNav({
   onUpdateAll?: () => void
   /** True while the global refresh is running (shows a spinner). */
   updatingAll?: boolean
+  /** Open voluntary feedback / bug report modal. */
+  onOpenFeedback?: () => void
 }): ReactElement {
   // TV mode: no window frame, so the menu offers to quit / sleep / shut down.
   const tvMode = useTvMode()
@@ -153,6 +157,16 @@ export function AppNav({
           />
         )}
         {powerOpen && <PowerMenu onClose={() => setPowerOpen(false)} />}
+        {onOpenFeedback && (
+          <NavButton
+            focusKey="nav-feedback"
+            label="Envoyer un retour (bug, décalage, idée)"
+            active={false}
+            onClick={onOpenFeedback}
+            icon={<IconMessage size={19} />}
+            wide={wide}
+          />
+        )}
         <NavButton
           focusKey="nav-settings"
           label={settingsHasUnseen ? 'Réglages — nouveautés disponibles' : 'Réglages'}

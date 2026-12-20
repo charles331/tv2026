@@ -1800,6 +1800,7 @@
       if (k === 417) { e.preventDefault(); window.TV2026Player.seekDelta(30); return; } // FastForward
       if (k === 403) { e.preventDefault(); window.TV2026Player.showOsd(); window.TV2026Player.cycleAudio(); return; } // Red
       if (k === 404) { e.preventDefault(); window.TV2026Player.showOsd(); window.TV2026Player.cycleSubtitle(); return; } // Green
+      if (k === 405) { e.preventDefault(); window.TV2026Player.showOsd(); if (window.TV2026Player.resync) window.TV2026Player.resync(); return; } // Yellow
       // When OSD was hidden, OK toggles pause (never accidentally clicks Stop!) and arrows reveal OSD + refocus Play/Pause
       if (!osdWasVisible && (k === 13 || k === 37 || k === 38 || k === 39 || k === 40)) {
         e.preventDefault();
@@ -1886,6 +1887,8 @@
       else if (act === 'seekDelta') window.TV2026Player.seekDelta(Number(cmd.value || 0));
       else if (act === 'cycleAudio') window.TV2026Player.cycleAudio();
       else if (act === 'cycleSubtitle') window.TV2026Player.cycleSubtitle();
+      else if (act === 'resync' && window.TV2026Player.resync) window.TV2026Player.resync();
+      else if (act === 'toggleLiveSync' && window.TV2026Player.toggleLiveSyncMode) window.TV2026Player.toggleLiveSyncMode();
       else if (act === 'next') window.TV2026Player.playNextEpisode();
       return;
     }

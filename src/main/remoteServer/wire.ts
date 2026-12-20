@@ -10,6 +10,7 @@ import { requestAppQuit } from '../app/lifecycle'
 import { powerCommand } from '../app/power'
 import { downloadManager } from '../downloads/DownloadManager'
 import { downloadSubfolder, sanitizeFileName } from '../downloads/helpers'
+import { submitFeedback } from '../feedback/feedbackService'
 import { assertPathWithin } from '../ipc/validate'
 import { resolveLibraryFile } from '../library/scanLibrary'
 import { connectionLockPool } from '../lock/ConnectionLock'
@@ -222,6 +223,32 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
       return connectionsStore.getSourceTypeFor(masterId) === 'xtream'
         ? connectionsStore.getXtreamCredentialsFor(masterId)
         : null
+    },
+
+    sendFeedback: async (req) => {
+      const st = playerController.getStatus()
+      const remoteActs = remoteServer.getStatus().activities
+      const ctxParts: string[] = []
+      if (st.state !== 'idle') {
+        ctxParts.push(`PC (${st.state}, ${st.source ?? 'inconnu'})`)
+      }
+      for (const act of remoteActs) {
+        ctxParts.push(
+          `${act.device === 'samsung' ? 'TV Samsung' : 'Téléphone'} (${act.state}, ${act.live ? 'direct' : act.local ? 'local' : 'streaming'})`
+        )
+      }
+      const outcome = await submitFeedback(req, {
+        appVersion: app.getVersion(),
+        playbackContext: ctxParts.length > 0 ? ctxParts.join(' ; ') : 'aucune lecture',
+        logs: req.includeLogs !== false ? appLog.list({ limit: 30, level: 'all' }) : undefined
+      })
+      appLog.info(
+        'remote',
+        outcome.mode === 'relay'
+          ? `Retour télécommande envoyé (GitHub Issue #${outcome.issueNumber ?? '?'})`
+          : 'Retour télécommande préparé (mode secours GitHub)'
+      )
+      return outcome
     }
   })
 }

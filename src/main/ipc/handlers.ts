@@ -18,6 +18,7 @@ import { requestAppQuit, syncAppTray } from '../app/lifecycle'
 import { isPowerAction, powerCommand } from '../app/power'
 import { setSystemKeepAwake } from '../player/keepAwake'
 import { isMpvRemoteKey } from '@shared/mpvRemoteKey'
+import { isFeedbackCategory, isFeedbackSource, submitFeedback } from '../feedback/feedbackService'
 import { isTvMode, refreshTvMode } from '../app/tvMode'
 import { isAbsolute, join as pathJoin } from 'path'
 import { app, clipboard, dialog, shell } from 'electron'
@@ -1191,6 +1192,47 @@ export const handlers: IpcHandlers = {
     // Prefix renderer scopes so main-side scopes can't be spoofed in the viewer.
     appLog[level as 'info' | 'warn' | 'error'](`ui:${scope}`, message)
     return ok({ ok: true as const })
+  },
+
+  [InvokeChannels.FEEDBACK_SEND]: async (req) => {
+    assert(isObject(req), 'request must be an object')
+    const rawCat = optionalString(req, 'category', 16)
+    const category = isFeedbackCategory(rawCat) ? rawCat : 'other'
+    const title = optionalString(req, 'title', 120)
+    const message = requireString(req, 'message', 4000)
+    const includeLogs = req.includeLogs !== false
+    const rawSource = optionalString(req, 'source', 32)
+    const source = isFeedbackSource(rawSource) ? rawSource : 'app-pc'
+    const st = playerController.getStatus()
+    const remoteActs = remoteServer.getStatus().activities
+    const ctxParts: string[] = []
+    if (st.state !== 'idle') {
+      ctxParts.push(`PC (${st.state}, ${st.source ?? 'inconnu'})`)
+    }
+    for (const act of remoteActs) {
+      ctxParts.push(
+        `${act.device === 'samsung' ? 'TV Samsung' : 'Téléphone'} (${act.state}, ${act.live ? 'direct' : act.local ? 'local' : 'streaming'})`
+      )
+    }
+    try {
+      const outcome = await submitFeedback(
+        { category, title, message, includeLogs, source },
+        {
+          appVersion: app.getVersion(),
+          playbackContext: ctxParts.length > 0 ? ctxParts.join(' ; ') : 'aucune lecture',
+          logs: includeLogs ? appLog.list({ limit: 30, level: 'all' }) : undefined
+        }
+      )
+      appLog.info(
+        'app',
+        outcome.mode === 'relay'
+          ? `Retour utilisateur envoyé (GitHub Issue #${outcome.issueNumber ?? '?'})`
+          : 'Retour utilisateur préparé (mode secours GitHub)'
+      )
+      return ok(outcome)
+    } catch (e) {
+      return err('INVALID_INPUT', e instanceof Error ? e.message : String(e))
+    }
   },
 
   // ---------------- downloads (real engine via DownloadManager) ----------------

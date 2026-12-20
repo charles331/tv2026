@@ -101,6 +101,7 @@ export const InvokeChannels = {
   LOGS_CLEAR: 'logs:clear',
   LOGS_OPEN_FOLDER: 'logs:openFolder', // reveal the on-disk log folder
   LOGS_WRITE: 'logs:write', // renderer append (global error handlers)
+  FEEDBACK_SEND: 'feedback:send', // voluntary user feedback / bug report -> GitHub Issues relay
 
   // --- downloads ---
   DOWNLOAD_ADD: 'download:add',

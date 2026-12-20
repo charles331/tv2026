@@ -325,6 +325,14 @@ describe('HLS pure helpers', () => {
     expect(remoteLive).toContain('MyUA Bad')
     expect(remoteLive).toContain('Referer: https://ref.test/ X: 1\r\n')
     expect(remoteLive).toContain('delete_segments+independent_segments+temp_file')
+    // A/V lip-sync lock flags for IPTV MPEG-TS/MKV streams (anti audio drift)
+    expect(remoteLive).toContain('+genpts+discardcorrupt')
+    expect(remoteLive).toContain('aresample=async=1:min_hard_comp=0.100:first_pts=0')
+    expect(remoteLive).toContain('make_zero')
+    expect(remoteLive[remoteLive.indexOf('-hls_time') + 1]).toBe('2')
+    // Tizen remote Live anti-drift mode uses zero-CPU copy-ts video remux
+    expect(chooseHlsVideoMode(null, false, 'tizen', true)).toBe('copy-ts')
+    expect(chooseHlsVideoMode(null, false, 'safari', true)).toBe('transcode-h264')
     expect(localH264).not.toContain('-protocol_whitelist')
     expect(
       sanitizeFfmpegStderr('Error opening http://provider.test:8080/secretUser/secretPass/123.mkv')

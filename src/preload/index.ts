@@ -354,6 +354,10 @@ const api: RendererApi = {
     write: (level, scope, message) =>
       invoke(InvokeChannels.LOGS_WRITE, { level, scope, message }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.LOGS_WRITE>>
+      >,
+    sendFeedback: (req) =>
+      invoke(InvokeChannels.FEEDBACK_SEND, req) as Promise<
+        Result<IpcResponse<typeof InvokeChannels.FEEDBACK_SEND>>
       >
   },
 

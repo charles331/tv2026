@@ -45,6 +45,8 @@ import {
   type RemoteNavAction,
   type RemotePlaybackActivity,
   type RemoteServerStatus,
+  type SendFeedbackRequest,
+  type SendFeedbackResponse,
   type SeriesCategory,
   type SeriesInfo,
   type SeriesStream,
@@ -119,6 +121,8 @@ const VALID_TIZEN_PLAYER_ACTIONS = new Set([
   'seekDelta',
   'cycleAudio',
   'cycleSubtitle',
+  'resync',
+  'toggleLiveSync',
   'next'
 ] as const)
 
@@ -131,6 +135,8 @@ export type TizenPlayerAction =
   | 'seekDelta'
   | 'cycleAudio'
   | 'cycleSubtitle'
+  | 'resync'
+  | 'toggleLiveSync'
   | 'next'
 
 export interface TizenMediaPayload {
@@ -388,6 +394,9 @@ export interface RemoteServerDeps {
 
   /** Optional Xtream credentials for AES-256-GCM auto-provisioning of Samsung TV Standalone Mode (Bearer-only). */
   getXtreamCredentials?: () => { baseUrl: string; username: string; password: string } | null
+
+  /** Optional voluntary user feedback submission (used by iPhone Remote PWA & Samsung TV). */
+  sendFeedback?: (req: SendFeedbackRequest) => Promise<SendFeedbackResponse>
 }
 
 interface ResolvedMediaDescriptor {
@@ -2873,6 +2882,7 @@ export class RemoteServer {
           live,
           title: desc.title,
           client,
+          preferVideoCopy: body.preferVideoCopy === true,
           startSecs,
           audioOrder,
           userAgent,
@@ -3249,6 +3259,40 @@ export class RemoteServer {
       }
       this.startRefresh(deps, target)
       sendJson(res, 202, { ok: true, refresh: this.refreshState })
+      return
+    }
+
+    // POST /api/feedback — voluntary bug report / feedback from paired phone PWA or Samsung TV
+    if (method === 'POST' && path === '/api/feedback') {
+      if (!deps.sendFeedback) {
+        sendJson(res, 503, { error: 'Envoi de retour indisponible.' })
+        return
+      }
+      const body = await readJsonBody(req)
+      const message = typeof body.message === 'string' ? body.message.trim().slice(0, 4000) : ''
+      if (message.length < 5) {
+        throw { status: 400, message: 'Veuillez décrire votre retour (5 caractères minimum).' } satisfies HttpError
+      }
+      const rawCat = typeof body.category === 'string' ? body.category : 'other'
+      const category =
+        rawCat === 'bug' || rawCat === 'sync' || rawCat === 'feature' || rawCat === 'other'
+          ? rawCat
+          : 'other'
+      const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : undefined
+      const rawSrc = typeof body.source === 'string' ? body.source : 'iphone-remote'
+      const source =
+        rawSrc === 'iphone-remote' || rawSrc === 'tizen-tv' || rawSrc === 'app-pc'
+          ? rawSrc
+          : 'iphone-remote'
+      const includeLogs = body.includeLogs !== false
+      const outcome = await deps.sendFeedback({
+        category,
+        title,
+        message,
+        includeLogs,
+        source
+      })
+      sendJson(res, 200, { ok: true, ...outcome })
       return
     }
 

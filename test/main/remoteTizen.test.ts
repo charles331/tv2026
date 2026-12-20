@@ -2176,6 +2176,88 @@ describe('Remote playback activity tracking (PC "Qui regarde quoi")', () => {
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('queues resync / toggleLiveSync commands to Samsung TV and serves POST /api/feedback from paired remote', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-tizen-sync-fb-'))
+    const sendFeedback = vi.fn(async () => ({
+      mode: 'relay' as const,
+      issueNumber: 77,
+      issueUrl: 'https://github.com/charles331/tv2026/issues/77',
+      fallbackUrl: 'https://github.com/charles331/tv2026/issues/new',
+      markdown: 'ok'
+    }))
+    const srv = new RemoteServer(dir, '127.0.0.1')
+    try {
+      srv.attach(makeDeps({ sendFeedback }))
+      await srv.configure({ enabled: true, port: 0 })
+      const initial = srv.getStatus()
+      const pinRes = await fetch(`${initial.baseUrl}/pair-pin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: initial.pairingPin, bearer: true })
+      })
+      const { sessionToken } = (await pinRes.json()) as { sessionToken: string }
+      const bearer = `Bearer ${sessionToken}`
+
+      // Bring Samsung TV online
+      await fetch(`${initial.baseUrl}/api/tizen/poll`, {
+        method: 'POST',
+        headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ waitMs: 0 })
+      })
+
+      // Phone sends resync & toggleLiveSync to Samsung TV
+      const rSync = await fetch(`${initial.baseUrl}/api/player`, {
+        method: 'POST',
+        headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'resync', target: 'samsung' })
+      })
+      expect(rSync.status).toBe(200)
+      const rMode = await fetch(`${initial.baseUrl}/api/player`, {
+        method: 'POST',
+        headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'toggleLiveSync', target: 'samsung' })
+      })
+      expect(rMode.status).toBe(200)
+
+      const poll = await fetch(`${initial.baseUrl}/api/tizen/poll`, {
+        method: 'POST',
+        headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ waitMs: 0 })
+      })
+      const pJson = (await poll.json()) as { commands: Array<{ type: string; action?: string }> }
+      expect(pJson.commands).toEqual([
+        { type: 'player', action: 'resync' },
+        { type: 'player', action: 'toggleLiveSync' }
+      ])
+
+      // Phone sends voluntary feedback through POST /api/feedback
+      const fbRes = await fetch(`${initial.baseUrl}/api/feedback`, {
+        method: 'POST',
+        headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          category: 'sync',
+          title: 'Son décalé sur France 2',
+          message: 'Décalage son après 20 min en direct',
+          includeLogs: true,
+          source: 'iphone-remote'
+        })
+      })
+      expect(fbRes.status).toBe(200)
+      const fbJson = (await fbRes.json()) as { ok: boolean; mode: string; issueNumber: number }
+      expect(fbJson).toMatchObject({ ok: true, mode: 'relay', issueNumber: 77 })
+      expect(sendFeedback).toHaveBeenCalledWith({
+        category: 'sync',
+        title: 'Son décalé sur France 2',
+        message: 'Décalage son après 20 min en direct',
+        includeLogs: true,
+        source: 'iphone-remote'
+      })
+    } finally {
+      await srv.stop()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('LG webOS OTA bundle & client kind', () => {

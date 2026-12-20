@@ -29,6 +29,7 @@ import { resolveFfmpegBinary, resolveFfprobeBinary } from './ffmpegBinary'
 import { serveLocalMediaFile } from './mediaStream'
 
 const HLS_SEGMENT_SECS = 4
+const HLS_LIVE_SEGMENT_SECS = 2
 const HLS_STARTUP_TIMEOUT_MS = 18_000
 const HLS_IDLE_TIMEOUT_MS = 600_000
 const HLS_REAP_INTERVAL_MS = 15_000
@@ -58,6 +59,7 @@ export interface HlsStartInput {
   live: boolean
   title: string
   client?: HlsClientTarget
+  preferVideoCopy?: boolean
   startSecs?: number
   audioOrder?: number
   userAgent?: string
@@ -137,9 +139,15 @@ export function needsTizenAudioTranscode(tracks: HlsAudioTrack[]): boolean {
 export function chooseHlsVideoMode(
   videoCodec: string | null,
   local: boolean,
-  client: HlsClientTarget = 'safari'
+  client: HlsClientTarget = 'safari',
+  preferVideoCopy = false
 ): HlsVideoMode {
-  if (!local) return 'transcode-h264'
+  if (!local) {
+    // Samsung Tizen 5.5 AVPlay natively decodes H.264/HEVC in MPEG-TS HLS:
+    // allowing copy-ts for remote Live lets ffmpeg fix PCR/PTS audio drift at ~2% CPU.
+    if (preferVideoCopy && client === 'tizen') return 'copy-ts'
+    return 'transcode-h264'
+  }
   const c = (videoCodec ?? '').toLowerCase().trim()
   if (c === 'h264' || c === 'avc1') return 'copy-ts'
   if (c === 'hevc' || c === 'h265' || c === 'hvc1') {
@@ -195,12 +203,16 @@ export function buildFfmpegHlsArgs(opts: {
     args.push('-readrate', '1.02', '-readrate_initial_burst', '16')
   }
 
+  // Repair missing/corrupt IPTV MPEG-TS/MKV timestamps so audio & video clocks stay locked.
+  args.push('-fflags', '+genpts+discardcorrupt')
+
   if (!opts.live && opts.startSecs > 0) {
     args.push('-ss', String(Math.floor(opts.startSecs)))
   }
 
   args.push('-i', opts.source)
   args.push('-map', '0:v:0', '-map', `0:a:${Math.max(0, Math.floor(opts.audioOrder))}?`, '-sn', '-dn')
+  args.push('-avoid_negative_ts', 'make_zero', '-max_interleave_delta', '0')
 
   if (opts.videoMode === 'copy-ts') {
     args.push('-c:v', 'copy')
@@ -229,12 +241,17 @@ export function buildFfmpegHlsArgs(opts: {
     )
   }
 
+  // Smoothly stretch/squeeze audio to stay sample-accurate locked to video PTS across provider
+  // PCR discontinuities (prevents progressive A/V lip-sync drift on Live TV and remuxed VOD).
+  args.push('-af', 'aresample=async=1:min_hard_comp=0.100:first_pts=0')
+
   if (opts.audioCodec === 'ac3') {
     args.push('-c:a', 'ac3', '-ac', '6', '-b:a', '384k', '-ar', '48000')
   } else {
     args.push('-c:a', 'aac', '-ac', '2', '-b:a', '192k', '-ar', '48000')
   }
-  args.push('-f', 'hls', '-hls_time', String(HLS_SEGMENT_SECS))
+  const segSecs = opts.live ? HLS_LIVE_SEGMENT_SECS : HLS_SEGMENT_SECS
+  args.push('-f', 'hls', '-hls_time', String(segSecs))
 
   if (opts.videoMode === 'copy-fmp4') {
     args.push(
@@ -250,7 +267,7 @@ export function buildFfmpegHlsArgs(opts: {
   }
 
   if (opts.live) {
-    args.push('-hls_list_size', '6', '-hls_flags', 'delete_segments+independent_segments+temp_file')
+    args.push('-hls_list_size', '8', '-hls_flags', 'delete_segments+independent_segments+temp_file')
   } else {
     args.push(
       '-hls_list_size',
@@ -412,7 +429,12 @@ export class HlsTranscodeManager {
     }
 
     const client: HlsClientTarget = input.client === 'tizen' ? 'tizen' : 'safari'
-    const videoMode = chooseHlsVideoMode(probe.videoCodec, input.local, client)
+    const videoMode = chooseHlsVideoMode(
+      probe.videoCodec,
+      input.local,
+      client,
+      Boolean(input.preferVideoCopy)
+    )
     const selectedAudio =
       typeof input.audioOrder === 'number' &&
       Number.isInteger(input.audioOrder) &&

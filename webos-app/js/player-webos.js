@@ -6,10 +6,13 @@
  * Strict ES2017 (no ?. / ??) so the same rules as the Tizen build apply.
  */
 (function () {
+  var LIVE_HLS_SYNC_KEY = 'tv2026_tizen_live_hls_sync_v1';
+
   var state = {
     active: false,
     playSeq: 0,
     usingHls: false,
+    preferVideoCopy: false,
     hlsSessionId: null,
     hlsStartSecs: 0,
     payload: null,
@@ -492,20 +495,25 @@
     notifyStateChange();
   }
 
-  async function startHlsPlayback(startSecs, audioOrder) {
+  async function startHlsPlayback(startSecs, audioOrder, preferVideoCopy) {
     var seq = ++state.playSeq;
     stopHardwareEngines();
     stopRemoteHlsSession();
     state.usingHls = true;
+    state.preferVideoCopy = Boolean(preferVideoCopy);
     state.hlsStartSecs = Math.max(0, Math.floor(startSecs || 0));
-    showSpinner('Préparation audio/vidéo sur le PC…');
-    el('osdMode').textContent = state.local ? '4K Direct + Audio PC (AC3/AAC)' : 'Streaming via le PC';
+    showSpinner(state.live ? 'Resynchronisation du Direct sur le PC…' : 'Préparation audio/vidéo sur le PC…');
+    el('osdMode').textContent = state.live
+      ? (state.preferVideoCopy ? 'Direct resynchronisé via PC (0 décalage)' : 'Direct via PC (HLS)')
+      : (state.local ? '4K Direct + Audio PC (AC3/AAC)' : 'Streaming via le PC');
+    updateLiveSyncBtn();
 
     try {
       var reqBody = Object.assign({}, state.payload, {
         client: 'webos',
         startSecs: state.hlsStartSecs
       });
+      if (state.preferVideoCopy) reqBody.preferVideoCopy = true;
       if (typeof audioOrder === 'number' && audioOrder >= 0) reqBody.audioOrder = audioOrder;
       var r = await window.TV2026Api.post('/api/hls/start', reqBody, 25000);
       if (!state.active || seq !== state.playSeq) {
@@ -543,6 +551,7 @@
 
     state.active = true;
     state.usingHls = false;
+    state.preferVideoCopy = false;
     state.triedHlsFallback = false;
     state.payload = payload;
     state.title = options.title || 'Lecture';
@@ -591,7 +600,12 @@
 
       if (!state.directXtream && link.needsAudioTranscode) {
         toast('Piste DTS détectée → conversion audio AC3/AAC sur le PC');
-        await startHlsPlayback(resumeSecs);
+        await startHlsPlayback(resumeSecs, undefined, false);
+        return;
+      }
+
+      if (!state.directXtream && state.live && isLiveHlsSyncEnabled()) {
+        await startHlsPlayback(0, undefined, true);
         return;
       }
 
@@ -600,6 +614,7 @@
         : state.local
           ? 'Lecture directe (PC local · 0 % CPU)'
           : 'Streaming Direct via le PC';
+      updateLiveSyncBtn();
       openInVideo(link.streamUrl, resumeSecs, seq);
     } catch (e) {
       if (seq !== state.playSeq) return;
@@ -716,6 +731,80 @@
     notifyStateChange();
   }
 
+  function isLiveHlsSyncEnabled() {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem(LIVE_HLS_SYNC_KEY) === '1';
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function setLiveHlsSyncEnabled(enabled) {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      if (enabled) localStorage.setItem(LIVE_HLS_SYNC_KEY, '1');
+      else localStorage.removeItem(LIVE_HLS_SYNC_KEY);
+    } catch (_e) {}
+  }
+
+  function updateLiveSyncBtn() {
+    var btn = el('osdLiveSyncMode');
+    if (!btn) return;
+    if (!state.active || !state.live || state.directXtream) {
+      btn.classList.add('hidden');
+      btn.classList.remove('is-on');
+      return;
+    }
+    btn.classList.remove('hidden');
+    btn.classList.toggle('is-on', Boolean(state.usingHls));
+    btn.textContent = state.usingHls ? 'Anti-décalage PC : ON' : 'Anti-décalage PC : OFF';
+  }
+
+  function resync() {
+    if (!state.active) return;
+    showOsd();
+    toast('Resynchronisation son / image…');
+    if (state.live) {
+      if (state.usingHls) {
+        state.directRetryCount = 0;
+        void startHlsPlayback(0, currentAudioOrder(), state.preferVideoCopy);
+        return;
+      }
+      state.directRetryCount = 0;
+      retryDirectPlayback(state.playSeq, true);
+      return;
+    }
+    if (state.usingHls) {
+      void startHlsPlayback(state.positionSecs || 0, currentAudioOrder(), state.preferVideoCopy);
+      return;
+    }
+    try {
+      video().currentTime = Math.max(0, state.positionSecs || 0);
+    } catch (_e) {
+      state.directRetryCount = 0;
+      retryDirectPlayback(state.playSeq, true);
+    }
+  }
+
+  function toggleLiveSyncMode() {
+    if (!state.active || !state.live || state.directXtream) return;
+    var nextEnable = !state.usingHls;
+    setLiveHlsSyncEnabled(nextEnable);
+    if (nextEnable) {
+      toast('Anti-décalage PC activé pour le Direct (synchro audio verrouillée)');
+      void startHlsPlayback(0, currentAudioOrder(), true);
+    } else {
+      toast('Direct Play rapide réactivé');
+      state.usingHls = false;
+      state.preferVideoCopy = false;
+      stopRemoteHlsSession();
+      el('osdMode').textContent = 'Streaming Direct via le PC';
+      updateLiveSyncBtn();
+      state.directRetryCount = 0;
+      retryDirectPlayback(state.playSeq, true);
+    }
+  }
+
   function playNextEpisode() {
     if (!state.nextEp) return;
     var nxt = state.nextEp;
@@ -757,6 +846,8 @@
   el('osdFwd60').onclick = function () { seekDelta(60); };
   el('osdAudio').onclick = cycleAudio;
   el('osdSub').onclick = cycleSubtitle;
+  if (el('osdResync')) el('osdResync').onclick = resync;
+  if (el('osdLiveSyncMode')) el('osdLiveSyncMode').onclick = toggleLiveSyncMode;
   el('osdNextEp').onclick = playNextEpisode;
   el('osdStop').onclick = stop;
 
@@ -791,6 +882,8 @@
     showOsd: showOsd,
     cycleAudio: cycleAudio,
     cycleSubtitle: cycleSubtitle,
+    resync: resync,
+    toggleLiveSyncMode: toggleLiveSyncMode,
     configure: function (cb) {
       state.onClose = cb.onClose || null;
       state.onToast = cb.onToast || null;

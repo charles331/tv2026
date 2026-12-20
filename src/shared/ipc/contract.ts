@@ -14,6 +14,7 @@
 
 import type { MpvRemoteKey } from '../mpvRemoteKey'
 import type { Result } from '../types/common'
+import type { SendFeedbackRequest, SendFeedbackResponse } from '../types/feedback'
 import type { LibraryListing, LibraryRefreshResult } from '../types/library'
 import type { RemoteNavEvent, RemoteSearchEvent, RemoteServerStatus } from '../types/remoteServer'
 import type {
@@ -219,6 +220,7 @@ export interface IpcContract {
   [InvokeChannels.LOGS_CLEAR]: { request: void; response: { ok: true } }
   [InvokeChannels.LOGS_OPEN_FOLDER]: { request: void; response: { ok: true } }
   [InvokeChannels.LOGS_WRITE]: { request: WriteLogRequest; response: { ok: true } }
+  [InvokeChannels.FEEDBACK_SEND]: { request: SendFeedbackRequest; response: SendFeedbackResponse }
 
   // downloads
   [InvokeChannels.DOWNLOAD_ADD]: { request: AddDownloadRequest; response: DownloadItem }

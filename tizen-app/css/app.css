@@ -506,6 +506,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .osd-round { width: 76px; height: 76px; padding: 0; justify-content: center; border-radius: 38px; }
 .osd-btn.primary { height: 92px; min-width: 92px; padding: 0 34px; border-radius: 46px; border: 0; background: var(--text); color: var(--ink); font-size: 24px; font-weight: 800; justify-content: center; }
 .osd-btn.danger { border-color: var(--pink); color: var(--pink-light); }
+.osd-btn.is-on { border-color: var(--teal); color: var(--teal-light); background: var(--teal-bg); }
 .osd-ic { width: 40px; height: 40px; display: block; }
 .osd-ic .ic-fill { fill: currentColor; }
 .osd-ic .ic-line { fill: none; stroke: currentColor; stroke-width: 3.5; stroke-linecap: round; }

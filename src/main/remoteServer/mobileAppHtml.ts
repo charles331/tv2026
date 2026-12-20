@@ -928,6 +928,9 @@ export function renderMobileAppHtml(cspNonce?: string): string {
         <span class="tv-dot" id="tizenDot"></span>
         <svg class="svg-ico svg-ico-sm" style="width:13px;height:13px;opacity:0.65" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
+      <button type="button" class="icon-btn" id="openFeedback" aria-label="Envoyer un retour ou signaler un bug">
+        <svg class="svg-ico" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"/></svg>
+      </button>
       <button type="button" class="icon-btn" id="openRefresh" aria-label="Mettre à jour les catalogues">
         <span id="refreshIco"><svg class="svg-ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></span>
       </button>
@@ -1146,6 +1149,41 @@ export function renderMobileAppHtml(cspNonce?: string): string {
           </p>
           <div class="vlc-url-box" id="vlcUrlTxt"></div>
         </details>
+      </div>
+      <div class="sheet-foot">
+        <button type="button" class="btn-sec" style="width:100%" data-close-sheet>Fermer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Feedback Sheet (voluntary bug / sync / idea report -> GitHub Issues via relay) -->
+  <div class="backdrop" id="feedbackSheet">
+    <div class="sheet">
+      <div class="sheet-head" data-swipe-close="feedbackSheet">
+        <div class="handle-bar"></div>
+        <div class="sheet-head-title">Envoyer un retour</div>
+        <button type="button" class="sheet-close-x" data-close-sheet aria-label="Fermer">✕</button>
+      </div>
+      <div class="sheet-body">
+        <p style="margin:0 0 12px;font-size:13px;color:var(--muted);line-height:1.4">
+          Signalez un bug, un décalage son/image ou une idée — aucun compte requis, aucun identifiant IPTV envoyé.
+        </p>
+        <form id="fbForm" style="display:flex;flex-direction:column;gap:10px">
+          <div style="display:flex;flex-wrap:wrap;gap:6px" id="fbCats">
+            <button type="button" class="pill active" data-fb-cat="bug">🐛 Bug</button>
+            <button type="button" class="pill" data-fb-cat="sync">🔊 Décalage son</button>
+            <button type="button" class="pill" data-fb-cat="feature">💡 Idée</button>
+            <button type="button" class="pill" data-fb-cat="other">💬 Autre</button>
+          </div>
+          <input id="fbTitle" type="text" maxlength="120" placeholder="Résumé court (optionnel)" style="width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-sunken,#0b0d12);color:var(--text);font-size:16px" />
+          <textarea id="fbMessage" rows="4" maxlength="4000" required placeholder="Décrivez ce qui s’est passé (chaîne/film, TV ou iPhone)…" style="width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-sunken,#0b0d12);color:var(--text);font-size:16px;font-family:inherit;resize:vertical"></textarea>
+          <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;color:var(--muted);line-height:1.35">
+            <input id="fbLogs" type="checkbox" checked style="margin-top:2px;width:16px;height:16px" />
+            <span>Joindre les 30 dernières lignes du journal PC (identifiants et URLs masqués).</span>
+          </label>
+          <div id="fbStatus" style="display:none;padding:10px 12px;border-radius:10px;font-size:13px;line-height:1.4"></div>
+          <button type="submit" class="btn-primary" id="fbSubmit" style="width:100%">Envoyer le retour</button>
+        </form>
       </div>
       <div class="sheet-foot">
         <button type="button" class="btn-sec" style="width:100%" data-close-sheet>Fermer</button>
@@ -3440,6 +3478,8 @@ function renderPlayer() {
         '<div class="player-actions">' +
           '<button type="button" class="act-chip" id="pAudio">🎵 Audio</button>' +
           '<button type="button" class="act-chip" id="pSub">💬 Sous-titres</button>' +
+          (isSamsung ? '<button type="button" class="act-chip" id="pResync">🔄 Sync son</button>' : '') +
+          (isSamsung && !isVod ? '<button type="button" class="act-chip" id="pLiveSync">🛡 Anti-décalage</button>' : '') +
           (!isSamsung && hasDur ? '<button type="button" class="act-chip" id="pPrevCh">⏮ Précédent</button><button type="button" class="act-chip" id="pNextCh">⏭ Suivant</button>' : '') +
           (!isSamsung ? '<button type="button" class="act-chip" id="pFs">⛶ Plein écran</button>' : '') +
           '<button type="button" class="act-chip stop" id="pStop"' + (isSamsung ? ' style="grid-column:1/-1"' : '') + '>⏹ Arrêter</button>' +
@@ -3500,6 +3540,8 @@ function renderPlayer() {
     $('trNext').onclick = () => void (isVod ? act('seekDelta', 30) : (isSamsung ? act('seekDelta', 30) : act('next')));
     $('pAudio').onclick = () => void act('cycleAudio', undefined, 'Changement de piste audio demandé');
     $('pSub').onclick = () => void act('cycleSubtitle', undefined, 'Changement de sous-titres demandé');
+    if ($('pResync')) $('pResync').onclick = () => void act('resync', undefined, 'Resynchronisation son/image demandée');
+    if ($('pLiveSync')) $('pLiveSync').onclick = () => void act('toggleLiveSync', undefined, 'Bascule du mode anti-décalage PC demandée');
     if ($('pPrevCh')) $('pPrevCh').onclick = () => void act('previous');
     if ($('pNextCh')) $('pNextCh').onclick = () => void act('next');
     if ($('pFs')) $('pFs').onclick = () => void act('fullscreen');
@@ -3939,6 +3981,83 @@ $('miniToggle').onclick = () => {
   const nextPlaying = cur.state !== 'playing';
   $('miniToggle').textContent = nextPlaying ? '⏸' : '▶';
   void post('/api/player', { action: 'toggle', target: screen }).catch((e) => { toast(e.message); renderMini(); });
+};
+let fbCategory = 'bug';
+$('openFeedback').onclick = () => {
+  const st = $('fbStatus');
+  if (st) { st.style.display = 'none'; st.textContent = ''; }
+  openSheet('feedbackSheet');
+};
+document.querySelectorAll('[data-fb-cat]').forEach((btn) => {
+  btn.onclick = () => {
+    fbCategory = btn.getAttribute('data-fb-cat') || 'other';
+    document.querySelectorAll('[data-fb-cat]').forEach((b) => b.classList.toggle('active', b === btn));
+  };
+});
+$('fbForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const msg = ($('fbMessage').value || '').trim();
+  const title = ($('fbTitle').value || '').trim();
+  const st = $('fbStatus');
+  const submitBtn = $('fbSubmit');
+  if (msg.length < 5) {
+    st.style.display = 'block';
+    st.style.background = 'rgba(239,68,68,0.15)';
+    st.style.color = '#fca5a5';
+    st.textContent = 'Veuillez décrire brièvement votre retour (5 caractères minimum).';
+    return;
+  }
+  submitBtn.disabled = true;
+  submitBtn.textContent = 'Envoi en cours…';
+  st.style.display = 'none';
+  try {
+    const r = await post('/api/feedback', {
+      category: fbCategory,
+      title,
+      message: msg,
+      includeLogs: $('fbLogs').checked,
+      source: 'iphone-remote'
+    });
+    st.style.display = 'block';
+    st.textContent = '';
+    if (r.mode === 'relay') {
+      st.style.background = 'rgba(16,185,129,0.16)';
+      st.style.color = '#a7f3d0';
+      st.appendChild(document.createTextNode('Merci ! Retour enregistré sur GitHub' + (r.issueNumber ? (' (#' + r.issueNumber + ')') : '') + '. '));
+      if (r.issueUrl) {
+        const a = document.createElement('a');
+        a.href = r.issueUrl;
+        a.target = '_blank';
+        a.rel = 'noreferrer';
+        a.style.color = '#6ee7b7';
+        a.textContent = 'Voir le ticket';
+        st.appendChild(a);
+      }
+      $('fbTitle').value = '';
+      $('fbMessage').value = '';
+    } else {
+      st.style.background = 'rgba(245,158,11,0.16)';
+      st.style.color = '#fde68a';
+      st.appendChild(document.createTextNode((r.relayError || 'Relai indisponible') + ' '));
+      if (r.fallbackUrl) {
+        const a = document.createElement('a');
+        a.href = r.fallbackUrl;
+        a.target = '_blank';
+        a.rel = 'noreferrer';
+        a.style.color = '#fcd34d';
+        a.textContent = 'Ouvrir sur GitHub';
+        st.appendChild(a);
+      }
+    }
+  } catch (err) {
+    st.style.display = 'block';
+    st.style.background = 'rgba(239,68,68,0.15)';
+    st.style.color = '#fca5a5';
+    st.textContent = err && err.message ? err.message : 'Erreur lors de l’envoi.';
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = 'Envoyer le retour';
+  }
 };
 $('openRefresh').onclick = () => { renderRefreshUi(); openSheet('refreshSheet'); };
 $('openPower').onclick = () => openSheet('powerSheet');

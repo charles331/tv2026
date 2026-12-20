@@ -23,6 +23,7 @@ import { RemindersProvider, useReminders } from './lib/reminders'
 import { ProgressProvider, useProgress } from './lib/progress'
 import { TvModeProvider, useTvMode } from './lib/tvMode'
 import { AppNav, type Route } from './components/AppNav'
+import { FeedbackModal } from './components/FeedbackModal'
 import { RemoteActivityBar } from './components/RemoteActivityBar'
 import { doesFocusableExist, setFocus } from '@noriginmedia/norigin-spatial-navigation'
 import {
@@ -91,6 +92,7 @@ function AppShell(): ReactElement {
   const [playRequest, setPlayRequest] = useState<PlayRequest | null>(null)
   const [confirmUpdateAll, setConfirmUpdateAll] = useState(false)
   const [updatingAll, setUpdatingAll] = useState(false)
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
   // Bumped when "Tout mettre à jour" finishes: used as the key of the catalogue
   // screens so the one currently displayed remounts and refetches fresh data.
   const [catalogEpoch, setCatalogEpoch] = useState(0)
@@ -660,6 +662,7 @@ function AppShell(): ReactElement {
           settingsHasUnseen={changelogHasUnseen}
           onUpdateAll={() => setConfirmUpdateAll(true)}
           updatingAll={updatingAll}
+          onOpenFeedback={() => setFeedbackOpen(true)}
         />
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -818,6 +821,8 @@ function AppShell(): ReactElement {
           onConfirm={() => void runUpdateAll()}
         />
       )}
+
+      {feedbackOpen && <FeedbackModal onClose={() => setFeedbackOpen(false)} />}
     </div>
   )
 }

@@ -11,6 +11,7 @@
 import type { MpvRemoteKey } from '../mpvRemoteKey'
 import type { Result } from '../types/common'
 import type { LibraryListing, LibraryRefreshResult } from '../types/library'
+import type { SendFeedbackRequest, SendFeedbackResponse } from '../types/feedback'
 import type { RemoteNavEvent, RemoteSearchEvent, RemoteServerStatus } from '../types/remoteServer'
 import type { Page } from '../types/common'
 import type {
@@ -261,6 +262,8 @@ export interface LogsApi {
   openFolder(): Promise<Result<{ ok: true }>>
   /** Append a renderer-side entry (used by the global error handlers). */
   write(level: LogLevel, scope: string, message: string): Promise<Result<{ ok: true }>>
+  /** Submit voluntary user feedback / bug report (creates GitHub Issue via relay or fallback URL). */
+  sendFeedback(req: SendFeedbackRequest): Promise<Result<SendFeedbackResponse>>
 }
 
 export interface DownloadsApi {
