@@ -1990,6 +1990,9 @@ export class RemoteServer {
         .map((i) => ({
           libraryId: i.id,
           kind: i.kind,
+          source: i.source,
+          seriesName: i.seriesName,
+          image: img(i.image),
           title: displayName(i.title),
           sizeBytes: i.sizeBytes
         }))

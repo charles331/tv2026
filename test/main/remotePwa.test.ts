@@ -246,5 +246,8 @@ describe('RemoteServer permanent iOS PWA & PIN pairing', () => {
       expect(html).toContain('/manifest.webmanifest')
       expect(html).toContain('/apple-touch-icon.png')
     }
+    const mobileHtml = renderMobileAppHtml()
+    expect(mobileHtml).toContain('openLibraryMovie(Number(b.dataset.libPrimary)')
+    expect(mobileHtml).not.toContain("playByTarget({ type: 'library', id: Number(b.dataset.libPrimary)")
   })
 })

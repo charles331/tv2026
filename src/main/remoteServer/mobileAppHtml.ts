@@ -1958,8 +1958,6 @@ function liveRowHtml(ch) {
 }
 
 function libOtherRowHtml(o) {
-  const modeCls = S.target === 'phone' ? ' phone' : '';
-  const modeLbl = modeTagLabel();
   const srcTag = o.source === 'extra' ? 'NAS' : 'Biblio';
   const subTxt = [o.seriesName, fmtSize(o.sizeBytes)].filter(Boolean).join(' • ');
   return '<div class="row-wrap"><div class="row-head">' +
@@ -1967,7 +1965,7 @@ function libOtherRowHtml(o) {
       '<div class="live-logo">' + (o.image ? '<img src="' + esc(o.image) + '" loading="lazy" alt="" data-fb="LOC" data-fb-kind="logo" />' : 'LOC') + '</div>' +
       '<div class="live-meta"><div class="live-name">' + esc(o.title) + '</div>' +
       '<div class="live-cat"><span class="src-pill biblio">' + srcTag + '</span>' + esc(subTxt || 'Hors-ligne') + '</div></div>' +
-      '<span class="mode-tag' + modeCls + '" data-auto-mode="1">' + modeLbl + '</span>' +
+      '<span class="mode-tag" aria-hidden="true">›</span>' +
     '</button>' +
     '<button type="button" class="more-btn" data-toggle-drawer aria-label="Plus d’options">⋯</button>' +
     '</div><div class="row-drawer">' +
@@ -2050,7 +2048,7 @@ function bindBrowseHandlers(root) {
   root.querySelectorAll('[data-lib-primary]').forEach((b) => {
     if (b.dataset.bound) return;
     b.dataset.bound = '1';
-    b.onclick = () => void playByTarget({ type: 'library', id: Number(b.dataset.libPrimary) }, { titleHint: b.dataset.title, btn: b });
+    b.onclick = () => openLibraryMovie(Number(b.dataset.libPrimary), b.dataset.title || '');
   });
   root.querySelectorAll('[data-lib-samsung]').forEach((b) => {
     if (b.dataset.bound) return;
@@ -2902,13 +2900,26 @@ function openResumeEpisodeSheet(item) {
   if ($('reOpenSeries') && item.seriesId) $('reOpenSeries').onclick = () => void openSeriesDetail(item.seriesId, item.sourceId);
 }
 
-function openLibraryMovie(libId) {
-  const m = S.library?.movies.find((x) => x.libraryId === libId);
+function findLibraryItem(libId, fallbackTitle) {
+  return (
+    S.library?.movies?.find((x) => x.libraryId === libId) ||
+    S.library?.others?.find((x) => x.libraryId === libId) ||
+    S.searchRes?.library?.find((x) => x.libraryId === libId) ||
+    (fallbackTitle ? { libraryId: libId, title: fallbackTitle } : null)
+  );
+}
+
+function openLibraryMovie(libId, fallbackTitle) {
+  const m = findLibraryItem(libId, fallbackTitle);
   if (!m) return;
   const payload = { type: 'library', id: libId };
+  const subParts = [m.seriesName, fmtSize(m.sizeBytes)].filter(Boolean);
+  const badgeTxt = m.source === 'extra' ? 'NAS • Hors-ligne' : 'Fichier local • Hors-ligne';
   let html = '<div class="detail-head">';
   if (m.image) html += '<img class="detail-poster" src="' + esc(m.image) + '" data-fb-kind="hide" alt="" />';
-  html += '<div class="detail-meta"><h3>' + esc(m.title) + '</h3><div class="sub">' + esc(fmtSize(m.sizeBytes)) + '</div><span class="badge badge-ok">Fichier local • Hors-ligne</span></div></div>';
+  html += '<div class="detail-meta"><h3>' + esc(m.title) + '</h3>' +
+    (subParts.length ? '<div class="sub">' + esc(subParts.join(' • ')) + '</div>' : '') +
+    '<span class="badge badge-ok">' + badgeTxt + '</span></div></div>';
   html += buildAltScreenButtons('lib');
   let footHtml = buildPrimaryFooterPlayBtn('lib', m.resumeSecs);
   if (m.resumeSecs) footHtml += '<button type="button" class="btn-sec" style="width:100%" id="libStartBtn">' + fromStartLabel() + '</button>';
