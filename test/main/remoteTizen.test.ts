@@ -2384,3 +2384,264 @@ describe('LG webOS OTA bundle & client kind', () => {
     expect(((await phoneRes.json()) as { resumeSecs?: number }).resumeSecs).toBeUndefined()
   })
 })
+
+describe('Samsung TV priority over phone VLC/Safari proxy on 1-connection IPTV', () => {
+  function makeStubHlsManager(): {
+    manager: HlsTranscodeManager
+    stopAllSpy: ReturnType<typeof vi.fn>
+    getActive: () => HlsSessionInfo | null
+  } {
+    let active: HlsSessionInfo | null = null
+    const stopAllSpy = vi.fn(() => {
+      active = null
+    })
+    const manager = {
+      isAvailable: () => true,
+      hasActiveRemoteSession: () => Boolean(active && !active.local),
+      getActiveSession: () => active,
+      start: vi.fn(async (input: HlsStartInput) => {
+        active = {
+          sessionId: 'hls-test-1',
+          client: input.client ?? 'safari',
+          title: input.title,
+          local: input.local,
+          live: input.live,
+          startSecs: input.startSecs ?? 0,
+          durationSecs: 3600,
+          videoMode: 'transcode-h264',
+          audioTracks: [],
+          selectedAudio: 0,
+          playlistPath: '/hls/hls-test-1/index.m3u8'
+        }
+        return active
+      }),
+      stop: vi.fn(() => {
+        active = null
+        return true
+      }),
+      stopAll: stopAllSpy,
+      disposeForShutdown: vi.fn()
+    } as unknown as HlsTranscodeManager
+    return { manager, stopAllSpy, getActive: () => active }
+  }
+
+  it('blocks phone VLC/Safari proxy & stale VLC /media/ retries while Samsung TV streams on a 1-slot source, while allowing local library & 2nd source', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-tizen-prio-'))
+    tmpDirs.push(dir)
+    const lockMaster = new ConnectionLock(1)
+    const lockChild = new ConnectionLock(1)
+    const resolveStreamSpy = vi.fn(() => ({ url: 'https://cdn.example/movie.mkv' }))
+    const { manager: hlsMgr, stopAllSpy, getActive } = makeStubHlsManager()
+    const srv = new RemoteServer(dir, '127.0.0.1', hlsMgr)
+    servers.push(srv)
+
+    srv.attach(
+      makeDeps({
+        getMasterConnectionId: () => 'master',
+        listConnections: () => [
+          { id: 'master', name: 'Principal', isMaster: true, includeInMix: true, maxConnections: 1 },
+          { id: 'child', name: 'Backup', isMaster: false, includeInMix: false, maxConnections: 1 }
+        ],
+        getVodStream: (id, sid) => ({
+          sourceId: sid ?? 'master',
+          streamId: id,
+          name: id === 42 ? '4KL Les Aventuriers' : 'Autre film',
+          streamIcon: null,
+          rating: 8,
+          addedAt: 1,
+          categoryId: '1',
+          containerExtension: 'mkv',
+          year: 1981
+        }),
+        resolveMediaStream: resolveStreamSpy,
+        streamLock: {
+          current: (sid) => (sid === 'child' ? lockChild : lockMaster).current(),
+          acquire: (sid) => (sid === 'child' ? lockChild : lockMaster).acquire('playback'),
+          release: (tok, sid) => (sid === 'child' ? lockChild : lockMaster).release(tok),
+          getCapacity: (sid) => (sid === 'child' ? lockChild : lockMaster).getCapacity(),
+          hasFreeSlot: (sid) => {
+            const l = sid === 'child' ? lockChild : lockMaster
+            return l.activeCount < l.getCapacity()
+          }
+        }
+      })
+    )
+
+    const st = await srv.configure({ enabled: true, port: 0 })
+    const pairRes = await fetch(`${st.baseUrl}/pair-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: st.pairingPin, bearer: true })
+    })
+    const { sessionToken } = (await pairRes.json()) as { sessionToken: string }
+    const cookie = (pairRes.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+    const bearer = `Bearer ${sessionToken}`
+
+    // 0. Before TV starts: phone mints a VLC /media/<token> link AND starts Safari HLS on 'master'
+    const prePhoneLinkRes = await fetch(`${st.baseUrl}/api/media-link`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'movie', id: 99, sourceId: 'master' })
+    })
+    expect(prePhoneLinkRes.status).toBe(200)
+    const prePhoneLink = (await prePhoneLinkRes.json()) as { streamUrl: string }
+
+    const prePhoneHls = await fetch(`${st.baseUrl}/api/hls/start`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'movie', id: 99, sourceId: 'master' })
+    })
+    expect(prePhoneHls.status).toBe(200)
+    expect(getActive()?.client).toBe('safari')
+
+    // 1. Samsung TV registers online, then phone launches movie 42 on Samsung TV
+    await fetch(`${st.baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ waitMs: 0, player: { active: false } })
+    })
+    const tvPlayRes = await fetch(`${st.baseUrl}/api/play`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'samsung', type: 'movie', id: 42, sourceId: 'master' })
+    })
+    expect(tvPlayRes.status).toBe(200)
+    // Phone Safari HLS on the same 1-slot source MUST be preempted immediately!
+    expect(stopAllSpy).toHaveBeenCalled()
+    expect(getActive()).toBeNull()
+
+    // Samsung TV confirms active remote playback on 'master'
+    await fetch(`${st.baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        waitMs: 0,
+        player: {
+          active: true,
+          state: 'playing',
+          title: '4KL Les Aventuriers',
+          live: false,
+          local: false,
+          positionSecs: 120,
+          durationSecs: 6900
+        }
+      })
+    })
+    resolveStreamSpy.mockClear()
+
+    // 2. While Samsung TV streams on 'master':
+    //    - Phone /api/media-link (VLC) on 'master' -> 409
+    const blockedVlc = await fetch(`${st.baseUrl}/api/media-link`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'movie', id: 99, sourceId: 'master' })
+    })
+    expect(blockedVlc.status).toBe(409)
+    expect(((await blockedVlc.json()) as { error: string }).error).toContain('TV Samsung')
+
+    //    - Phone /api/hls/start (Safari) on 'master' -> 409
+    const blockedHls = await fetch(`${st.baseUrl}/api/hls/start`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'movie', id: 99, sourceId: 'master' })
+    })
+    expect(blockedHls.status).toBe(409)
+
+    //    - Stale/background iPhone VLC retry on the pre-minted /media/<token> -> 409 without touching upstream!
+    const staleVlcRetry = await fetch(prePhoneLink.streamUrl)
+    expect(staleVlcRetry.status).toBe(409)
+    expect(resolveStreamSpy).not.toHaveBeenCalled()
+
+    //    - Local Bibliothèque file on phone -> 200 OK (uses 0 IPTV connection)
+    const localPhoneRes = await fetch(`${st.baseUrl}/api/media-link`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'library', id: 10 })
+    })
+    expect(localPhoneRes.status).toBe(200)
+
+    //    - Second IPTV source ('child') on phone -> 200 OK
+    const childPhoneRes = await fetch(`${st.baseUrl}/api/media-link`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'movie', id: 99, sourceId: 'child' })
+    })
+    expect(childPhoneRes.status).toBe(200)
+
+    // 3. Once Samsung TV stops, phone /api/media-link on 'master' succeeds immediately
+    await fetch(`${st.baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ waitMs: 0, player: { active: false } })
+    })
+    const unblockedPhoneRes = await fetch(`${st.baseUrl}/api/media-link`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'movie', id: 99, sourceId: 'master' })
+    })
+    expect(unblockedPhoneRes.status).toBe(200)
+  })
+
+  it('allows concurrent Samsung TV + phone streaming when the IPTV source has capacity >= 2', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-tizen-2slot-'))
+    tmpDirs.push(dir)
+    const lock = new ConnectionLock(2)
+    const srv = new RemoteServer(dir, '127.0.0.1')
+    servers.push(srv)
+
+    srv.attach(
+      makeDeps({
+        getMasterConnectionId: () => 'master',
+        listConnections: () => [
+          { id: 'master', name: 'Principal', isMaster: true, includeInMix: true, maxConnections: 2 }
+        ],
+        getVodStream: (id) => ({
+          sourceId: 'master',
+          streamId: id,
+          name: 'Film 2-slots',
+          streamIcon: null,
+          rating: 8,
+          addedAt: 1,
+          categoryId: '1',
+          containerExtension: 'mkv',
+          year: 2024
+        }),
+        resolveMediaStream: () => ({ url: 'https://cdn.example/movie.mkv' }),
+        streamLock: {
+          current: () => lock.current(),
+          acquire: () => lock.acquire('playback'),
+          release: (tok) => lock.release(tok),
+          getCapacity: () => lock.getCapacity(),
+          hasFreeSlot: () => lock.activeCount < lock.getCapacity()
+        }
+      })
+    )
+
+    const st = await srv.configure({ enabled: true, port: 0 })
+    const pairRes = await fetch(`${st.baseUrl}/pair-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: st.pairingPin, bearer: true })
+    })
+    const { sessionToken } = (await pairRes.json()) as { sessionToken: string }
+    const cookie = (pairRes.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+
+    // Samsung TV streaming on 2-slot 'master'
+    await fetch(`${st.baseUrl}/api/tizen/poll`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        waitMs: 0,
+        player: { active: true, state: 'playing', title: 'Film TV', live: false, local: false }
+      })
+    })
+
+    // Phone /api/media-link on same 2-slot 'master' MUST be allowed
+    const phoneRes = await fetch(`${st.baseUrl}/api/media-link`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'movie', id: 99, sourceId: 'master' })
+    })
+    expect(phoneRes.status).toBe(200)
+  })
+})

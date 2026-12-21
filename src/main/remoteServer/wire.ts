@@ -212,6 +212,7 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
       current: (sourceId) => connectionLockPool.forSource(sourceId).current(),
       acquire: (sourceId) => connectionLockPool.forSource(sourceId).acquire('playback'),
       release: (token, sourceId) => connectionLockPool.forSource(sourceId).release(token),
+      getCapacity: (sourceId) => connectionLockPool.forSource(sourceId).getCapacity(),
       hasFreeSlot: (sourceId) => {
         const lock = connectionLockPool.forSource(sourceId)
         return lock.activeCount < lock.getCapacity()
