@@ -176,10 +176,10 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   .svg-ico-lg { width: 21px; height: 21px; }
   .time-row, .mini-s, .hls-seek-lbl, #pVolPct { font-variant-numeric: tabular-nums; }
   body {
-    display: flex; flex-direction: column; max-width: 520px; margin: 0 auto;
+    display: flex; flex-direction: column; width: 100%; max-width: 1120px; margin: 0 auto;
     background-image:
-      radial-gradient(360px 240px at 90% 0%, rgba(99,102,241,0.14), transparent 70%),
-      radial-gradient(280px 220px at 0% 100%, rgba(16,185,129,0.08), transparent 65%);
+      radial-gradient(480px 280px at 90% 0%, rgba(99,102,241,0.14), transparent 70%),
+      radial-gradient(360px 240px at 0% 100%, rgba(16,185,129,0.08), transparent 65%);
   }
   /* Recover maximum vertical viewport above iOS keyboard */
   body.kbd-open .mini,
@@ -299,18 +299,23 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   .panel.panel-flex.active { display: flex; flex-direction: column; }
   body.sheet-open .panel { overflow: hidden; }
 
-  /* Single horizontal scrollable section pills row */
+  /* Single horizontal scrollable section pills row with edge-fade affordance */
   .pills-wrap { position: relative; margin: 0 -12px 6px; padding: 0 12px; }
+  .pills-wrap::after {
+    content: ''; position: absolute; top: 0; right: 0; bottom: 2px; width: 26px;
+    background: linear-gradient(90deg, rgba(11,13,18,0), var(--bg));
+    pointer-events: none;
+  }
   .pills {
     display: flex; align-items: center; gap: 6px;
     overflow-x: auto; overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch; scrollbar-width: none;
-    padding-bottom: 2px;
+    padding: 0 18px 2px 0;
   }
   .pills::-webkit-scrollbar { display: none; }
   .pill {
-    flex-shrink: 0; min-height: 40px; font-size: 13px; font-weight: 600;
-    padding: 0 13px; border-radius: 999px; white-space: nowrap;
+    flex-shrink: 0; min-height: 38px; font-size: 13px; font-weight: 600;
+    padding: 0 12px; border-radius: 999px; white-space: nowrap;
     background: var(--surface); border: 1px solid var(--border); color: var(--muted);
     display: inline-flex; align-items: center; justify-content: center; gap: 5px;
     transition: background 0.15s, color 0.15s, border-color 0.15s;
@@ -432,12 +437,80 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   }
   .player-switch button.active { background: var(--accent); color: #fff; }
 
-  /* Filters bar (16px selects >= 44px tall) */
-  .cat-bar { display: grid; grid-template-columns: 1.2fr 1fr; gap: 6px; margin-bottom: 8px; }
+  /* Filters bar (searchable category picker button + sort + language pills) */
+  .cat-bar { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 6px; margin-bottom: 6px; }
+  .cat-bar.single { grid-template-columns: 1fr; }
   .cat-select, .sort-select {
-    width: 100%; min-width: 0; min-height: 44px; border-radius: 10px; padding: 0 10px;
+    width: 100%; min-width: 0; min-height: 44px; border-radius: 11px; padding: 0 10px;
     background-color: var(--surface); border: 1px solid var(--border); font-size: 16px; outline: none;
   }
+  .cat-btn-wrap { display: flex; align-items: stretch; min-width: 0; gap: 4px; }
+  .cat-picker-btn {
+    flex: 1; min-width: 0; min-height: 44px; border-radius: 11px; padding: 0 11px;
+    background: var(--surface); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-size: 14px; font-weight: 600; color: var(--text); text-align: left;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .cat-picker-btn.has-filter { background: var(--accent-soft); border-color: rgba(99,102,241,0.55); color: #e0e7ff; }
+  .cat-picker-btn:active { transform: scale(0.985); }
+  .cat-picker-lbl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cat-clear-btn {
+    width: 40px; min-height: 44px; flex-shrink: 0; border-radius: 11px;
+    background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    display: grid; place-items: center; font-size: 14px;
+  }
+  .cat-clear-btn:active { background: var(--surface-2); color: var(--text); }
+
+  /* Quick language & library filter chips */
+  .lang-bar {
+    display: flex; align-items: center; gap: 6px; margin: 0 -12px 8px; padding: 0 12px 2px;
+    overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  }
+  .lang-bar::-webkit-scrollbar { display: none; }
+  .lang-chip {
+    flex-shrink: 0; min-height: 36px; padding: 0 11px; border-radius: 999px;
+    font-size: 12.5px; font-weight: 600; white-space: nowrap;
+    background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    display: inline-flex; align-items: center; gap: 5px;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .lang-chip:active { transform: scale(0.96); }
+  .lang-chip.active { background: var(--accent-soft); border-color: rgba(99,102,241,0.65); color: #e0e7ff; }
+  .lang-chip.active-sub { background: var(--phone-soft); border-color: rgba(16,185,129,0.6); color: #a7f3d0; }
+  .lang-sep { width: 1px; height: 18px; background: var(--border-strong); flex-shrink: 0; margin: 0 2px; }
+
+  /* Searchable category list inside #catPickerSheet */
+  .cat-search-inp {
+    width: 100%; height: 44px; border-radius: 12px; padding: 0 12px; margin-bottom: 10px;
+    background: var(--bg); border: 1px solid var(--border-strong); color: var(--text); font-size: 16px; outline: none;
+  }
+  .cat-search-inp:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(99,102,241,0.22); }
+  .cat-opt-list { display: flex; flex-direction: column; gap: 6px; }
+  .cat-opt {
+    width: 100%; min-height: 46px; padding: 10px 12px; border-radius: 12px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 14px; font-weight: 500; text-align: left; color: var(--text);
+  }
+  .cat-opt.active { background: var(--accent-soft); border-color: rgba(99,102,241,0.6); color: #e0e7ff; font-weight: 700; }
+  .cat-opt:active { transform: scale(0.99); }
+  .cat-opt-name { flex: 1; min-width: 0; overflow-wrap: break-word; }
+  .cat-opt-cnt { font-size: 12px; font-weight: 600; color: var(--muted); flex-shrink: 0; }
+  .cat-opt.active .cat-opt-cnt { color: #c7d2fe; }
+
+  /* Floating Scroll-to-Top button */
+  .scroll-top-btn {
+    position: fixed; right: max(14px, env(safe-area-inset-right)); bottom: calc(74px + env(safe-area-inset-bottom));
+    width: 44px; height: 44px; border-radius: 999px; z-index: 30;
+    background: rgba(23,26,33,0.94); border: 1px solid rgba(99,102,241,0.5); color: #e0e7ff;
+    display: none; place-items: center; font-size: 18px; font-weight: 700;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.5); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  }
+  .scroll-top-btn.show { display: grid; }
+  .scroll-top-btn:active { transform: scale(0.92); background: var(--accent); color: #fff; }
+  body.mini-shown .scroll-top-btn { bottom: calc(134px + env(safe-area-inset-bottom)); }
+  body.kbd-open .scroll-top-btn, body.sheet-open .scroll-top-btn { display: none !important; }
 
   .sub-lbl { font-size: 12px; color: var(--muted); margin: 8px 0 6px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
   .sub-lbl.lib-lbl { color: #6ee7b7; }
@@ -477,8 +550,8 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     background: var(--accent); color: #fff; font-weight: 600; font-size: 12.5px;
   }
 
-  /* 3-column poster grid */
-  .poster-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; }
+  /* Responsive poster grid: 3 cols (iPhone 14/SE) → 4 cols (Plus/Pro Max) → 5–7 cols (landscape/iPad) */
+  .poster-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
   .card {
     background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
     overflow: hidden; text-align: left; display: flex; flex-direction: column; padding: 0;
@@ -508,6 +581,12 @@ export function renderMobileAppHtml(cspNonce?: string): string {
     font-size: 9.5px; font-weight: 700; padding: 2px 6px; border-radius: 6px;
     background: rgba(11,13,18,0.86); border: 1px solid rgba(245,158,11,0.48);
     color: #fde68a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tag-br {
+    position: absolute; bottom: 6px; right: 5px;
+    font-size: 9.5px; font-weight: 800; padding: 2px 5px; border-radius: 6px;
+    background: rgba(11,13,18,0.88); border: 1px solid rgba(99,102,241,0.52);
+    color: #c7d2fe; letter-spacing: 0.02em;
   }
   .prog-track { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255,255,255,0.2); }
   .prog-fill { height: 100%; background: var(--accent); }
@@ -761,7 +840,7 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   }
   .backdrop.open { display: flex; }
   .sheet {
-    width: 100%; max-width: 520px; max-height: 88dvh;
+    width: 100%; max-width: 680px; max-height: 88dvh;
     background: #141822; border-top-left-radius: 22px; border-top-right-radius: 22px;
     border-top: 1px solid rgba(255,255,255,0.14);
     display: flex; flex-direction: column; overflow: hidden;
@@ -912,6 +991,58 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   .toast.show { display: block; }
   .empty { text-align: center; color: var(--muted); font-size: 14px; padding: 28px 14px; line-height: 1.5; }
   .loading-fade { opacity: 0.55; transition: opacity 0.15s; }
+
+  /* --- Responsive breakpoints: iPhone Plus / Pro Max (412px+), Landscape (640px+), iPad (880px+) --- */
+  @media (min-width: 412px) {
+    .poster-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    .detail-poster { width: 98px; }
+    .card-title { font-size: 12px; }
+  }
+  @media (min-width: 640px) {
+    .panel { padding: 4px max(18px, env(safe-area-inset-right)) 16px max(18px, env(safe-area-inset-left)); }
+    .header { padding-left: max(18px, env(safe-area-inset-left)); padding-right: max(18px, env(safe-area-inset-right)); }
+    .pills-wrap, .source-bar, .lang-bar { margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; }
+    .pills-wrap::after { display: none; }
+    .search-sticky { margin-left: -18px; margin-right: -18px; padding-left: 18px; padding-right: 18px; }
+    .poster-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 11px; }
+    .live-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .guide-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .cat-bar { grid-template-columns: minmax(220px, 1.4fr) minmax(160px, 0.9fr); max-width: 560px; }
+    .card-title { font-size: 12.5px; }
+    .detail-poster { width: 112px; }
+    .player-wrap { max-width: 520px; margin: 0 auto; }
+  }
+  @media (min-width: 720px) and (min-height: 580px) {
+    .backdrop { align-items: center; padding: 20px; }
+    .sheet { border-radius: 22px; border: 1px solid rgba(255,255,255,0.14); max-height: 84dvh; }
+    #hlsSheet { padding: 0; align-items: flex-end; }
+  }
+  @media (min-width: 880px) {
+    .poster-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+    .cat-opt-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  }
+  @media (min-width: 1060px) {
+    .poster-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+    .live-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  /* Compact chrome in phone landscape so maximum vertical area stays for catalog browsing */
+  @media (orientation: landscape) and (max-height: 500px) {
+    .header { padding-top: calc(env(safe-area-inset-top) + 3px); padding-bottom: 3px; }
+    .brand { font-size: 16px; min-height: 34px; }
+    .cast-pill, .icon-btn { min-height: 34px; height: 34px; }
+    .icon-btn { width: 34px; }
+    .search-sticky { padding-top: 2px; padding-bottom: 4px; margin-bottom: 5px; }
+    .search-input { height: 38px; }
+    .search-clear { height: 38px; }
+    .pill { min-height: 34px; font-size: 12.5px; }
+    .tabbar { padding-top: 3px; padding-bottom: calc(4px + env(safe-area-inset-bottom)); }
+    .tab { flex-direction: row; gap: 6px; min-height: 36px; font-size: 12px; }
+    .mini { padding: 3px 12px; }
+    .mini-text { min-height: 36px; }
+    .mini-btn { width: 36px; height: 36px; }
+    .scroll-top-btn { bottom: calc(52px + env(safe-area-inset-bottom)); }
+    body.mini-shown .scroll-top-btn { bottom: calc(98px + env(safe-area-inset-bottom)); }
+  }
 </style>
 </head>
 <body>
@@ -953,8 +1084,8 @@ export function renderMobileAppHtml(cspNonce?: string): string {
           <button type="button" class="pill" data-sec="movies">Films</button>
           <button type="button" class="pill" data-sec="series">Séries</button>
           <button type="button" class="pill" data-sec="live">Direct</button>
-          <button type="button" class="pill" data-sec="favorites">Favoris</button>
           <button type="button" class="pill active" data-sec="library">Bibliothèque</button>
+          <button type="button" class="pill" data-sec="favorites">Favoris</button>
           <button type="button" class="pill" data-sec="guide"><svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>Guide TV</button>
         </div>
       </div>
@@ -1250,6 +1381,22 @@ export function renderMobileAppHtml(cspNonce?: string): string {
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <button type="button" class="scroll-top-btn" id="scrollTopBtn" aria-label="Revenir en haut">↑</button>
+
+  <!-- Searchable Category Picker Sheet -->
+  <div class="backdrop" id="catPickerSheet">
+    <div class="sheet">
+      <div class="sheet-head" data-swipe-close="catPickerSheet">
+        <div class="handle-bar"></div>
+        <div class="sheet-head-title" id="catPickerTitle">Choisir une catégorie</div>
+        <button type="button" class="sheet-close-x" data-close-sheet aria-label="Fermer">✕</button>
+      </div>
+      <div class="sheet-body">
+        <input type="search" class="cat-search-inp" id="catFilterInput" inputmode="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Filtrer les catégories…" aria-label="Filtrer les catégories" />
+        <div class="cat-opt-list" id="catPickerList"></div>
+      </div>
+    </div>
+  </div>
 
 <script${nonceAttr}>
 // Clean ephemeral ?pair=... from the URL bar once iOS standalone WebClip has opened.
@@ -1310,6 +1457,12 @@ const S = {
   guideLoading: false,
   guideError: null,
   selectedCat: '',
+  lang: { movies: '', series: '' },
+  subFr: { movies: false, series: false },
+  searchLang: '',
+  searchSubFr: false,
+  libFilter: 'all',
+  libSort: 'recent',
   sort: { movies: 'addedAt:desc', series: 'lastModified:desc', live: 'number:asc' },
   page: 1,
   browse: { categories: [], items: [], total: 0, loading: false },
@@ -1327,6 +1480,7 @@ const SORT_OPTIONS = {
   series: [['lastModified:desc','Récents'],['name:asc','Titre A→Z'],['rating:desc','Mieux notées'],['year:desc','Par année']],
   live: [['number:asc','Ordre'],['name:asc','Nom A→Z']]
 };
+const LANG_OPTIONS = [['','Toutes'],['fr','VF'],['vo','VO'],['multi','Multi']];
 
 const SECTION_PLACEHOLDERS = {
   resume: 'Chercher dans Reprendre…',
@@ -1874,6 +2028,10 @@ async function loadSection(resetPage = true) {
       if (S.selectedCat) qs.set('categoryId', S.selectedCat);
       if (sortBy) qs.set('sortBy', sortBy);
       if (sortDir) qs.set('sortDir', sortDir);
+      if (S.section === 'movies' || S.section === 'series') {
+        if (S.lang[S.section]) qs.set('audio', S.lang[S.section]);
+        if (S.subFr[S.section]) qs.set('subFr', '1');
+      }
       const data = await req('/api/browse?' + qs.toString());
       if (mySeq !== sectionReqSeq) return;
       if (resetPage) {
@@ -1929,6 +2087,7 @@ function cardHtml(kind, item, opts = {}) {
       (badge ? '<span class="tag-tl' + badgeCls + '">' + esc(badge) + '</span>' : '') +
       (item.rating > 0 ? '<span class="tag-tr">★ ' + Number(item.rating).toFixed(1) + '</span>' : '') +
       (item.sourceName ? '<span class="tag-bl">' + esc(item.sourceName) + '</span>' : '') +
+      (item.lang ? '<span class="tag-br">' + esc(item.lang) + '</span>' : '') +
       (pct > 0 ? '<div class="prog-track"><div class="prog-fill" style="width:' + pct + '%"></div></div>' : '') +
     '</div>' +
     '<div class="card-info"><div class="card-title">' + esc(item.title) + '</div>' +
@@ -2230,7 +2389,82 @@ function buildZeroHitRescue(q, eff, totals) {
   return btns.length ? '<div class="rescue-stack">' + btns.join('') + '</div>' : '';
 }
 
+let infiniteObs = null;
+function setupInfiniteScroll(btnId, onTrigger) {
+  if (infiniteObs) { infiniteObs.disconnect(); infiniteObs = null; }
+  const btn = $(btnId);
+  if (!btn || typeof IntersectionObserver === 'undefined') return;
+  infiniteObs = new IntersectionObserver((entries) => {
+    for (const ent of entries) {
+      if (ent.isIntersecting && !btn.disabled) {
+        onTrigger();
+        break;
+      }
+    }
+  }, { root: $('tabBrowse'), rootMargin: '280px 0px' });
+  infiniteObs.observe(btn);
+}
+
+function buildLangFilterHtml(audioVal, subFrVal) {
+  return '<div class="lang-bar" role="group" aria-label="Filtre de langue">' +
+    LANG_OPTIONS.map(([val, lbl]) =>
+      '<button type="button" class="lang-chip' + (audioVal === val ? ' active' : '') + '" data-lang-audio="' + val + '">' + lbl + '</button>'
+    ).join('') +
+    '<span class="lang-sep" aria-hidden="true"></span>' +
+    '<button type="button" class="lang-chip' + (subFrVal ? ' active-sub' : '') + '" data-lang-subfr="1">' + (subFrVal ? '✓ ' : '') + 'ST FR</button>' +
+  '</div>';
+}
+
+function renderCatPickerList(filterText) {
+  const listEl = $('catPickerList');
+  if (!listEl) return;
+  const b = S.browse;
+  const q = normText(filterText || '');
+  const cats = b.categories || [];
+  const filtered = q ? cats.filter((c) => matchesQuery(c.name, filterText)) : cats;
+  const allCount = cats.reduce((acc, c) => acc + (c.count || 0), 0) || b.total || 0;
+  let html = '';
+  if (!q) {
+    html += '<button type="button" class="cat-opt' + (!S.selectedCat ? ' active' : '') + '" data-pick-cat="">' +
+      '<span class="cat-opt-name">Toutes les catégories</span>' +
+      '<span class="cat-opt-cnt">' + (!S.selectedCat ? '✓ ' : '') + (allCount > 0 ? allCount : '') + '</span></button>';
+  }
+  if (!filtered.length) {
+    html += '<div class="empty" style="padding:18px 8px">Aucune catégorie trouvée pour « ' + esc(filterText) + ' ».</div>';
+  } else {
+    html += filtered.map((c) => {
+      const act = S.selectedCat === c.id;
+      return '<button type="button" class="cat-opt' + (act ? ' active' : '') + '" data-pick-cat="' + esc(c.id) + '">' +
+        '<span class="cat-opt-name">' + esc(c.name) + '</span>' +
+        '<span class="cat-opt-cnt">' + (act ? '✓ ' : '') + (c.count != null ? c.count : '') + '</span></button>';
+    }).join('');
+  }
+  listEl.innerHTML = html;
+  listEl.querySelectorAll('[data-pick-cat]').forEach((btn) => {
+    btn.onclick = () => {
+      const next = btn.dataset.pickCat || '';
+      closeSheets();
+      if (S.selectedCat !== next) {
+        S.selectedCat = next;
+        $('tabBrowse').scrollTop = 0;
+        void loadSection(true);
+      }
+    };
+  });
+}
+
+function openCatPicker() {
+  const secLbl = S.section === 'movies' ? 'Catégories — Films' : S.section === 'series' ? 'Catégories — Séries' : 'Catégories — Direct';
+  $('catPickerTitle').textContent = secLbl + ' (' + (S.browse.categories?.length || 0) + ')';
+  const inp = $('catFilterInput');
+  inp.value = '';
+  inp.placeholder = 'Filtrer parmi ' + (S.browse.categories?.length || 0) + ' catégories…';
+  renderCatPickerList('');
+  openSheet('catPickerSheet');
+}
+
 function renderBrowseResults() {
+  if (infiniteObs) { infiniteObs.disconnect(); infiniteObs = null; }
   updateSectionPills();
   renderScopeChips();
   const q = S.search.trim();
@@ -2278,8 +2512,25 @@ function renderBrowseResults() {
   }
 
   if (q) {
-    filtersEl.innerHTML = '';
     const eff = getEffectiveSearchScope();
+    if (eff === 'movie' || eff === 'series' || eff === 'all') {
+      filtersEl.innerHTML = buildLangFilterHtml(S.searchLang, S.searchSubFr);
+      filtersEl.querySelectorAll('[data-lang-audio]').forEach((b) => {
+        b.onclick = () => {
+          S.searchLang = b.dataset.langAudio || '';
+          void runSearch(q, true);
+        };
+      });
+      const subBtn = filtersEl.querySelector('[data-lang-subfr]');
+      if (subBtn) {
+        subBtn.onclick = () => {
+          S.searchSubFr = !S.searchSubFr;
+          void runSearch(q, true);
+        };
+      }
+    } else {
+      filtersEl.innerHTML = '';
+    }
 
     // Client-side scoped search for Favoris
     if (eff === 'favorites') {
@@ -2362,7 +2613,10 @@ function renderBrowseResults() {
       }
       resEl.innerHTML = html;
       bindBrowseHandlers(resEl);
-      if ($('searchMoreBtn')) $('searchMoreBtn').onclick = () => void runSearch(q, false);
+      if ($('searchMoreBtn')) {
+        $('searchMoreBtn').onclick = () => void runSearch(q, false);
+        setupInfiniteScroll('searchMoreBtn', () => void runSearch(q, false));
+      }
       return;
     }
 
@@ -2380,7 +2634,10 @@ function renderBrowseResults() {
       }
       resEl.innerHTML = html;
       bindBrowseHandlers(resEl);
-      if ($('searchMoreBtn')) $('searchMoreBtn').onclick = () => void runSearch(q, false);
+      if ($('searchMoreBtn')) {
+        $('searchMoreBtn').onclick = () => void runSearch(q, false);
+        setupInfiniteScroll('searchMoreBtn', () => void runSearch(q, false));
+      }
       return;
     }
 
@@ -2398,7 +2655,10 @@ function renderBrowseResults() {
       }
       resEl.innerHTML = html;
       bindBrowseHandlers(resEl);
-      if ($('searchMoreBtn')) $('searchMoreBtn').onclick = () => void runSearch(q, false);
+      if ($('searchMoreBtn')) {
+        $('searchMoreBtn').onclick = () => void runSearch(q, false);
+        setupInfiniteScroll('searchMoreBtn', () => void runSearch(q, false));
+      }
       return;
     }
 
@@ -2416,7 +2676,10 @@ function renderBrowseResults() {
       }
       resEl.innerHTML = html;
       bindBrowseHandlers(resEl);
-      if ($('searchMoreBtn')) $('searchMoreBtn').onclick = () => void runSearch(q, false);
+      if ($('searchMoreBtn')) {
+        $('searchMoreBtn').onclick = () => void runSearch(q, false);
+        setupInfiniteScroll('searchMoreBtn', () => void runSearch(q, false));
+      }
       return;
     }
 
@@ -2442,23 +2705,64 @@ function renderBrowseResults() {
 
   // Non-search browse views
   if (S.section === 'library') {
-    filtersEl.innerHTML = '';
     const lib = S.library;
-    if (!lib) { resEl.innerHTML = '<div class="empty">Chargement…</div>'; return; }
+    if (!lib) { filtersEl.innerHTML = ''; resEl.innerHTML = '<div class="empty">Chargement…</div>'; return; }
     if (!lib.movies.length && !lib.series.length && !lib.others.length) {
+      filtersEl.innerHTML = '';
       resEl.innerHTML = '<div class="empty">Aucun fichier téléchargé dans la Bibliothèque.<br/><br/>Parcourez <strong>Films</strong>, <strong>Séries</strong> ou <strong>Direct</strong> ci-dessus.</div>';
       return;
     }
+    const hasNas = lib.movies.some((m) => m.source === 'extra') || lib.others.some((o) => o.source === 'extra');
+    const hasDownloads = lib.movies.some((m) => m.source !== 'extra') || lib.series.length > 0 || lib.others.some((o) => o.source !== 'extra');
+    if (S.libFilter === 'nas' && !hasNas) S.libFilter = 'all';
+    if (S.libFilter === 'downloads' && !hasDownloads) S.libFilter = 'all';
+
+    let libBarHtml = '<div class="lang-bar" role="group" aria-label="Filtres Bibliothèque">';
+    if (hasNas && hasDownloads) {
+      libBarHtml +=
+        '<button type="button" class="lang-chip' + (S.libFilter === 'all' ? ' active' : '') + '" data-lib-flt="all">Tous</button>' +
+        '<button type="button" class="lang-chip' + (S.libFilter === 'downloads' ? ' active' : '') + '" data-lib-flt="downloads">Téléchargés</button>' +
+        '<button type="button" class="lang-chip' + (S.libFilter === 'nas' ? ' active-sub' : '') + '" data-lib-flt="nas">NAS</button>' +
+        '<span class="lang-sep" aria-hidden="true"></span>';
+    }
+    libBarHtml +=
+      '<button type="button" class="lang-chip' + (S.libSort === 'recent' ? ' active' : '') + '" data-lib-sort="recent">Récents</button>' +
+      '<button type="button" class="lang-chip' + (S.libSort === 'name' ? ' active' : '') + '" data-lib-sort="name">A→Z</button>' +
+      '<button type="button" class="lang-chip' + (S.libSort === 'size' ? ' active' : '') + '" data-lib-sort="size">Taille</button>' +
+    '</div>';
+    filtersEl.innerHTML = libBarHtml;
+    filtersEl.querySelectorAll('[data-lib-flt]').forEach((b) => {
+      b.onclick = () => { S.libFilter = b.dataset.libFlt || 'all'; renderBrowseResults(); };
+    });
+    filtersEl.querySelectorAll('[data-lib-sort]').forEach((b) => {
+      b.onclick = () => { S.libSort = b.dataset.libSort || 'recent'; renderBrowseResults(); };
+    });
+
+    const matchSrc = (src) => S.libFilter === 'all' || (S.libFilter === 'nas' ? src === 'extra' : src !== 'extra');
+    const sortByLib = (arr, sizeFn) => {
+      const copy = [...arr];
+      if (S.libSort === 'name') copy.sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'fr'));
+      else if (S.libSort === 'size') copy.sort((a, b) => (sizeFn(b) || 0) - (sizeFn(a) || 0));
+      else copy.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+      return copy;
+    };
+    const fMovies = sortByLib(lib.movies.filter((m) => matchSrc(m.source)), (m) => m.sizeBytes);
+    const fSeries = S.libFilter === 'nas'
+      ? []
+      : sortByLib(lib.series.map((s, idx) => ({ ...s, _idx: idx })), (s) => s.totalSizeBytes);
+    const fOthers = sortByLib(lib.others.filter((o) => matchSrc(o.source)), (o) => o.sizeBytes);
+
     let html = '';
-    if (lib.movies.length || lib.series.length) {
+    if (fMovies.length || fSeries.length) {
       html += '<div class="poster-grid">' +
-        lib.movies.map((m) => cardHtml('library-movie', { id: m.libraryId, title: m.title, image: m.image }, { libraryId: m.libraryId, badge: fmtSize(m.sizeBytes) || 'Local', progressPct: m.progressPct, sub: m.resumeSecs ? 'À ' + fmtTime(m.resumeSecs) : 'Hors-ligne' })).join('') +
-        lib.series.map((s, idx) => cardHtml('library-series', { id: idx, title: s.title, image: s.image }, { badge: s.episodes.length + ' ép.', sub: fmtSize(s.totalSizeBytes) })).join('') +
+        fMovies.map((m) => cardHtml('library-movie', { id: m.libraryId, title: m.title, image: m.image }, { libraryId: m.libraryId, badge: m.source === 'extra' ? 'NAS' : (fmtSize(m.sizeBytes) || 'Local'), progressPct: m.progressPct, sub: m.resumeSecs ? 'À ' + fmtTime(m.resumeSecs) : (fmtSize(m.sizeBytes) || 'Hors-ligne') })).join('') +
+        fSeries.map((s) => cardHtml('library-series', { id: s._idx, title: s.title, image: s.image }, { badge: s.episodes.length + ' ép.', sub: fmtSize(s.totalSizeBytes) })).join('') +
         '</div>';
     }
-    if (lib.others.length) {
-      html += '<div class="sub-lbl">Enregistrements & autres fichiers</div><div class="live-list">' + lib.others.map(libOtherRowHtml).join('') + '</div>';
+    if (fOthers.length) {
+      html += '<div class="sub-lbl"><span>' + (S.libFilter === 'nas' ? 'Fichiers NAS' : 'Enregistrements & autres fichiers') + ' (' + fOthers.length + ')</span></div><div class="live-list">' + fOthers.map(libOtherRowHtml).join('') + '</div>';
     }
+    if (!html) html = '<div class="empty">Aucun fichier dans ce filtre.</div>';
     resEl.innerHTML = html;
     bindBrowseHandlers(resEl);
     return;
@@ -2510,18 +2814,47 @@ function renderBrowseResults() {
   const b = S.browse;
   const sortOpts = SORT_OPTIONS[S.section] || [];
   const curSort = S.sort[S.section] || '';
-  filtersEl.innerHTML = '<div class="cat-bar"><select class="cat-select" id="catSelect" aria-label="Catégorie"><option value="">Toutes (' + b.total + ')</option>' +
-    b.categories.map((c) => '<option value="' + esc(c.id) + '" ' + (S.selectedCat === c.id ? 'selected' : '') + '>' + esc(c.name) + (c.count != null ? ' (' + c.count + ')' : '') + '</option>').join('') +
-    '</select>' +
+  const activeCat = S.selectedCat ? (b.categories.find((c) => c.id === S.selectedCat) || null) : null;
+  const catBtnLbl = activeCat ? activeCat.name : ('Toutes (' + b.total + ')');
+  let filterHtml = '<div class="cat-bar' + (sortOpts.length ? '' : ' single') + '">' +
+    '<div class="cat-btn-wrap">' +
+      '<button type="button" class="cat-picker-btn' + (S.selectedCat ? ' has-filter' : '') + '" id="openCatPicker" aria-label="Choisir une catégorie">' +
+        '<span class="cat-picker-lbl">' + esc(catBtnLbl) + '</span>' +
+        '<span style="opacity:0.7;font-size:12px">▾</span>' +
+      '</button>' +
+      (S.selectedCat ? '<button type="button" class="cat-clear-btn" id="clearCatBtn" aria-label="Réinitialiser la catégorie">✕</button>' : '') +
+    '</div>' +
     (sortOpts.length ? '<select class="sort-select" id="sortSelect" aria-label="Trier">' + sortOpts.map(([v, lbl]) => '<option value="' + v + '" ' + (curSort === v ? 'selected' : '') + '>' + esc(lbl) + '</option>').join('') + '</select>' : '') +
     '</div>';
-  $('catSelect').onchange = (e) => { S.selectedCat = e.target.value; void loadSection(true); };
+  if (S.section === 'movies' || S.section === 'series') {
+    filterHtml += buildLangFilterHtml(S.lang[S.section] || '', Boolean(S.subFr[S.section]));
+  }
+  filtersEl.innerHTML = filterHtml;
+  $('openCatPicker').onclick = () => openCatPicker();
+  if ($('clearCatBtn')) $('clearCatBtn').onclick = () => { S.selectedCat = ''; $('tabBrowse').scrollTop = 0; void loadSection(true); };
   if ($('sortSelect')) $('sortSelect').onchange = (e) => { S.sort[S.section] = e.target.value; void loadSection(true); };
+  if (S.section === 'movies' || S.section === 'series') {
+    filtersEl.querySelectorAll('[data-lang-audio]').forEach((btn) => {
+      btn.onclick = () => {
+        S.lang[S.section] = btn.dataset.langAudio || '';
+        $('tabBrowse').scrollTop = 0;
+        void loadSection(true);
+      };
+    });
+    const subBtn = filtersEl.querySelector('[data-lang-subfr]');
+    if (subBtn) {
+      subBtn.onclick = () => {
+        S.subFr[S.section] = !S.subFr[S.section];
+        $('tabBrowse').scrollTop = 0;
+        void loadSection(true);
+      };
+    }
+  }
 
   if (!b.items.length) {
     const emptyHint = S.counts && S.counts.movies === 0 && S.counts.series === 0 && S.counts.live === 0
       ? 'Catalogue vide. Touchez <strong>↻</strong> en haut à droite pour charger vos films et séries.'
-      : 'Aucun contenu dans cette catégorie.';
+      : 'Aucun contenu avec ces filtres.';
     resEl.innerHTML = '<div class="empty">' + emptyHint + '</div>';
     return;
   }
@@ -2537,7 +2870,11 @@ function renderBrowseResults() {
   }
   resEl.innerHTML = html;
   bindBrowseHandlers(resEl);
-  if ($('loadMoreBtn')) $('loadMoreBtn').onclick = () => { S.page++; void loadSection(false); };
+  if ($('loadMoreBtn')) {
+    const triggerMore = () => { S.page++; void loadSection(false); };
+    $('loadMoreBtn').onclick = triggerMore;
+    setupInfiniteScroll('loadMoreBtn', triggerMore);
+  }
 }
 
 function appendBrowseItems(newItems) {
@@ -2553,7 +2890,9 @@ function appendBrowseItems(newItems) {
     if (S.browse.items.length < S.browse.total) {
       lm.disabled = false;
       lm.textContent = 'Afficher plus (' + S.browse.items.length + ' / ' + S.browse.total + ')';
+      setupInfiniteScroll('loadMoreBtn', () => { S.page++; void loadSection(false); });
     } else {
+      if (infiniteObs) { infiniteObs.disconnect(); infiniteObs = null; }
       lm.remove();
     }
   }
@@ -3618,11 +3957,16 @@ function renderPlayer() {
 function renderMini() {
   const mp = $('mini');
   const screen = getActivePlayerScreen();
-  if (!screen || S.tab === 'player') { mp.classList.add('hidden'); return; }
+  if (!screen || S.tab === 'player') {
+    mp.classList.add('hidden');
+    document.body.classList.remove('mini-shown');
+    return;
+  }
   const isSamsung = screen === 'samsung';
   const p = isSamsung ? S.tizen.player : S.player;
   const label = isSamsung ? 'TV Samsung' : 'PC';
   mp.classList.remove('hidden');
+  document.body.classList.add('mini-shown');
   $('miniTitle').textContent = p.title || ('Lecture sur ' + label);
   const hasDur = isSamsung ? (!p.live && p.durationSecs > 0) : Boolean(p.durationSecs);
   $('miniSub').textContent = hasDur
@@ -3643,6 +3987,9 @@ function switchTab(next) {
   $('tabPlayer').classList.toggle('active', S.tab === 'player');
   if (S.tab === 'remote') $('tabRemote').scrollTop = 0;
   if (S.tab === 'player') { $('tabPlayer').scrollTop = 0; renderPlayer(); }
+  if ($('scrollTopBtn')) {
+    $('scrollTopBtn').classList.toggle('show', S.tab === 'browse' && $('tabBrowse').scrollTop > 450);
+  }
   renderMini();
 }
 
@@ -3758,6 +4105,10 @@ async function runSearch(query, resetPage = true) {
   const pageSize = apiScope === 'all' ? 20 : 30;
   const curSrc = S.sourceScope || 'master';
   const qs = new URLSearchParams({ q: query, scope: apiScope, page: String(page), pageSize: String(pageSize), source: curSrc });
+  if (apiScope === 'movie' || apiScope === 'series' || apiScope === 'all') {
+    if (S.searchLang) qs.set('audio', S.searchLang);
+    if (S.searchSubFr) qs.set('subFr', '1');
+  }
   try {
     const res = await req('/api/search?' + qs.toString(), { signal: resetPage ? searchAbort.signal : undefined });
     if (mySeq !== searchReqSeq || S.search.trim() !== query || S.section === 'guide') return;
@@ -3934,6 +4285,14 @@ $('openTarget').onclick = () => openSheet('targetSheet');
 $('targetSamsung').onclick = () => { setTarget('samsung'); closeSheets(); };
 $('targetPc').onclick = () => { setTarget('pc'); closeSheets(); };
 $('targetPhone').onclick = () => { setTarget('phone'); closeSheets(); };
+$('catFilterInput').oninput = (e) => renderCatPickerList(e.target.value);
+$('tabBrowse').addEventListener('scroll', () => {
+  const show = $('tabBrowse').scrollTop > 450 && S.tab === 'browse';
+  $('scrollTopBtn').classList.toggle('show', show);
+}, { passive: true });
+$('scrollTopBtn').onclick = () => {
+  $('tabBrowse').scrollTo({ top: 0, behavior: 'smooth' });
+};
 
 $('sectionPills').querySelectorAll('.pill').forEach((p) => {
   p.onclick = () => {

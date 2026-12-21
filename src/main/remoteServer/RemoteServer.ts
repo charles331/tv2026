@@ -1917,6 +1917,8 @@ export class RemoteServer {
           return {
             libraryId: i.id,
             streamId: i.streamId,
+            source: i.source,
+            addedAt: i.addedAt,
             title: displayName(i.title),
             image: img(i.image),
             sizeBytes: i.sizeBytes,
@@ -1991,6 +1993,7 @@ export class RemoteServer {
           libraryId: i.id,
           kind: i.kind,
           source: i.source,
+          addedAt: i.addedAt,
           seriesName: i.seriesName,
           image: img(i.image),
           title: displayName(i.title),
