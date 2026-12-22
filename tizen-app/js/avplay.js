@@ -3,6 +3,7 @@
  */
 (function () {
   var LIVE_HLS_SYNC_KEY = 'tv2026_tizen_live_hls_sync_v1';
+  var AUTO_RESYNC_OFF_KEY = 'tv2026_tizen_auto_resync_off_v1';
 
   var state = {
     active: false,
@@ -107,6 +108,150 @@
     }
   }
 
+  // --- Automatic A/V resync (direct VOD playback) ---
+  // AVPlay can lose its audio mid-movie: the sound stops and the picture stutters, without any
+  // error or buffering event. A seek to the current position recovers it (same as "Resync").
+  // Detected as the media clock drifting off the wall clock in 2 of the last 4 windows:
+  // measured on a TV, it is steady at 1.00 and drops to 0.79-0.85 when the sound goes.
+  // It can also freeze silently (no buffering event, clock stuck): the same seek recovers it.
+  var RACE_WINDOW_MS = 3000;
+  var RACE_WINDOWS = 4;
+  var RACE_MIN_RATE = 1.33;
+  var SLOW_MAX_RATE = 0.9;
+  var SETTLE_MS = 5000; // after a start, seek, pause or rebuffer the clock is irregular
+  var RACE_JUMP_MS = 10000;
+  var RACE_MAX_FIXES = 3;
+  var RACE_FIX_PERIOD_MS = 600000;
+  var RACE_REPEAT_MS = 60000;
+  var FREEZE_MS = 8000;
+  var FREEZE_MIN_ADVANCE_MS = 1000;
+  var FREEZE_POLL_MS = 1000;
+  var race = { quietUntil: 0, wall: 0, media: 0, last: 0, bad: [], fixes: [] };
+  // AVPlay seeks block the page for seconds (4-8 s measured on a 4K MKV) and stacking them can
+  // wedge the player: one at a time, and reopen the stream when the previous one did not help.
+  var SEEK_BUSY_MS = 10000;
+  var SEEK_BUFFER_MS = 15000;
+  var SEEK_FAILED_MS = 60000;
+  var seekInfo = { at: 0, goodAt: 0, buffering: false };
+  var freeze = { wall: 0, media: 0, timer: null };
+
+  function resetRace() {
+    race.wall = 0;
+    race.bad = [];
+    race.quietUntil = Date.now() + SETTLE_MS;
+    freeze.wall = 0;
+  }
+
+  function markSeek() {
+    seekInfo.at = Date.now();
+  }
+
+  /** Re-align sound and picture at `targetMs`. Returns false when a seek is still settling. */
+  function realign(targetMs) {
+    var since = seekInfo.at ? Date.now() - seekInfo.at : Infinity;
+    if (since < SEEK_BUSY_MS) return false;
+    if (since < SEEK_FAILED_MS && seekInfo.goodAt < seekInfo.at) {
+      seekInfo.at = 0;
+      retryDirectPlayback(state.playSeq, false);
+      return true;
+    }
+    markSeek();
+    window.webapis.avplay.seekTo(Math.max(0, Math.floor(targetMs)), function () {}, function () {});
+    return true;
+  }
+
+  function canAutoResync() {
+    return state.active && state.ready && state.hasPlayed && !state.live && !state.usingHls &&
+      !state.paused && !state.bufferingStartedAt && !state.retryTimer;
+  }
+
+  function isAutoResyncEnabled() {
+    try {
+      return localStorage.getItem(AUTO_RESYNC_OFF_KEY) !== '1';
+    } catch (_e) {
+      return true;
+    }
+  }
+
+  function setAutoResync(enabled) {
+    try {
+      if (enabled) localStorage.removeItem(AUTO_RESYNC_OFF_KEY);
+      else localStorage.setItem(AUTO_RESYNC_OFF_KEY, '1');
+    } catch (_e) {}
+  }
+
+  /** Seek to `target` (ms) unless turned off in the settings or the attempts for this period are used up. */
+  function autoResync(target, message) {
+    var now = Date.now();
+    if (!isAutoResyncEnabled()) return;
+    if (now - seekInfo.at < SEEK_BUSY_MS) return; // retried at the next check
+    resetRace();
+    race.fixes = race.fixes.filter(function (t) { return now - t < RACE_FIX_PERIOD_MS; });
+    if (race.fixes.length >= RACE_MAX_FIXES) return;
+    race.fixes.push(now);
+    if (state.onToast) state.onToast(message);
+    // Let the message paint first: AVPlay calls are synchronous and may block the page.
+    var seq = state.playSeq;
+    setTimeout(function () {
+      if (seq !== state.playSeq || !canAutoResync()) return;
+      try {
+        realign(target);
+      } catch (_e) {}
+    }, 300);
+  }
+
+  // Polled, because a frozen AVPlay may stop sending oncurrentplaytime altogether.
+  function watchFreeze(seq) {
+    clearTimeout(freeze.timer);
+    freeze.timer = setTimeout(function () {
+      if (!state.active || seq !== state.playSeq) return;
+      var nearEnd = state.durationSecs > 0 && state.positionSecs >= state.durationSecs - 5;
+      if (!canAutoResync() || nearEnd) {
+        freeze.wall = 0;
+      } else if (!freeze.wall || Math.abs(race.last - freeze.media) >= FREEZE_MIN_ADVANCE_MS) {
+        freeze.wall = Date.now();
+        freeze.media = race.last;
+      } else if (Date.now() - freeze.wall >= FREEZE_MS) {
+        autoResync(race.last, 'Image figée — resynchronisation automatique…');
+      }
+      watchFreeze(seq);
+    }, FREEZE_POLL_MS);
+  }
+
+  function checkRace(ms) {
+    if (!canAutoResync()) {
+      race.last = ms;
+      resetRace();
+      return;
+    }
+    var now = Date.now();
+    var step = ms - race.last;
+    race.last = ms;
+    if (now < race.quietUntil) return;
+    if (!race.wall || step < 0 || step > RACE_JUMP_MS) {
+      race.wall = now;
+      race.media = ms;
+      race.bad = [];
+      return;
+    }
+    var wall = now - race.wall;
+    if (wall < RACE_WINDOW_MS) return;
+    var rate = (ms - race.media) / wall;
+    var racing = rate >= RACE_MIN_RATE || rate <= SLOW_MAX_RATE;
+    var from = race.media;
+    race.wall = now;
+    race.media = ms;
+    if (!racing) seekInfo.goodAt = now;
+    race.bad.push(racing ? from : -1); // where each abnormal window started
+    if (race.bad.length > RACE_WINDOWS) race.bad.shift();
+    var bad = race.bad.filter(function (m) { return m >= 0; });
+    if (!racing || bad.length < 2) return;
+    var last = race.fixes[race.fixes.length - 1];
+    // Replay what was missed; on a quick repeat move on, in case that spot of the file is the trigger.
+    var target = last && now - last < RACE_REPEAT_MS ? ms : bad[0];
+    autoResync(target, 'Son décroché — resynchronisation automatique…');
+  }
+
   function isCodecOrFormatError(errType) {
     var s = String(errType || '').toUpperCase();
     return s.indexOf('NOT_SUPPORTED') !== -1 ||
@@ -182,6 +327,7 @@
     state.osdTimer = null;
     clearTimeout(state.retryTimer);
     state.retryTimer = null;
+    clearTimeout(freeze.timer);
     el('subBox').textContent = '';
     el('subBox').classList.add('hidden');
     if (hasAvplay()) {
@@ -262,6 +408,7 @@
     }
     // Flush A/V clock lightly after switching audio track on VOD so lip-sync stays locked on Tizen 5.5
     if (switchedAudio && !state.live && state.positionSecs > 1) {
+      markSeek();
       try { window.webapis.avplay.seekTo(Math.floor(state.positionSecs) * 1000, function () {}, function () {}); } catch (_e1) {}
     }
     if (state.userSubIdx >= 0 && state.userSubIdx < state.subtitleTracks.length) {
@@ -290,6 +437,7 @@
       return;
     }
     state.usingAvplay = true;
+    resetRace();
     el('fallbackVideo').classList.add('hidden');
     el('av-player').classList.remove('hidden');
 
@@ -298,12 +446,13 @@
       av.open(safeUrl);
       av.setDisplayRect(0, 0, 1920, 1080);
       av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX');
+      // VOD: 4 s was measured to run dry exactly 4 s after a seek on a 4K MKV; 10 s is Samsung's default.
       // Give Samsung Tizen 5.5 AVPlay a steadier buffer to prevent micro-underrun audio clock drift
       // (especially noticeable on Live MPEG-TS with HDMI ARC / optical soundbars).
       try {
         if (typeof av.setBufferingParam === 'function') {
-          av.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', state.live ? 4 : 3);
-          av.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', state.live ? 5 : 4);
+          av.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', state.live ? 4 : 10);
+          av.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', state.live ? 5 : 10);
         }
       } catch (_bufErr) {}
     } catch (_openErr) {
@@ -326,6 +475,8 @@
       onbufferingstart: function () {
         if (seq === state.playSeq) {
           state.bufferingStartedAt = Date.now();
+          seekInfo.buffering = Date.now() - seekInfo.at < SEEK_BUFFER_MS;
+          resetRace();
           showSpinner('Mise en mémoire tampon…');
         }
       },
@@ -336,7 +487,8 @@
           state.bufferingStartedAt = 0;
           hideSpinner();
           // After a prolonged VOD rebuffer (>2.5s), gently re-align AVPlay A/V clock
-          if (!state.live && !state.usingHls && state.hasPlayed && !state.paused && dur > 2500 && state.positionSecs > 2) {
+          if (!state.live && !state.usingHls && state.hasPlayed && !state.paused && dur > 2500 && !seekInfo.buffering && state.positionSecs > 2) {
+            markSeek();
             try { av.seekTo(Math.floor(state.positionSecs) * 1000, function () {}, function () {}); } catch (_reSyncErr) {}
           }
         }
@@ -356,6 +508,7 @@
         updateProgressUi();
         ensureOsdAutoHide();
         syncProgress(false);
+        checkRace(ms || 0);
       },
       onsubtitlechange: function (_dur, text) {
         if (!state.active || seq !== state.playSeq) return;
@@ -468,6 +621,7 @@
         var startPlayback = function () {
           if (!state.active || seq !== state.playSeq) return;
           state.ready = true;
+          watchFreeze(seq);
           state.needsReconnectOnResume = false;
           state.paused = false;
           setToggleIcon(false);
@@ -478,6 +632,7 @@
         };
         if (!state.usingHls && resumeMs > 10000) {
           try {
+            markSeek();
             av.seekTo(resumeMs, startPlayback, startPlayback);
             return;
           } catch (_e2) {}
@@ -678,6 +833,8 @@
     state.preferVideoCopy = false;
     state.triedHlsFallback = false;
     state.bufferingStartedAt = 0;
+    race.fixes = [];
+    seekInfo.at = 0;
     state.payload = payload;
     state.title = options.title || 'Lecture';
     state.live = payload.type === 'live';
@@ -779,6 +936,7 @@
 
   function togglePause() {
     if (!state.active || state.retryTimer) return;
+    resetRace();
     if (!state.ready && !state.needsReconnectOnResume) return;
     if (state.paused && state.needsReconnectOnResume) {
       reconnectFromPause();
@@ -818,6 +976,7 @@
 
   function seekTo(targetSecs) {
     if (!state.active || state.live) return;
+    resetRace();
     showOsd();
     var target = Math.max(0, Math.floor(targetSecs || 0));
     if (state.durationSecs > 2) target = Math.min(state.durationSecs - 2, target);
@@ -829,6 +988,7 @@
     }
     if (state.usingAvplay && hasAvplay()) {
       try {
+        markSeek();
         window.webapis.avplay.seekTo(target * 1000, function () {}, function () {});
         state.positionSecs = target;
         updateProgressUi();
@@ -898,6 +1058,7 @@
 
   function resync() {
     if (!state.active) return;
+    resetRace();
     showOsd(3000);
     if (state.onToast) state.onToast('Resynchronisation son / image…');
     if (state.live) {
@@ -916,7 +1077,9 @@
     }
     if (state.usingAvplay && hasAvplay()) {
       try {
-        window.webapis.avplay.seekTo(Math.max(0, Math.floor(state.positionSecs || 0)) * 1000, function () {}, function () {});
+        if (!realign(Math.floor(state.positionSecs || 0) * 1000) && state.onToast) {
+          state.onToast('Resynchronisation déjà en cours — patientez…');
+        }
       } catch (_e) {
         state.directRetryCount = 0;
         retryDirectPlayback(state.playSeq, true);
@@ -1033,6 +1196,8 @@
     cycleSubtitle: cycleSubtitle,
     resync: resync,
     toggleLiveSyncMode: toggleLiveSyncMode,
+    isAutoResyncEnabled: isAutoResyncEnabled,
+    setAutoResync: setAutoResync,
     configure: function (cb) {
       state.onClose = cb.onClose || null;
       state.onToast = cb.onToast || null;

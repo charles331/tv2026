@@ -969,6 +969,16 @@
         (tvHost ? 'Changer la connexion TV' : 'Configurer la connexion TV') + '</button>' +
       (!isDirect && tvHost ? '<button type="button" class="tv-btn primary focusable" id="useTv">Utiliser la TV</button>' : '');
 
+    // Samsung player only: the LG player (same UI) has no automatic resync.
+    var player = window.TV2026Player;
+    var resyncOn = Boolean(player.setAutoResync) && player.isAutoResyncEnabled();
+    var resyncCard = player.setAutoResync
+      ? card('resync', 'Resynchronisation auto',
+        'Si le son décroche ou si l’image se fige pendant un film ou une série, la lecture se recale toute seule.',
+        resyncOn ? 'Activée' : 'Désactivée — le bouton Sync son reste disponible', resyncOn,
+        '<button type="button" class="tv-btn focusable" id="setResync">' + (resyncOn ? 'Désactiver' : 'Activer') + '</button>')
+      : '';
+
     box.innerHTML = '<div class="settings-grid">' +
       card('remote', 'Remote',
         'La TV passe par TV2026 sur ton PC : bibliothèque, téléchargements, son DTS et télécommande sur téléphone.',
@@ -976,12 +986,18 @@
       card('tv', 'TV',
         'La TV se connecte directement à ton fournisseur IPTV : Films, Séries et Direct, même PC éteint.',
         tvHost ? 'Serveur : ' + tvHost : 'Aucune connexion TV', isDirect, tvBtns) +
+      resyncCard +
     '</div>';
 
     el('setRemote').onclick = function () { showPairScreen('', 'pc'); };
     el('setTv').onclick = function () { showPairScreen('', 'direct'); };
     if (el('useRemote')) el('useRemote').onclick = function () { void switchMode(true); };
     if (el('useTv')) el('useTv').onclick = function () { void switchMode(true); };
+    if (el('setResync')) el('setResync').onclick = function () {
+      player.setAutoResync(!resyncOn);
+      renderSettingsView('resync');
+    };
+    if (focusTarget === 'resync') el('setResync').focus();
     if (focusTarget === 'mode') el(isDirect ? 'setTv' : 'setRemote').focus();
   }
 
