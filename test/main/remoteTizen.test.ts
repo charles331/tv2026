@@ -407,6 +407,18 @@ describe('tizen-app/ widget integrity & ES2017 packaging', () => {
     expect(() => validateTizenApp(tmp)).toThrow(/Chromium 69/)
   })
 
+  it('rejects CSS outlines, drawn square around rounded buttons before Chromium 94', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tv2026-bad-outline-'))
+    tmpDirs.push(tmp)
+    fs.cpSync(tizenDir, tmp, {
+      recursive: true,
+      filter: (src) => !src.includes(`${path.sep}dist`)
+    })
+    expect(() => validateTizenApp(tmp)).not.toThrow()
+    fs.appendFileSync(path.join(tmp, 'css/app.css'), '\n.broken:focus { outline: 4px solid red; }\n')
+    expect(() => validateTizenApp(tmp)).toThrow(/Chromium 94/)
+  })
+
   it('supports standalone Xtream mode and automatic PC-offline fallback in tizen-app/js', async () => {
     const store = new Map<string, string>()
     const localStorage = {

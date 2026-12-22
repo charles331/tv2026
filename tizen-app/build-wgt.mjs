@@ -195,6 +195,12 @@ export function validateTizenApp(appDir = APP_DIR) {
           )
         }
       }
+      // Before Chromium 94, `outline` ignores border-radius: square ring around round buttons.
+      if (/(?:^|[;\s{])outline(?:-(?:style|width|color))?\s*:(?!\s*(?:none|0)\s*(?:!important\s*)?[;}])/i.test(css)) {
+        throw new Error(
+          `${rel} utilise 'outline:' (cadre carré avant Chromium 94, donc sur les TV Samsung jusqu’à Tizen 6.5). Utilisez box-shadow.`
+        )
+      }
     }
 
     if (rel.endsWith('.js')) {

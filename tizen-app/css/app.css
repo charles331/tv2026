@@ -54,14 +54,13 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
 /* --- Focus : anneau corail décalé + agrandissement (jamais la couleur seule) --- */
+/* box-shadow et non outline : avant Chromium 94 (Tizen 6.5 et moins), outline ignore border-radius. */
 .focusable {
-  transition: transform 0.12s ease, outline-color 0.12s ease, background-color 0.12s ease;
-  outline: 4px solid transparent;
-  outline-offset: 5px;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+  outline: none;
 }
 .focusable:focus, .focusable.tv-focused {
-  outline: 4px solid var(--coral);
-  outline-offset: 5px;
+  box-shadow: 0 0 0 5px var(--ink), 0 0 0 9px var(--coral);
   transform: scale(1.05);
   position: relative;
   z-index: 5;

@@ -140,6 +140,7 @@ npm run tizen:package
 - **Direct Play 4K HDR** : 0 % CPU sur le PC pour tous les fichiers H.264 / HEVC + AC3 / E-AC3 / AAC.
 - **Conversion DTS automatique** : détectée par le PC qui convertit uniquement l’audio en Dolby Digital 5.1 (AC3) ou AAC tout en gardant la vidéo 4K intacte (~2 % CPU).
 - **Mises à jour automatiques (OTA)** : une fois le `.wgt` installé sur votre TV, chaque fois que vous mettez à jour TV2026 sur le PC, la TV télécharge et applique **automatiquement** la nouvelle interface TV au lancement (avec cache local pour le mode PC éteint et retour automatique à la version embarquée en cas d’erreur). *(Seul le certificat développeur Samsung est à renouveler une fois par an dans Tizen Studio.)*
+- **Exception, le logo dans le menu Apps** : l’icône et le nom de l’app font partie du `.wgt` et ne sont pas mis à jour par l’OTA. Pour obtenir un nouveau logo, régénérez et réinstallez le `.wgt` (Étape 2, point 4).
 
 ---
 
