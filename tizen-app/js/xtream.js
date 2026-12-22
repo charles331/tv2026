@@ -11,6 +11,23 @@
   var PROG_KEY = 'tv2026_tizen_local_prog_v1';
   var memoryConfig = null;
 
+  // On-TV catalogue copy (IndexedDB): one record per kind, reused across launches.
+  var DB_NAME = 'tv2026_tizen_catalog';
+  var DB_STORE = 'kinds';
+  var CATALOG_FORMAT = 2; // 2: items carry langAudio / subFr / lang
+  var CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
+  var REFRESH_RETRY_MS = 10 * 60 * 1000;
+  var REFRESH_DELAY_MS = 3000;
+  var DB_TIMEOUT_MS = 4000;
+  // Bumped by clearCache() so a download started for a previous account is discarded.
+  var generation = 0;
+
+  var FIELDS = {
+    movie: { items: 'movies', cats: 'moviesCats', catAction: 'get_vod_categories', listAction: 'get_vod_streams' },
+    series: { items: 'series', cats: 'seriesCats', catAction: 'get_series_categories', listAction: 'get_series' },
+    live: { items: 'live', cats: 'liveCats', catAction: 'get_live_categories', listAction: 'get_live_streams' }
+  };
+
   var cache = {
     moviesCats: null,
     movies: null,
@@ -19,12 +36,26 @@
     liveCats: null,
     live: null,
     inFlight: {},
+    queue: Promise.resolve(), // catalogue requests run one after the other
+    diskRead: {},      // kind -> promise of the one-time IndexedDB read
+    fetchedAt: {},     // kind -> when the full list was downloaded
+    retryAt: {},       // kind -> no background refresh before this time
+    refreshTimer: {},
+    partial: {},       // kind -> { cats, lists: { categoryId: items } } until the full list is in
     episodeExtById: {},
     episodeTitleById: {},
     seriesCoverById: {}
   };
 
   function clearCache() {
+    generation++;
+    Object.keys(cache.refreshTimer).forEach(function (k) { clearTimeout(cache.refreshTimer[k]); });
+    cache.queue = Promise.resolve();
+    cache.diskRead = {};
+    cache.fetchedAt = {};
+    cache.retryAt = {};
+    cache.refreshTimer = {};
+    cache.partial = {};
     cache.moviesCats = null;
     cache.movies = null;
     cache.seriesCats = null;
@@ -175,6 +206,7 @@
 
   function clearConfig() {
     clearCache();
+    void diskClear();
     memoryConfig = null;
     try {
       localStorage.removeItem(LEGACY_DIRECT_KEY);
@@ -482,110 +514,252 @@
     return true;
   }
 
-  async function ensureKindLoaded(cfg, kind) {
-    if (kind === 'movie' && cache.movies && cache.moviesCats) return;
-    if (kind === 'series' && cache.series && cache.seriesCats) return;
-    if (kind === 'live' && cache.live && cache.liveCats) return;
-    if (cache.inFlight[kind]) return cache.inFlight[kind];
+  /* --- Catalogue copy kept on the TV. Every failure falls back to the network. --- */
 
-    var loadPromise = (async function () {
-      if (kind === 'movie') {
-        // One request at a time: low-end TVs (Samsung TU7000) run out of
-        // memory or hit HTTP 429 when the big catalogues load in parallel.
-        var mCatsRaw = await callXtream(cfg, 'get_vod_categories', null, 20000);
-        var mCatMap = {};
-        var mCatLang = {};
-        var mCats = (Array.isArray(mCatsRaw) ? mCatsRaw : []).map(function (c) {
-          var cid = String(c.category_id || '');
-          var cname = String(c.category_name || 'Sans catégorie');
-          mCatMap[cid] = cname;
-          mCatLang[cid] = langParseDetailed(cname);
-          return { id: cid, name: cname };
-        });
-        mCatsRaw = null;
-        var mStreams = await callXtream(cfg, 'get_vod_streams', null, 45000);
-        cache.moviesCats = mCats;
-        cache.movies = (Array.isArray(mStreams) ? mStreams : []).map(function (s) {
-          var cid = String(s.category_id || '');
-          return withLang({
-            id: toNum(s.stream_id),
-            title: String(s.name || 'Film'),
-            image: sanitizeImgUrl(s.stream_icon, cfg),
-            categoryId: cid,
-            categoryName: mCatMap[cid] || '',
-            rating: toNum(s.rating_5based ? Number(s.rating_5based) * 2 : s.rating),
-            year: extractYear(s.name, s.year),
-            containerExtension: sanitizeExt(s.container_extension),
-            local: false
-          }, mCatLang);
-        });
-        return;
-      }
-
-      if (kind === 'series') {
-        var sCatsRaw = await callXtream(cfg, 'get_series_categories', null, 20000);
-        var sCatMap = {};
-        var sCatLang = {};
-        var sCats = (Array.isArray(sCatsRaw) ? sCatsRaw : []).map(function (c) {
-          var cid = String(c.category_id || '');
-          var cname = String(c.category_name || 'Sans catégorie');
-          sCatMap[cid] = cname;
-          sCatLang[cid] = langParseDetailed(cname);
-          return { id: cid, name: cname };
-        });
-        sCatsRaw = null;
-        var sList = await callXtream(cfg, 'get_series', null, 45000);
-        cache.seriesCats = sCats;
-        cache.series = (Array.isArray(sList) ? sList : []).map(function (s) {
-          var sid = toNum(s.series_id);
-          var cid = String(s.category_id || '');
-          var safeCover = sanitizeImgUrl(s.cover, cfg);
-          if (safeCover) cache.seriesCoverById[sid] = safeCover;
-          return withLang({
-            id: sid,
-            title: String(s.name || 'Série'),
-            image: safeCover,
-            categoryId: cid,
-            categoryName: sCatMap[cid] || '',
-            rating: toNum(s.rating_5based ? Number(s.rating_5based) * 2 : s.rating),
-            year: extractYear(s.name, s.releaseDate || s.year),
-            plot: s.plot || null,
-            genre: s.genre || null,
-            local: false
-          }, sCatLang);
-        });
-        return;
-      }
-
-      var lCatsRaw = await callXtream(cfg, 'get_live_categories', null, 20000);
-      var lCatMap = {};
-      var lCats = (Array.isArray(lCatsRaw) ? lCatsRaw : []).map(function (c) {
-        var cid = String(c.category_id || '');
-        var cname = String(c.category_name || 'Sans catégorie');
-        lCatMap[cid] = cname;
-        return { id: cid, name: cname };
-      });
-      lCatsRaw = null;
-      var lStreams = await callXtream(cfg, 'get_live_streams', null, 45000);
-      cache.liveCats = lCats;
-      cache.live = (Array.isArray(lStreams) ? lStreams : []).map(function (ch) {
-        var cid = String(ch.category_id || '');
-        return {
-          id: toNum(ch.stream_id),
-          title: String(ch.name || 'Chaîne'),
-          image: sanitizeImgUrl(ch.stream_icon, cfg),
-          categoryId: cid,
-          categoryName: lCatMap[cid] || ''
-        };
-      });
-    })();
-
-    cache.inFlight[kind] = loadPromise;
-    try {
-      await loadPromise;
-    } finally {
-      if (cache.inFlight[kind] === loadPromise) delete cache.inFlight[kind];
+  // Identifies the account without writing its URL or username to disk.
+  function ownerTag(cfg) {
+    var str = cfg.baseUrl + '\n' + cfg.username;
+    var h1 = 0x811c9dc5, h2 = 5381;
+    for (var i = 0; i < str.length; i++) {
+      var c = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+      h2 = (Math.imul(h2, 33) + c) >>> 0;
     }
+    return h1.toString(16) + '-' + h2.toString(16);
+  }
+
+  /** Run one request on the store; resolves null on any error, or after DB_TIMEOUT_MS. */
+  function diskRun(mode, makeRequest) {
+    return new Promise(function (resolve) {
+      var timer = setTimeout(function () { resolve(null); }, DB_TIMEOUT_MS);
+      var finish = function (value) { clearTimeout(timer); resolve(value); };
+      try {
+        if (!window.indexedDB) { finish(null); return; }
+        var open = window.indexedDB.open(DB_NAME, 1);
+        open.onupgradeneeded = function () { open.result.createObjectStore(DB_STORE); };
+        open.onerror = function () { finish(null); };
+        open.onsuccess = function () {
+          var db = open.result;
+          var end = function (value) { db.close(); finish(value); };
+          try {
+            var tx = db.transaction(DB_STORE, mode);
+            var req = makeRequest(tx.objectStore(DB_STORE));
+            tx.oncomplete = function () { end(req.result === undefined ? null : req.result); };
+            tx.onabort = tx.onerror = function () { end(null); };
+          } catch (_e) { end(null); }
+        };
+      } catch (_e2) { finish(null); }
+    });
+  }
+
+  function diskClear() {
+    return diskRun('readwrite', function (store) { return store.clear(); });
+  }
+
+  function isFull(kind) {
+    return Boolean(cache[FIELDS[kind].items] && cache[FIELDS[kind].cats]);
+  }
+
+  function setFull(kind, cats, items, fetchedAt) {
+    var f = FIELDS[kind];
+    cache[f.cats] = cats;
+    cache[f.items] = items;
+    cache.fetchedAt[kind] = fetchedAt;
+    delete cache.partial[kind];
+    if (kind === 'series') rememberCovers(items);
+  }
+
+  function rememberCovers(items) {
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].image) cache.seriesCoverById[items[i].id] = items[i].image;
+    }
+  }
+
+  /** Bring the saved catalogue into memory, once per account and kind. */
+  function loadFromDisk(cfg, kind) {
+    if (isFull(kind)) return Promise.resolve();
+    if (!cache.diskRead[kind]) {
+      var gen = generation;
+      cache.diskRead[kind] = diskRun('readonly', function (store) { return store.get(kind); }).then(function (rec) {
+        if (gen !== generation || isFull(kind)) return;
+        if (
+          rec && rec.format === CATALOG_FORMAT && rec.owner === ownerTag(cfg) &&
+          Array.isArray(rec.cats) && Array.isArray(rec.items) && rec.items.length > 0
+        ) {
+          setFull(kind, rec.cats, rec.items, Number(rec.fetchedAt) || 0);
+        }
+      });
+    }
+    return cache.diskRead[kind];
+  }
+
+  function mapCategories(raw) {
+    return (Array.isArray(raw) ? raw : []).map(function (c) {
+      return { id: String(c.category_id || ''), name: String(c.category_name || 'Sans catégorie') };
+    });
+  }
+
+  function mapItems(cfg, kind, raw, cats) {
+    var names = {};
+    var catLang = {};
+    for (var i = 0; i < cats.length; i++) {
+      names[cats[i].id] = cats[i].name;
+      if (kind !== 'live') catLang[cats[i].id] = langParseDetailed(cats[i].name);
+    }
+    return (Array.isArray(raw) ? raw : []).map(function (s) {
+      var cid = String(s.category_id || '');
+      if (kind === 'live') {
+        return {
+          id: toNum(s.stream_id),
+          title: String(s.name || 'Chaîne'),
+          image: sanitizeImgUrl(s.stream_icon, cfg),
+          categoryId: cid,
+          categoryName: names[cid] || ''
+        };
+      }
+      var rating = toNum(s.rating_5based ? Number(s.rating_5based) * 2 : s.rating);
+      if (kind === 'series') {
+        return withLang({
+          id: toNum(s.series_id),
+          title: String(s.name || 'Série'),
+          image: sanitizeImgUrl(s.cover, cfg),
+          categoryId: cid,
+          categoryName: names[cid] || '',
+          rating: rating,
+          year: extractYear(s.name, s.releaseDate || s.year),
+          added: toNum(s.last_modified),
+          plot: s.plot || null,
+          genre: s.genre || null,
+          local: false
+        }, catLang);
+      }
+      return withLang({
+        id: toNum(s.stream_id),
+        title: String(s.name || 'Film'),
+        image: sanitizeImgUrl(s.stream_icon, cfg),
+        categoryId: cid,
+        categoryName: names[cid] || '',
+        rating: rating,
+        year: extractYear(s.name, s.year),
+        added: toNum(s.added),
+        containerExtension: sanitizeExt(s.container_extension),
+        local: false
+      }, catLang);
+    });
+  }
+
+  function notifyCatalog(kind) {
+    try {
+      window.dispatchEvent(new CustomEvent('tv2026:catalog', { detail: { kind: kind } }));
+    } catch (_e) {}
+  }
+
+  // One catalogue request at a time: low-end TVs (Samsung TU7000) run out of
+  // memory or hit HTTP 429 when the big catalogues load in parallel.
+  function enqueue(work) {
+    var job = cache.queue.then(work);
+    cache.queue = job.catch(function () {});
+    return job;
+  }
+
+  /** Download the complete list of one kind, then save it on the TV. Shared while in flight. */
+  function downloadKind(cfg, kind) {
+    if (cache.inFlight[kind]) return cache.inFlight[kind];
+    var f = FIELDS[kind];
+    var gen = generation;
+    var job = enqueue(async function () {
+      if (gen !== generation) return;
+      var known = cache.partial[kind];
+      var cats = known ? known.cats : mapCategories(await callXtream(cfg, f.catAction, null, 20000));
+      if (gen !== generation) return;
+      var items = mapItems(cfg, kind, await callXtream(cfg, f.listAction, null, 45000), cats);
+      if (gen !== generation) return;
+      // A hiccup answering an empty list must not wipe a good catalogue.
+      if (items.length === 0 && isFull(kind) && cache[f.items].length > 0) {
+        throw new Error('Le fournisseur IPTV a renvoyé un catalogue vide.');
+      }
+      var now = Date.now();
+      setFull(kind, cats, items, now);
+      if (items.length > 0) {
+        void diskRun('readwrite', function (store) {
+          return store.put(
+            { format: CATALOG_FORMAT, owner: ownerTag(cfg), fetchedAt: now, cats: cats, items: items },
+            kind
+          );
+        });
+      }
+      notifyCatalog(kind);
+    });
+    cache.inFlight[kind] = job;
+    var release = function () {
+      if (cache.inFlight[kind] === job) delete cache.inFlight[kind];
+    };
+    job.then(release, release);
+    return job;
+  }
+
+  /** Renew an old catalogue behind the screen, never while a video is playing. */
+  function refreshIfStale(cfg, kind) {
+    var now = Date.now();
+    var age = now - (cache.fetchedAt[kind] || 0);
+    // A negative age means the TV clock moved back: treat the copy as old.
+    if (age >= 0 && age < CATALOG_TTL_MS) return;
+    if (cache.refreshTimer[kind] || cache.inFlight[kind] || now < (cache.retryAt[kind] || 0)) return;
+    cache.refreshTimer[kind] = setTimeout(function () {
+      delete cache.refreshTimer[kind];
+      if (window.TV2026Player && window.TV2026Player.isActive()) return;
+      downloadKind(cfg, kind).catch(function () {
+        cache.retryAt[kind] = Date.now() + REFRESH_RETRY_MS;
+      });
+    }, REFRESH_DELAY_MS);
+  }
+
+  async function ensureKindLoaded(cfg, kind) {
+    await loadFromDisk(cfg, kind);
+    if (isFull(kind)) refreshIfStale(cfg, kind);
+    else await downloadKind(cfg, kind);
+  }
+
+  /**
+   * First launch: fetch a single category so the screen fills quickly, and leave the
+   * complete list downloading behind. Resolves null when only the full list can answer.
+   */
+  function loadPartial(cfg, kind, wantedCat) {
+    var f = FIELDS[kind];
+    var gen = generation;
+    return enqueue(async function () {
+      // The complete list may have arrived while this waited its turn.
+      if (gen !== generation || isFull(kind)) return null;
+      var part = cache.partial[kind];
+      if (!part) {
+        var cats = mapCategories(await callXtream(cfg, f.catAction, null, 20000));
+        if (gen !== generation || isFull(kind)) return null;
+        part = cache.partial[kind] || (cache.partial[kind] = { cats: cats, lists: {} });
+      }
+      var tries = wantedCat ? [wantedCat] : part.cats.slice(0, 3).map(function (c) { return c.id; });
+      for (var i = 0; i < tries.length; i++) {
+        var catId = tries[i];
+        if (!catId) continue;
+        if (!part.lists[catId]) {
+          var raw;
+          try {
+            raw = await callXtream(cfg, f.listAction, { category_id: catId }, 15000);
+          } catch (_e) {
+            return null;
+          }
+          if (gen !== generation || isFull(kind)) return null;
+          // Some providers ignore category_id and answer with everything: keep only our category.
+          part.lists[catId] = mapItems(cfg, kind, raw, part.cats).filter(function (it) {
+            return it.categoryId === catId;
+          });
+          if (kind === 'series') rememberCovers(part.lists[catId]);
+        }
+        if (part.lists[catId].length > 0) {
+          return { categoryId: catId, cats: part.cats, items: part.lists[catId] };
+        }
+      }
+      return null;
+    });
   }
 
   function safeDecode(str) {
@@ -612,6 +786,16 @@
     return null;
   }
 
+  /** Look an item up in the full list, or in the categories loaded so far. */
+  function findItem(kind, id) {
+    var part = cache.partial[kind];
+    var found = findInList(cache[FIELDS[kind].items], id);
+    if (found || !part) return found;
+    var keys = Object.keys(part.lists);
+    for (var i = 0; i < keys.length && !found; i++) found = findInList(part.lists[keys[i]], id);
+    return found;
+  }
+
   async function handleBrowse(cfg, qs) {
     var kind = qs.kind === 'series' ? 'series' : qs.kind === 'live' ? 'live' : 'movie';
     var page = Math.max(1, Number(qs.page) || 1);
@@ -620,14 +804,25 @@
     var sortBy = qs.sortBy || '';
     var sortDir = qs.sortDir === 'asc' ? 1 : -1;
 
-    await ensureKindLoaded(cfg, kind);
-    var all = kind === 'movie' ? cache.movies : kind === 'series' ? cache.series : cache.live;
-    var cats = kind === 'movie' ? cache.moviesCats : kind === 'series' ? cache.seriesCats : cache.liveCats;
-    var filtered = catId
-      ? all.filter(function (it) { return it.categoryId === catId; })
-      : all.slice();
     var audio = qs.audio === 'fr' || qs.audio === 'vo' || qs.audio === 'multi' ? qs.audio : '';
     var subFr = qs.subFr === '1';
+    // One category cannot answer a ranking or a language filter over the whole catalogue.
+    var needsAll = qs.full === '1' || (!catId && Boolean(audio || subFr));
+    var f = FIELDS[kind];
+    var part = null;
+    await loadFromDisk(cfg, kind);
+    if (!isFull(kind) && !needsAll) {
+      part = await loadPartial(cfg, kind, catId);
+      // The complete list follows behind; if it fails, the next browse tries again.
+      if (part) downloadKind(cfg, kind).catch(function () {});
+    }
+    if (!part) await ensureKindLoaded(cfg, kind);
+    var cats = part ? part.cats : cache[f.cats];
+    var filtered = part
+      ? part.items.slice()
+      : catId
+        ? cache[f.items].filter(function (it) { return it.categoryId === catId; })
+        : cache[f.items].slice();
     if (kind !== 'live' && (audio || subFr)) {
       filtered = filtered.filter(function (it) { return matchesLang(it, audio, subFr); });
     }
@@ -653,6 +848,8 @@
     var start = (page - 1) * pageSize;
     return {
       categories: cats,
+      // Set when "Toutes" was asked but only this category is available so far.
+      partialCategoryId: part && !catId ? part.categoryId : null,
       total: filtered.length,
       page: page,
       pageSize: pageSize,
@@ -661,7 +858,7 @@
   }
 
   async function handleMovieDetail(cfg, id) {
-    var item = findInList(cache.movies, id);
+    var item = findItem('movie', id);
     var info = {};
     var movieData = {};
     try {
@@ -694,7 +891,7 @@
   }
 
   async function handleSeriesDetail(cfg, id) {
-    var item = findInList(cache.series, id);
+    var item = findItem('series', id);
     var raw = await callXtream(cfg, 'get_series_info', { series_id: id }, 20000);
     var info = (raw && raw.info && typeof raw.info === 'object') ? raw.info : {};
     var rawEps = (raw && raw.episodes && typeof raw.episodes === 'object') ? raw.episodes : {};
@@ -775,8 +972,7 @@
     var favs = loadFavs();
     favs[kind] = favs[kind].filter(function (x) { return Number(x.id) !== id; });
     if (want) {
-      var list = kind === 'movie' ? cache.movies : kind === 'series' ? cache.series : cache.live;
-      var src = findInList(list, id);
+      var src = findItem(kind, id);
       favs[kind].unshift({
         id: id,
         title: (src && src.title) || body.title || ('#' + id),
@@ -801,16 +997,16 @@
     var prev = findProgress(kind, id);
     var image = null;
     if (kind === 'movie') {
-      var m = findInList(cache.movies, id);
+      var m = findItem('movie', id);
       if (m) image = m.image;
     } else if (kind === 'series' && body.seriesId) {
       image = cache.seriesCoverById[Number(body.seriesId)] || null;
       if (!image) {
-        var s = findInList(cache.series, body.seriesId);
+        var s = findItem('series', body.seriesId);
         if (s) image = s.image;
       }
     } else if (kind === 'live') {
-      var ch = findInList(cache.live, id);
+      var ch = findItem('live', id);
       if (ch) image = ch.image;
     }
     if (!image && prev && prev.image) image = prev.image;
@@ -843,7 +1039,7 @@
       throw new Error('Les fichiers de la Bibliothèque locale nécessitent le PC allumé.');
     }
     if (type === 'live') {
-      var ch = findInList(cache.live, id);
+      var ch = findItem('live', id);
       return {
         title: (ch && ch.title) || ('Chaîne #' + id),
         local: false,
@@ -872,7 +1068,7 @@
       };
     }
     // movie
-    var mv = findInList(cache.movies, id);
+    var mv = findItem('movie', id);
     var ext = mv && mv.containerExtension ? mv.containerExtension : null;
     var title = mv ? mv.title : ('Film #' + id);
     if (!ext) {
@@ -930,6 +1126,11 @@
     if (method === 'GET' && basePath === '/api/search') {
       var sAudio = qs.audio === 'fr' || qs.audio === 'vo' || qs.audio === 'multi' ? qs.audio : '';
       return handleSearch(cfg, qs.q || '', sAudio, qs.subFr === '1');
+    }
+    if (method === 'POST' && basePath === '/api/refresh') {
+      var target = body && FIELDS[body.target] ? body.target : 'movie';
+      await downloadKind(cfg, target);
+      return { ok: true };
     }
     if (method === 'POST' && basePath === '/api/favorite') {
       return handleFavoriteToggle(cfg, body || {});

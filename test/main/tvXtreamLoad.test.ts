@@ -74,15 +74,15 @@ describe('TV direct client catalogue loading', () => {
     const [recent, rated, series] = await Promise.all([
       xtream.handleApi(
         'GET',
-        '/api/browse?kind=movie&page=1&pageSize=20&sortBy=addedAt&sortDir=desc'
+        '/api/browse?kind=movie&page=1&pageSize=20&full=1&sortBy=addedAt&sortDir=desc'
       ),
       xtream.handleApi(
         'GET',
-        '/api/browse?kind=movie&page=1&pageSize=20&sortBy=rating&sortDir=desc'
+        '/api/browse?kind=movie&page=1&pageSize=20&full=1&sortBy=rating&sortDir=desc'
       ),
       xtream.handleApi(
         'GET',
-        '/api/browse?kind=series&page=1&pageSize=20&sortBy=lastModified&sortDir=desc'
+        '/api/browse?kind=series&page=1&pageSize=20&full=1&sortBy=lastModified&sortDir=desc'
       )
     ])
 

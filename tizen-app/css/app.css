@@ -230,8 +230,11 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 }
 .main-header h2 { margin: 0 20px 0 0; font-family: var(--display); font-size: 48px; font-weight: 800; }
 .app-shell.is-home .main-header { display: none; }
-.header-filters { display: flex; align-items: center; }
+.header-filters { display: flex; align-items: center; min-width: 0; }
 .header-filters > * + * { margin-left: 14px; }
+/* A long category name gives way so the last button stays on screen. */
+.header-filters > * { flex-shrink: 0; }
+.header-filters > #catPickerBtn { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .filter-btn {
   height: 60px; padding: 0 26px; border-radius: 30px; border: 2px solid var(--border-strong);
   background: transparent; color: var(--text-2); font-size: 22px; font-weight: 600; cursor: pointer; white-space: nowrap;

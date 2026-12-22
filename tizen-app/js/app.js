@@ -3,6 +3,7 @@
   var S = {
     section: 'home',
     selectedCat: '',
+    partialCat: '',
     selectedCats: { movies: '', series: '', live: '' },
     sort: { movies: 'addedAt:desc', series: 'lastModified:desc', live: 'number:asc' },
     lang: { movies: '', series: '' },
@@ -622,10 +623,11 @@
       f.innerHTML = '';
       return;
     }
+    var viewCat = S.selectedCat || S.partialCat;
     var curName = 'Toutes (' + S.total + ')';
     var catFound = false;
     for (var i = 0; i < S.categories.length; i++) {
-      if (S.categories[i].id === S.selectedCat) {
+      if (S.categories[i].id === viewCat) {
         curName = S.categories[i].name + ' (' + S.total + ')';
         catFound = true;
         break;
@@ -643,7 +645,7 @@
     }
 
     var h = '<button type="button" class="filter-btn focusable' + (S.selectedCat ? ' active' : '') + '" id="catPickerBtn">' + esc(curName) + ' ▾</button>';
-    if (S.selectedCat) {
+    if (viewCat) {
       h += '<button type="button" class="filter-btn clear-btn focusable" id="catClearBtn">Toutes</button>';
     }
     var langOn = S.section === 'movies' || S.section === 'series';
@@ -658,6 +660,9 @@
     }
     if (sortOpts.length > 1) {
       h += '<button type="button" class="filter-btn focusable" id="sortCycleBtn">Tri : ' + esc(sortLbl) + '</button>';
+    }
+    if (window.TV2026Api.isDirectMode()) {
+      h += '<button type="button" class="filter-btn focusable" id="catalogRefreshBtn">↻ Actualiser</button>';
     }
     f.innerHTML = h;
 
@@ -679,6 +684,7 @@
       };
     }
 
+    if (el('catalogRefreshBtn')) el('catalogRefreshBtn').onclick = refreshDirectCatalog;
     el('catPickerBtn').onclick = openCategoryPicker;
     if (el('catClearBtn')) {
       el('catClearBtn').onclick = function () {
@@ -701,11 +707,53 @@
     }
   }
 
+  function kindOf(sec) {
+    return sec === 'movies' ? 'movie' : sec === 'series' ? 'series' : sec === 'live' ? 'live' : '';
+  }
+
+  // Standalone mode keeps the catalogue on the TV: this button downloads it again now.
+  async function refreshDirectCatalog() {
+    var sec = S.section;
+    var btn = el('catalogRefreshBtn');
+    btn.disabled = true;
+    btn.textContent = '↻ Actualisation…';
+    el('catPickerBtn').focus();
+    try {
+      await window.TV2026Api.post('/api/refresh', { target: kindOf(sec) });
+      toast('Catalogue à jour.');
+      // Redraw only if the user stayed on the header; otherwise the next visit shows it.
+      if (S.section === sec && !S.detailOpen && !S.catOpen && el('headerFilters').contains(document.activeElement)) {
+        await loadSection(sec, true, 'catPicker');
+      }
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '↻ Actualiser';
+    }
+  }
+
+  // The complete catalogue finished downloading behind the screen. Redraw only while the
+  // user is still on the side menu, so nothing moves under a card they are looking at.
+  window.addEventListener('tv2026:catalog', function (e) {
+    if (!window.TV2026Api.isDirectMode() || kindOf(S.section) !== e.detail.kind) return;
+    // Nothing drawn yet: the load in progress will already get the complete catalogue.
+    if (!S.items.length) return;
+    if (S.detailOpen || S.catOpen || window.TV2026Player.isActive()) return;
+    if (!el('pairScreen').classList.contains('hidden')) return;
+    var cur = document.activeElement;
+    if (S.page === 1 && (!cur || cur === document.body || el('sideNav').contains(cur))) {
+      void loadSection(S.section, true);
+    } else if (S.partialCat) {
+      toast('Catalogue complet chargé : choisissez « Toutes » pour tout voir.');
+    }
+  });
+
   async function loadSection(sec, resetPage, focusTarget) {
     var seq = ++S.loadSeq;
     S.section = sec;
     var prevItemCount = resetPage ? 0 : S.items.length;
-    if (resetPage) { S.page = 1; S.items = []; }
+    if (resetPage) { S.page = 1; S.items = []; S.partialCat = ''; }
     var navBtns = el('sideNav').querySelectorAll('.nav-btn');
     for (var i = 0; i < navBtns.length; i++) {
       navBtns[i].classList.toggle('active', navBtns[i].getAttribute('data-sec') === sec);
@@ -851,10 +899,11 @@
         return;
       }
 
-      var kind = sec === 'movies' ? 'movie' : sec === 'series' ? 'series' : 'live';
+      var kind = kindOf(sec);
       S.selectedCat = S.selectedCats[sec] || '';
       var qs = 'kind=' + kind + '&page=' + S.page + '&pageSize=36';
-      if (S.selectedCat) qs += '&categoryId=' + encodeURIComponent(S.selectedCat);
+      var askCat = S.selectedCat || S.partialCat;
+      if (askCat) qs += '&categoryId=' + encodeURIComponent(askCat);
       var sortParts = String(S.sort[sec] || '').split(':');
       if (sortParts[0]) qs += '&sortBy=' + encodeURIComponent(sortParts[0]);
       if (sortParts[1]) qs += '&sortDir=' + encodeURIComponent(sortParts[1]);
@@ -863,6 +912,7 @@
       var data = await window.TV2026Api.get('/api/browse?' + qs);
       if (seq !== S.loadSeq) return;
       S.categories = data.categories || [];
+      if (data.partialCategoryId) S.partialCat = data.partialCategoryId;
       S.total = data.total || 0;
       S.items = resetPage ? data.items : S.items.concat(data.items);
       renderHeaderFilters();
@@ -1290,10 +1340,11 @@
       });
     };
     var results = [await window.TV2026Api.get('/api/resume')];
+    // full=1: these rows rank the whole catalogue, a single category would mislead.
     var homeRows = [
-      '/api/browse?kind=movie&page=1&pageSize=20&sortBy=addedAt&sortDir=desc',
-      '/api/browse?kind=movie&page=1&pageSize=20&sortBy=rating&sortDir=desc',
-      '/api/browse?kind=series&page=1&pageSize=20&sortBy=lastModified&sortDir=desc'
+      '/api/browse?kind=movie&page=1&pageSize=20&full=1&sortBy=addedAt&sortDir=desc',
+      '/api/browse?kind=movie&page=1&pageSize=20&full=1&sortBy=rating&sortDir=desc',
+      '/api/browse?kind=series&page=1&pageSize=20&full=1&sortBy=lastModified&sortDir=desc'
     ];
     for (var hr = 0; hr < homeRows.length; hr++) {
       if (seq !== S.loadSeq) return;
