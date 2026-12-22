@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Listener = {
   oncurrentplaytime: (ms: number) => void
+  onerror: (type: string) => void
   onbufferingstart: () => void
   onbufferingcomplete: () => void
 }
@@ -47,6 +48,8 @@ async function start(type = 'movie', store: Record<string, string> = {}) {
   let avState = 'IDLE'
   const seekTo = vi.fn((_ms: number, ok?: () => void) => ok?.())
   const fixes: string[] = []
+  const toasts: string[] = []
+  const prepareAsync = vi.fn((ok: () => void, _fail: () => void) => ok())
   const open = vi.fn()
   const setBufferingParam = vi.fn()
   let listener!: Listener
@@ -56,7 +59,7 @@ async function start(type = 'movie', store: Record<string, string> = {}) {
     setDisplayMethod: () => undefined,
     setBufferingParam,
     setListener: (l: Listener) => void (listener = l),
-    prepareAsync: (ok: () => void) => ok(),
+    prepareAsync,
     getDuration: () => 7_200_000,
     getTotalTrackInfo: () => [],
     play: () => void (avState = 'PLAYING'),
@@ -97,6 +100,7 @@ async function start(type = 'movie', store: Record<string, string> = {}) {
   const player = window.TV2026Player as Player
   player.configure({
     onToast: (m) => {
+      toasts.push(m)
       if (m.includes('resynchronisation automatique')) fixes.push(m)
     }
   })
@@ -110,7 +114,7 @@ async function start(type = 'movie', store: Record<string, string> = {}) {
       listener.oncurrentplaytime(ms)
     }
   }
-  return { player, seekTo, open, setBufferingParam, fixes, run, listener, jump: (d: number) => void (ms += d), at: () => ms }
+  return { player, seekTo, open, setBufferingParam, prepareAsync, fixes, toasts, run, listener, jump: (d: number) => void (ms += d), at: () => ms }
 }
 
 describe('Samsung TV automatic A/V resync', () => {
@@ -277,6 +281,42 @@ describe('Samsung TV automatic A/V resync', () => {
     expect(t.open).toHaveBeenCalledTimes(2)
     // reopened at the same position
     expect(t.seekTo).toHaveBeenLastCalledWith(60_000, expect.anything(), expect.anything())
+  })
+
+  it('does not resync when the clock stays on the final position before the end event', async () => {
+    const t = await start()
+    t.run(60, 1)
+    t.jump(7_200_000 - t.at())
+    t.run(30, 0)
+    expect(t.fixes).toHaveLength(0)
+    expect(t.seekTo).not.toHaveBeenCalled()
+  })
+
+  it('reopens the stream at once, without blaming the network', async () => {
+    const t = await start()
+    t.run(60, 1)
+    t.player.resync()
+    vi.advanceTimersByTime(11_000)
+    t.player.resync()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(t.open).toHaveBeenCalledTimes(2)
+    expect(t.toasts.filter((m) => m.includes('Micro-coupure'))).toEqual([])
+  })
+
+  it('keeps every retry available when reopening after earlier network errors', async () => {
+    const t = await start()
+    t.player.setAutoResync(false) // only the manual button here
+    t.run(60, 1)
+    for (let i = 0; i < 5; i++) {
+      t.listener.onerror('PLAYER_ERROR_CONNECTION_FAILED')
+      await vi.advanceTimersByTimeAsync(9000)
+    }
+    expect(t.open).toHaveBeenCalledTimes(6)
+    vi.advanceTimersByTime(11_000)
+    t.prepareAsync.mockImplementationOnce((_ok, fail) => fail())
+    t.player.resync()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(t.open).toHaveBeenCalledTimes(8) // the reopening failed once, then was retried
   })
 
   it('loads 10 s before starting or resuming a movie, and keeps live channels quick', async () => {

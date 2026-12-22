@@ -152,7 +152,9 @@
     if (since < SEEK_BUSY_MS) return false;
     if (since < SEEK_FAILED_MS && seekInfo.goodAt < seekInfo.at) {
       seekInfo.at = 0;
-      retryDirectPlayback(state.playSeq, false);
+      // Our own reopening, not a network error: no delay or message about one, and all retries available.
+      state.directRetryCount = 0;
+      retryDirectPlayback(state.playSeq, true);
       return true;
     }
     markSeek();
@@ -161,7 +163,9 @@
   }
 
   function canAutoResync() {
-    return state.active && state.ready && state.hasPlayed && !state.live && !state.usingHls &&
+    // The clock may stay on the final position for a while before onstreamcompleted.
+    var nearEnd = state.durationSecs > 0 && state.positionSecs >= state.durationSecs - 5;
+    return !nearEnd && state.active && state.ready && state.hasPlayed && !state.live && !state.usingHls &&
       !state.paused && !state.bufferingStartedAt && !state.retryTimer;
   }
 
@@ -205,8 +209,7 @@
     clearTimeout(freeze.timer);
     freeze.timer = setTimeout(function () {
       if (!state.active || seq !== state.playSeq) return;
-      var nearEnd = state.durationSecs > 0 && state.positionSecs >= state.durationSecs - 5;
-      if (!canAutoResync() || nearEnd) {
+      if (!canAutoResync()) {
         freeze.wall = 0;
       } else if (!freeze.wall || Math.abs(race.last - freeze.media) >= FREEZE_MIN_ADVANCE_MS) {
         freeze.wall = Date.now();
