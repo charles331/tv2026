@@ -158,10 +158,15 @@
     var cy = cr.top + cr.height / 2;
     var best = null;
     var bestScore = Infinity;
+    var rail = el('sidebar');
+    var fromRail = rail.contains(cur);
+    var vertical = dir === 'up' || dir === 'down';
 
     for (var i = 0; i < all.length; i++) {
       var cand = all[i];
       if (cand === cur) continue;
+      // Only left/right cross between the side menu and the page.
+      if (vertical && rail.contains(cand) !== fromRail) continue;
       var r = cand.getBoundingClientRect();
       var tx = r.left + r.width / 2;
       var ty = r.top + r.height / 2;
@@ -180,6 +185,10 @@
         bestScore = score;
         best = cand;
       }
+    }
+    // Entering the menu lands on the current section, not on the button at the same height.
+    if (best && !fromRail && rail.contains(best)) {
+      best = rail.querySelector('.nav-btn.active') || best;
     }
     if (best) {
       best.focus();
