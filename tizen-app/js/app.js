@@ -26,7 +26,8 @@
     loadSeq: 0,
     detailSeq: 0,
     searchSeq: 0,
-    lastGridFocus: null
+    lastGridFocus: null,
+    lastPageFocus: null
   };
 
   // Langue filter (same values as the PC: « VF » and « VO » also keep MULTI).
@@ -144,51 +145,119 @@
     return out;
   }
 
+  // Parts of a screen the D-pad goes through one at a time. A scrolled list also has rows
+  // hidden under the header: without this, they would compete with the header buttons.
+  function navZone(n) {
+    return n.closest('.header-filters, .content-scroll, .cat-scroll, .season-col, .ep-col');
+  }
+
+  function isColumn(zone) {
+    return Boolean(zone) && (zone.classList.contains('season-col') || zone.classList.contains('ep-col'));
+  }
+
+  function sameRow(a, b) {
+    var overlap = Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top);
+    return overlap > Math.min(a.height, b.height) * 0.25;
+  }
+
+  // Space between two spans, 0 when they overlap; the distance of the centres breaks ties.
+  function spanDistance(aStart, aSize, bStart, bSize) {
+    var gap = Math.max(0, bStart - (aStart + aSize), aStart - (bStart + bSize));
+    return gap * 10000 + Math.abs(aStart + aSize / 2 - bStart - bSize / 2);
+  }
+
+  function closestOf(list, distance) {
+    var best = null;
+    var bestDist = Infinity;
+    for (var i = 0; i < list.length; i++) {
+      var d = distance(list[i].r);
+      if (d < bestDist) { bestDist = d; best = list[i]; }
+    }
+    return best;
+  }
+
+  // Where the D-pad enters the page: the element it was left from, else the first one
+  // (not a text field: focusing it opens the on-screen keyboard).
+  function pageEntry(all) {
+    var rail = el('sidebar');
+    var page = all.filter(function (n) { return !rail.contains(n); });
+    if (page.indexOf(S.lastPageFocus) !== -1) return S.lastPageFocus;
+    var box = el('contentScroll');
+    return page.find(function (n) { return box.contains(n) && n.tagName !== 'INPUT'; }) || page[0] || null;
+  }
+
+  function railEntry(all) {
+    var rail = el('sidebar');
+    var items = all.filter(function (n) { return rail.contains(n); });
+    return items.length ? rail.querySelector('.nav-btn.active') || items[0] : null;
+  }
+
+  // Up/down: the next row, then the closest element in it.
+  function findVertical(items, cur, dir) {
+    var down = dir === 'down';
+    var next = items.filter(function (it) {
+      var dy = it.r.top + it.r.height / 2 - cur.r.top - cur.r.height / 2;
+      return (down ? dy > 0 : dy < 0) && !sameRow(cur.r, it.r);
+    });
+    var inZone = next.filter(function (it) { return it.zone === cur.zone; });
+    // Past the last season, down must not land on an episode beside it.
+    var pool = inZone.length ? inZone : next.filter(function (it) { return !(isColumn(cur.zone) && isColumn(it.zone)); });
+    var first = closestOf(pool, function (r) { return spanDistance(cur.r.top, cur.r.height, r.top, r.height); });
+    if (!first) return null;
+    var row = pool.filter(function (it) { return it.zone === first.zone && sameRow(first.r, it.r); });
+    return closestOf(row, function (r) { return spanDistance(cur.r.left, cur.r.width, r.left, r.width); });
+  }
+
+  // Left/right: stay on the row; seasons and episodes are two columns side by side.
+  function findHorizontal(items, cur, dir) {
+    var next = items.filter(function (it) {
+      var dx = it.r.left + it.r.width / 2 - cur.r.left - cur.r.width / 2;
+      return dir === 'right' ? dx > 10 : dx < -10;
+    });
+    var row = next.filter(function (it) { return it.zone === cur.zone && sameRow(cur.r, it.r); });
+    if (row.length) {
+      return closestOf(row, function (r) { return spanDistance(cur.r.left, cur.r.width, r.left, r.width); });
+    }
+    if (!isColumn(cur.zone)) return null;
+    var beside = next.filter(function (it) { return it.zone !== cur.zone && isColumn(it.zone); });
+    var line = closestOf(beside, function (r) { return spanDistance(cur.r.top, cur.r.height, r.top, r.height); });
+    if (!line) return null;
+    // An episode and its download button share a line: enter by the nearer one.
+    return closestOf(beside.filter(function (it) { return sameRow(line.r, it.r); }), function (r) {
+      return spanDistance(cur.r.left, cur.r.width, r.left, r.width);
+    });
+  }
+
   function moveFocus(dir) {
     var scope = getActiveScope();
     var all = getFocusableIn(scope);
     if (all.length === 0) return;
     var cur = document.activeElement;
-    if (!cur || all.indexOf(cur) === -1) {
-      all[0].focus();
-      return;
-    }
-    var cr = cur.getBoundingClientRect();
-    var cx = cr.left + cr.width / 2;
-    var cy = cr.top + cr.height / 2;
+    var inShell = scope === el('appShell');
     var best = null;
-    var bestScore = Infinity;
-    var rail = el('sidebar');
-    var fromRail = rail.contains(cur);
-    var vertical = dir === 'up' || dir === 'down';
-
-    for (var i = 0; i < all.length; i++) {
-      var cand = all[i];
-      if (cand === cur) continue;
+    if (!cur || all.indexOf(cur) === -1) {
+      // The selected element is gone (list redrawn): back into the page, not to the menu.
+      best = (inShell && (pageEntry(all) || railEntry(all))) || all[0];
+    } else {
+      var rail = el('sidebar');
+      var fromRail = rail.contains(cur);
       // Only left/right cross between the side menu and the page.
-      if (vertical && rail.contains(cand) !== fromRail) continue;
-      var r = cand.getBoundingClientRect();
-      var tx = r.left + r.width / 2;
-      var ty = r.top + r.height / 2;
-      var dx = tx - cx;
-      var dy = ty - cy;
-
-      if (dir === 'left' && dx >= -10) continue;
-      if (dir === 'right' && dx <= 10) continue;
-      if (dir === 'up' && dy >= -10) continue;
-      if (dir === 'down' && dy <= 10) continue;
-
-      var primary = (dir === 'left' || dir === 'right') ? Math.abs(dx) : Math.abs(dy);
-      var cross = (dir === 'left' || dir === 'right') ? Math.abs(dy) : Math.abs(dx);
-      var score = primary + cross * 2.6;
-      if (score < bestScore) {
-        bestScore = score;
-        best = cand;
+      if (fromRail && dir === 'right') {
+        best = pageEntry(all);
+      } else if (!fromRail || dir !== 'left') {
+        var items = all.filter(function (n) {
+          return n !== cur && rail.contains(n) === fromRail;
+        }).map(function (n) {
+          return { n: n, r: n.getBoundingClientRect(), zone: navZone(n) };
+        });
+        var from = { r: cur.getBoundingClientRect(), zone: navZone(cur) };
+        var hit = dir === 'up' || dir === 'down' ? findVertical(items, from, dir) : findHorizontal(items, from, dir);
+        best = hit && hit.n;
+        if (!best && inShell && dir === 'left') {
+          best = railEntry(all);
+          if (best) S.lastPageFocus = cur;
+        }
       }
-    }
-    // Entering the menu lands on the current section, not on the button at the same height.
-    if (best && !fromRail && rail.contains(best)) {
-      best = rail.querySelector('.nav-btn.active') || best;
     }
     if (best) {
       best.focus();
@@ -1115,6 +1184,8 @@
       }
       var seq = ++S.searchSeq;
       var out = el('tvGuideOut');
+      // The quick-search button just pressed is about to go: keep the D-pad on the page.
+      if (out && out.contains(document.activeElement)) el('tvGuideGo').focus();
       if (out) out.innerHTML = '<div class="empty-msg">Recherche dans le Guide TV…<br/><span style="font-size:20px">(quelques secondes si le guide se met à jour sur le PC)</span></div>';
       try {
         var r = await window.TV2026Api.get('/api/guide/search?q=' + encodeURIComponent(q), 65000);
