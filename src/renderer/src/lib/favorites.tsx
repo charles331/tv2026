@@ -59,6 +59,7 @@ export function FavoritesProvider({ children }: { children: ReactNode }): ReactE
 
   useEffect(() => {
     void reload()
+    return api().favorites.onChanged(() => void reload())
   }, [reload])
 
   const isFavorite = useCallback(

@@ -293,6 +293,7 @@ export interface EventContract {
   [EventChannels.RECORDING_CONFLICT]: RecordingConflictEvent
   [EventChannels.RECORDING_CONFLICT_RESOLVED]: RecordingConflictResolvedEvent
   [EventChannels.PROGRESS_CHANGED]: Record<string, never>
+  [EventChannels.FAVORITES_CHANGED]: Record<string, never>
   [EventChannels.LIBRARY_CHANGED]: Record<string, never>
   [EventChannels.APP_TV_MODE]: { tvMode: boolean }
   [EventChannels.UPDATE_STATUS]: UpdateStatusEvent

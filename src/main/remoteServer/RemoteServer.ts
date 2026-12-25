@@ -21,6 +21,7 @@ import { scrubSecrets } from '../log/scrub'
 import { normalizeForSearch } from '../store/searchText'
 import type { StreamTarget } from '../m3u/m3uService'
 import {
+  DEFAULT_SOURCE_ID,
   displayName,
   EventChannels,
   isRelayState,
@@ -84,6 +85,7 @@ import { renderMobileAppHtml, renderUnpairedHtml } from './mobileAppHtml'
 import { pickLanUrls } from './network'
 import { renderQrSvg } from './qrSvg'
 import { cleanRating, sanitizeRemoteImage } from './sanitize'
+import { syncTvHistory, toTvProgress } from './tvSync'
 
 const MAX_BODY_BYTES = 32 * 1024
 const SSE_HEARTBEAT_MS = 25_000
@@ -339,6 +341,7 @@ export interface RemoteServerDeps {
     image: string | null
     categoryId: string | null
     containerExtension: string | null
+    addedAt?: number
   }) => void
   removeFavorite: (kind: FavoriteKind, itemId: number, sourceId?: string) => void
 
@@ -348,7 +351,7 @@ export interface RemoteServerDeps {
     itemId: number,
     sourceId?: string
   ) => WatchProgress | null
-  saveProgress?: (entry: Omit<WatchProgress, 'updatedAt'>) => void
+  saveProgress?: (entry: Omit<WatchProgress, 'updatedAt'> & { updatedAt?: number }) => void
 
   // --- Actions ---
   listActiveDownloads?: () => Array<{
@@ -1892,6 +1895,29 @@ export class RemoteServer {
       return
     }
 
+    // POST /api/tizen/sync — watch history & favorites shared with the TV's standalone mode (Bearer-only)
+    if (method === 'POST' && path === '/api/tizen/sync') {
+      if (!isAuthorizedBearer(req.headers.authorization, pairingToken)) {
+        sendJson(res, 403, { error: 'Accès réservé au client TV appairé.' })
+        return
+      }
+      const body = await readJsonBody(req)
+      // Without Xtream credentials the TV has no standalone mode, hence no copy to keep.
+      if (!deps.saveProgress || !deps.getXtreamCredentials?.()) {
+        sendJson(res, 200, { ok: true, available: false })
+        return
+      }
+      const { progressChanged, favoritesChanged, ...result } = syncTvHistory(
+        body,
+        { ...deps, saveProgress: deps.saveProgress },
+        { sourceId: masterId, image: img }
+      )
+      if (progressChanged) deps.emit(EventChannels.PROGRESS_CHANGED, {})
+      if (favoritesChanged) deps.emit(EventChannels.FAVORITES_CHANGED, {})
+      sendJson(res, 200, result)
+      return
+    }
+
     // GET /api/tizen/bundle | /api/webos/bundle — HMAC-authenticated atomic OTA update bundle for the TV client
     if (method === 'GET' && (path === '/api/tizen/bundle' || path === '/api/webos/bundle')) {
       const bundle = loadTvOtaBundle(path === '/api/webos/bundle' ? 'webos' : 'tizen')
@@ -3041,6 +3067,8 @@ export class RemoteServer {
       ) {
         throw { status: 400, message: 'Progression invalide.' } satisfies HttpError
       }
+      // What was stored, for the copy the TV keeps (a library file has no provider id there).
+      let saved: WatchProgress | null = null
       if (deps.saveProgress) {
         const sourceId = cleanSourceId(body.sourceId)
         const watched = durationSecs !== null && durationSecs > 60 && positionSecs / durationSecs >= 0.92
@@ -3058,6 +3086,7 @@ export class RemoteServer {
               durationSecs,
               watched
             })
+            saved = deps.getProgress(entry.kind === 'episode' ? 'series' : 'movie', entry.streamId)
           }
         } else if (type === 'movie') {
           const m = deps.getVodStream(id, sourceId)
@@ -3074,6 +3103,7 @@ export class RemoteServer {
               durationSecs,
               watched
             })
+            saved = deps.getProgress('movie', m.streamId, m.sourceId ?? sourceId)
           }
         } else {
           const seriesId = Number(body.seriesId)
@@ -3097,6 +3127,7 @@ export class RemoteServer {
               durationSecs,
               watched
             })
+            saved = deps.getProgress('series', id, series.sourceId ?? sourceId)
           }
         }
       }
@@ -3105,7 +3136,8 @@ export class RemoteServer {
         if (durationSecs !== null) this.hlsDurationSecs = Math.floor(durationSecs)
         this.emitStatusIfChanged()
       }
-      sendJson(res, 200, { ok: true })
+      const shared = saved && (saved.sourceId ?? DEFAULT_SOURCE_ID) === masterId
+      sendJson(res, 200, shared && saved ? { ok: true, entry: toTvProgress(saved, img) } : { ok: true })
       return
     }
 
@@ -3206,6 +3238,7 @@ export class RemoteServer {
       }
       if (!favorite) {
         deps.removeFavorite(kind, id, sourceId)
+        deps.emit(EventChannels.FAVORITES_CHANGED, {})
         sendJson(res, 200, { ok: true, favorite: false })
         return
       }
@@ -3246,6 +3279,7 @@ export class RemoteServer {
           containerExtension: 'ts'
         })
       }
+      deps.emit(EventChannels.FAVORITES_CHANGED, {})
       sendJson(res, 200, { ok: true, favorite: true })
       return
     }

@@ -170,6 +170,8 @@ export const EventChannels = {
   RECORDING_CONFLICT_RESOLVED: 'event:recording:conflictResolved',
   /** A watch-progress row changed for good (playback stopped, channel started). */
   PROGRESS_CHANGED: 'event:progress:changed',
+  /** Favorites were changed from another device (phone, TV). */
+  FAVORITES_CHANGED: 'event:favorites:changed',
   /** App-update lifecycle: available / downloading (progress) / downloaded / error. */
   UPDATE_STATUS: 'event:update:status',
   /** The effective TV mode changed (setting toggled, or a launch with --tv). */

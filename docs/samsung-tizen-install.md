@@ -11,7 +11,7 @@ Ce guide explique comment installer le client dédié **TV2026** directement sur
 | Mode | Quand il s’active | Ce qui fonctionne |
 |---|---|---|
 | **🖥 Mode PC (recommandé)** | Automatique dès que le PC est allumé (TV2026 réduit dans la barre des tâches, écran PC éteint possible) | **Tout** : Bibliothèque locale (films téléchargés sur le PC), catalogue IPTV, synchro Reprendre/Favoris avec PC & iPhone, conversion audio **DTS / TrueHD → Dolby 5.1 / AAC** sur le PC (~2 % CPU), verrou 1 connexion. |
-| **⚡ Mode Autonome (PC éteint)** | Automatique si le PC est éteint (ou seul sans jamais configurer de PC), après saisie unique de vos accès Xtream dans `⚙ Connexion` | **Films, Séries et Direct IPTV** en direct depuis votre fournisseur, recherche, Favoris & Reprendre locaux sur la TV. *(Limites PC éteint : pas d’accès aux fichiers du disque dur PC, pistes audio uniquement DTS/TrueHD non décodées par Samsung 2020.)* |
+| **⚡ Mode Autonome (PC éteint)** | Automatique si le PC est éteint (ou seul sans jamais configurer de PC), après saisie unique de vos accès Xtream dans `⚙ Connexion` | **Films, Séries et Direct IPTV** en direct depuis votre fournisseur, recherche, Favoris & Reprendre **partagés avec le PC** : la TV en garde une copie, et renvoie au PC, dès son retour, ce que vous avez regardé sans lui (source principale Xtream uniquement). *(Limites PC éteint : pas d’accès aux fichiers du disque dur PC, pistes audio uniquement DTS/TrueHD non décodées par Samsung 2020.)* |
 
 Vous pouvez basculer ou **Reconnecter au PC** en 1 clic depuis le menu latéral de la TV dès que vous rallumez le PC.
 

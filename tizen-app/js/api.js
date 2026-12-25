@@ -202,7 +202,28 @@
     if (runtimeMode === 'direct') {
       return window.TV2026Xtream.handleApi(method, path, options.body);
     }
-    return requestPc(path, options);
+    var data;
+    try {
+      data = await requestPc(path, options);
+    } catch (err) {
+      // PC switched off during a playback: the TV goes on and keeps the position.
+      if (method === 'POST' && path === '/api/progress' && err && err.networkError && window.TV2026Xtream) {
+        window.TV2026Xtream.keepProgress(options.body);
+      }
+      throw err;
+    }
+    if (method === 'POST' && window.TV2026Xtream) {
+      if (path === '/api/progress') window.TV2026Xtream.mirrorProgress(options.body, data.entry);
+      if (path === '/api/favorite') window.TV2026Xtream.mirrorFavorite(options.body);
+    }
+    return data;
+  }
+
+  /** Same history and favorites on the PC and on the TV. Resolves { applied }. */
+  function syncHistory() {
+    return window.TV2026Xtream.syncHistory(function (path, body) {
+      return requestPc(path, { method: 'POST', body: body });
+    });
   }
 
   window.TV2026Api = {
@@ -214,6 +235,7 @@
     pingPc: pingPc,
     hasDirectConfig: hasDirectConfig,
     detectBestMode: detectBestMode,
+    syncHistory: syncHistory,
     getMode: function () { return runtimeMode; },
     isDirectMode: function () { return runtimeMode === 'direct'; },
     setMode: function (m) { runtimeMode = (m === 'direct') ? 'direct' : 'pc'; },

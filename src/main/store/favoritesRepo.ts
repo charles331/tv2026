@@ -45,7 +45,8 @@ function mapRow(r: FavRow): FavoriteItem {
   }
 }
 
-export function addFavorite(f: AddFavoriteRequest): void {
+/** `addedAt`: when it was starred, if not now (on the TV, while the PC was off). */
+export function addFavorite(f: AddFavoriteRequest & { addedAt?: number }): void {
   const sourceId = f.sourceId ?? DEFAULT_SOURCE_ID
   getDb()
     .prepare(
@@ -65,7 +66,7 @@ export function addFavorite(f: AddFavoriteRequest): void {
       image: f.image ?? null,
       containerExtension: f.containerExtension ?? null,
       categoryId: f.categoryId ?? null,
-      addedAt: Date.now()
+      addedAt: f.addedAt ?? Date.now()
     })
 }
 

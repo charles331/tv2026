@@ -13,7 +13,7 @@ Toutes vos données restent exclusivement sur vos propres appareils :
   - Le catalogue, le guide TV (EPG), les favoris, l’historique de reprise et les préférences sont stockés dans une base SQLite locale dans votre dossier utilisateur.
   - Les journaux techniques locaux masquent automatiquement les mots de passe, jetons et URLs de flux.
 - **Sur TV Samsung (Tizen)** :
-  - Le jeton d’appairage LAN et, en mode autonome, vos accès Xtream sont stockés localement sur la TV (chiffrés en AES-256-GCM via WebCrypto). Vous pouvez les effacer à tout moment dans `⚙ Connexion`.
+  - Le jeton d’appairage LAN et, en mode autonome, vos accès Xtream sont stockés localement sur la TV (chiffrés en AES-256-GCM via WebCrypto). Vous pouvez les effacer à tout moment dans `⚙ Connexion`. La TV garde aussi une copie de l’historique de reprise et des favoris, échangée uniquement avec votre PC sur le réseau local.
 - **Sur Android / Android TV (application native)** :
   - Les mots de passe des fournisseurs et l’éventuelle clé TMDB sont chiffrés avec le **Keystore Android** ; le catalogue, la reprise, « Vu », « Ma liste » et les préférences sont dans une base locale de l’application.
   - Les journaux techniques masquent les identifiants et les URLs de flux.

@@ -343,22 +343,18 @@
 
   var DIRECT_OPTOUT_KEY = 'tv2026_tizen_direct_optout_v1';
 
-  async function syncDirectConfigFromPc(force) {
+  async function syncDirectConfigFromPc() {
     if (window.TV2026Api.isDirectMode() || !window.TV2026Xtream || !window.TV2026Xtream.importEncryptedFromPc) {
-      return;
+      return false;
     }
     var cfg = window.TV2026Api.loadConfig();
-    if (!cfg || !cfg.otaKey) return;
-    if (force) {
-      try { localStorage.removeItem(DIRECT_OPTOUT_KEY); } catch (_e) {}
-    } else {
-      try {
-        if (localStorage.getItem(DIRECT_OPTOUT_KEY) === '1') return;
-      } catch (_e2) {}
-    }
+    if (!cfg || !cfg.otaKey) return false;
+    try {
+      if (localStorage.getItem(DIRECT_OPTOUT_KEY) === '1') return false;
+    } catch (_e) {}
     try {
       var res = await window.TV2026Api.post('/api/tizen/direct-config', {}, 5000);
-      if (!res || !res.available || !res.encrypted) return;
+      if (!res || !res.available || !res.encrypted) return false;
       var outcome = await window.TV2026Xtream.importEncryptedFromPc(res.encrypted, cfg.otaKey);
       if (outcome && outcome.ok) {
         refreshModeUi();
@@ -367,11 +363,36 @@
             ? 'Connexion TV mise à jour depuis le PC.'
             : 'Connexion TV configurée automatiquement depuis le PC !');
         }
+        return true;
       }
     } catch (_e3) {
       // Best-effort: older PC servers or M3U-only setups simply skip standalone sync
     }
+    return false;
   }
+
+  // Once the TV holds the PC's provider account, both share history and favorites.
+  async function syncWithPc() {
+    if (!(await syncDirectConfigFromPc())) return;
+    var res;
+    try {
+      res = await window.TV2026Api.syncHistory();
+    } catch (_e) {
+      return; // older PC, or switched off meanwhile: next time
+    }
+    // The page may have been drawn before the PC received what was watched without it.
+    if (
+      res.applied > 0 && !document.hidden && !S.detailOpen && !window.TV2026Player.isActive() &&
+      (S.section === 'home' || S.section === 'resume' || S.section === 'favorites')
+    ) {
+      void loadSection(S.section, true, S.section === 'home' ? 'hero' : undefined);
+    }
+  }
+
+  // Follows what is watched or starred on the PC while the TV stays on.
+  setInterval(function () {
+    if (!document.hidden && !window.TV2026Api.isDirectMode() && window.TV2026Api.loadConfig()) void syncWithPc();
+  }, 5 * 60 * 1000);
 
   function showAppShell(initialSection) {
     refreshModeUi();
@@ -387,7 +408,7 @@
     startRemotePollLoop();
     if (!window.TV2026Api.isDirectMode()) {
       stopPcAutoReconnectLoop();
-      void syncDirectConfigFromPc(false);
+      void syncWithPc();
     } else {
       startPcAutoReconnectLoop(false);
     }
@@ -414,7 +435,7 @@
         toast('Reconnecté au serveur TV2026 sur le PC !');
         void loadSection(S.section, true, focusAfter);
         startRemotePollLoop();
-        void syncDirectConfigFromPc(false);
+        void syncWithPc();
       } else if (ping.reason === '401') {
         showPairScreen('Session PC expirée — saisissez le nouveau code PIN.', 'pc');
       } else {
@@ -2163,7 +2184,7 @@
             window.TV2026Api.setMode('pc');
             refreshModeUi();
             startRemotePollLoop();
-            void syncDirectConfigFromPc(false);
+            void syncWithPc();
             toast('PC TV2026 détecté — connecté au PC');
             if (S.section === 'library' || S.section === 'guide') {
               void loadSection(S.section, true);

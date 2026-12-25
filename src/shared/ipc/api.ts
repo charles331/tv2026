@@ -206,6 +206,8 @@ export interface FavoritesApi {
   add(req: AddFavoriteRequest): Promise<Result<{ ok: true }>>
   /** Unpin a favorite. */
   remove(kind: FavoriteKind, itemId: number, sourceId?: string): Promise<Result<{ ok: true }>>
+  /** Favorites were changed from another device (phone, TV). */
+  onChanged(cb: () => void): Unsubscribe
 }
 
 export interface ProgressApi {

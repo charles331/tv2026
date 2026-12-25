@@ -9,7 +9,14 @@
   var DEVICE_KEY_STORAGE = 'tv2026_tizen_dk_v1';
   var FAVS_KEY = 'tv2026_tizen_local_favs_v1';
   var PROG_KEY = 'tv2026_tizen_local_prog_v1';
+  var FAVS_PENDING_KEY = 'tv2026_tizen_favs_pending_v1';
+  var SYNC_KEY = 'tv2026_tizen_history_sync_v1';
+  var PROGRESS_KEPT = 500;
+  var RESUME_SHOWN = 40;
   var memoryConfig = null;
+  var progressList = null; // parsed once: a series page looks up every episode
+  var playRefs = {};       // 'type:id' as played -> its progress row on the PC
+  var historyRev = 0;      // bumped by every local change, to notice one made during a sync
 
   // On-TV catalogue copy (IndexedDB): one record per kind, reused across launches.
   var DB_NAME = 'tv2026_tizen_catalog';
@@ -245,20 +252,34 @@
     return false;
   }
 
-  function loadProgressMap() {
+  function loadPendingFavs() {
     try {
-      var raw = localStorage.getItem(PROG_KEY);
-      if (raw) {
-        var arr = JSON.parse(raw);
-        if (Array.isArray(arr)) return arr;
-      }
+      var parsed = JSON.parse(localStorage.getItem(FAVS_PENDING_KEY) || '{}');
+      if (parsed && typeof parsed === 'object') return parsed;
     } catch (_e) {}
-    return [];
+    return {};
+  }
+
+  function savePendingFavs(pending) {
+    try {
+      localStorage.setItem(FAVS_PENDING_KEY, JSON.stringify(pending));
+    } catch (_e) {}
+  }
+
+  function loadProgressMap() {
+    if (progressList) return progressList;
+    progressList = [];
+    try {
+      var arr = JSON.parse(localStorage.getItem(PROG_KEY) || '[]');
+      if (Array.isArray(arr)) progressList = arr;
+    } catch (_e) {}
+    return progressList;
   }
 
   function saveProgressList(list) {
+    progressList = list.slice(0, PROGRESS_KEPT);
     try {
-      localStorage.setItem(PROG_KEY, JSON.stringify(list.slice(0, 40)));
+      localStorage.setItem(PROG_KEY, JSON.stringify(progressList));
     } catch (_e) {}
   }
 
@@ -271,12 +292,13 @@
   }
 
   function computeResumeSecs(entry) {
-    if (!entry || !entry.positionSecs || entry.positionSecs < 15) return 0;
+    if (!entry || entry.watched || !entry.positionSecs || entry.positionSecs < 15) return 0;
     if (entry.durationSecs > 0 && entry.positionSecs / entry.durationSecs >= 0.92) return 0;
     return Math.max(0, Math.floor(entry.positionSecs) - 5);
   }
 
   function isWatched(entry) {
+    if (entry && entry.watched) return true;
     if (!entry || !entry.durationSecs || entry.durationSecs <= 0) return false;
     return entry.positionSecs / entry.durationSecs >= 0.92;
   }
@@ -969,40 +991,66 @@
     var kind = body.kind === 'series' ? 'series' : body.kind === 'live' ? 'live' : 'movie';
     var id = Number(body.id);
     var want = Boolean(body.favorite);
+    var item = setLocalFavorite(cfg, kind, id, want, body);
+    var pending = loadPendingFavs();
+    pending[kind + ':' + id] = {
+      kind: kind, id: id, favorite: want, at: Date.now(),
+      title: item ? item.title : '', image: item ? item.image : null
+    };
+    savePendingFavs(pending);
+    return { ok: true, favorite: want };
+  }
+
+  function setLocalFavorite(cfg, kind, id, want, body) {
     var favs = loadFavs();
+    var item = null;
     favs[kind] = favs[kind].filter(function (x) { return Number(x.id) !== id; });
     if (want) {
       var src = findItem(kind, id);
-      favs[kind].unshift({
+      item = {
         id: id,
         title: (src && src.title) || body.title || ('#' + id),
         image: (src && src.image) || sanitizeImgUrl(body.image, cfg) || null,
         categoryName: (src && src.categoryName) || '',
         rating: (src && src.rating) || 0,
         year: (src && src.year) || null
-      });
+      };
+      favs[kind].unshift(item);
     }
     saveFavs(favs);
-    return { ok: true, favorite: want };
+    historyRev++;
+    return item;
+  }
+
+  function putProgress(entry) {
+    var list = loadProgressMap().filter(function (x) {
+      return !(x.kind === entry.kind && Number(x.id) === entry.id);
+    });
+    list.unshift(entry);
+    saveProgressList(list);
+    historyRev++;
   }
 
   function handleSaveProgress(body) {
-    var kind = body.type === 'episode' ? 'series' : body.type === 'live' ? 'live' : 'movie';
-    var id = Number(body.id);
+    // A file of the PC's library: its own id means nothing here, only the title it was matched to.
+    var ref = playRefs[body.type + ':' + body.id] || null;
+    if (body.type === 'library' && !ref) return { ok: true };
+    var kind = ref ? ref.kind : body.type === 'episode' ? 'series' : body.type === 'live' ? 'live' : 'movie';
+    var id = ref ? ref.id : Number(body.id);
+    var seriesId = (ref && ref.seriesId) || (body.seriesId ? Number(body.seriesId) : null);
     var pos = Math.max(0, Math.floor(Number(body.positionSecs) || 0));
     var dur = Number(body.durationSecs) > 0 ? Math.floor(Number(body.durationSecs)) : null;
     if (!id || (kind !== 'live' && pos < 5)) return { ok: true };
 
-    var existingList = loadProgressMap();
-    var prev = findProgress(kind, id);
+    var prev = findProgress(kind, id) || ref;
     var image = null;
     if (kind === 'movie') {
       var m = findItem('movie', id);
       if (m) image = m.image;
-    } else if (kind === 'series' && body.seriesId) {
-      image = cache.seriesCoverById[Number(body.seriesId)] || null;
+    } else if (kind === 'series' && seriesId) {
+      image = cache.seriesCoverById[seriesId] || null;
       if (!image) {
-        var s = findItem('series', body.seriesId);
+        var s = findItem('series', seriesId);
         if (s) image = s.image;
       }
     } else if (kind === 'live') {
@@ -1011,22 +1059,145 @@
     }
     if (!image && prev && prev.image) image = prev.image;
 
-    var list = existingList.filter(function (x) {
-      return !(x.kind === kind && Number(x.id) === id);
-    });
-    list.unshift({
+    putProgress({
       kind: kind,
       id: id,
-      seriesId: body.seriesId ? Number(body.seriesId) : (prev ? prev.seriesId : null),
+      seriesId: seriesId || (prev ? prev.seriesId : null),
       title: String(body.title || (prev && prev.title) || ('#' + id)),
       image: image,
       containerExtension: (kind === 'series' ? cache.episodeExtById[id] : null) || (prev && prev.containerExtension) || null,
       positionSecs: pos,
       durationSecs: dur,
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
+      dirty: kind !== 'live'
     });
-    saveProgressList(list);
     return { ok: true };
+  }
+
+  /* --- History and favorites shared with the PC ---
+   * In PC mode every change is also written here, so the copy is ready the moment
+   * the PC goes off. Changes the PC has not seen (`dirty` progress, pending
+   * favorites) are sent at the next sync, whose answer then replaces the copy. */
+
+  /** The PC stored a playback position: `entry` is its row, under the provider's id. */
+  function mirrorProgress(body, entry) {
+    if (!entry || !Number(entry.id) || !entry.kind) return;
+    var row = Object.assign({}, entry, { id: Number(entry.id), updatedAt: Date.now() });
+    playRefs[body.type + ':' + body.id] = row;
+    putProgress(row);
+  }
+
+  /** The PC did not answer: keep the position here, if we know which title it is. */
+  function keepProgress(body) {
+    if (body && playRefs[body.type + ':' + body.id]) handleSaveProgress(body);
+  }
+
+  function mirrorFavorite(body) {
+    var kind = body.kind === 'series' ? 'series' : body.kind === 'live' ? 'live' : 'movie';
+    var id = Number(body.id);
+    setLocalFavorite(loadConfig(), kind, id, Boolean(body.favorite), body);
+    var pending = loadPendingFavs();
+    delete pending[kind + ':' + id];
+    savePendingFavs(pending);
+  }
+
+  // Entries saved by a version without sync: the PC has never seen them.
+  function adoptLegacyHistory() {
+    try {
+      if (localStorage.getItem(SYNC_KEY)) return;
+    } catch (_e) { return; }
+    var list = loadProgressMap();
+    list.forEach(function (x) { if (x.kind !== 'live') x.dirty = true; });
+    saveProgressList(list);
+    var favs = loadFavs();
+    var pending = loadPendingFavs();
+    Object.keys(favs).forEach(function (kind) {
+      favs[kind].forEach(function (f, i) {
+        var key = kind + ':' + f.id;
+        if (!pending[key]) {
+          pending[key] = { kind: kind, id: Number(f.id), favorite: true, at: Date.now() - i, title: f.title, image: f.image };
+        }
+      });
+    });
+    savePendingFavs(pending);
+    try { localStorage.setItem(SYNC_KEY, '1'); } catch (_e2) {}
+  }
+
+  // The PC refuses bodies over 32 KB.
+  function forWire(entry) {
+    return Object.assign({}, entry, {
+      title: String(entry.title || '').slice(0, 180),
+      image: entry.image && entry.image.length <= 300 ? entry.image : null
+    });
+  }
+
+  function applySnapshot(res) {
+    saveProgressList(res.progress);
+    var before = loadFavs();
+    var next = {};
+    ['movie', 'series', 'live'].forEach(function (kind) {
+      var known = {};
+      before[kind].forEach(function (f) { known[f.id] = f; });
+      next[kind] = ((res.favorites && res.favorites[kind]) || []).map(function (f) {
+        return Object.assign({ categoryName: '', rating: 0, year: null }, known[f.id], f);
+      });
+    });
+    saveFavs(next);
+  }
+
+  var syncing = null;
+  /** `post(path, body)` talks to the PC. Resolves how many changes the PC took from this TV. */
+  function syncHistory(post) {
+    if (!syncing) {
+      var done = function () { syncing = null; };
+      syncing = runSync(post);
+      syncing.then(done, done);
+    }
+    return syncing;
+  }
+
+  async function runSync(post) {
+    adoptLegacyHistory();
+    var applied = 0;
+    for (var round = 0; round < 60; round++) {
+      var rev = historyRev;
+      var dirty = loadProgressMap().filter(function (x) { return x.dirty; });
+      var pending = loadPendingFavs();
+      var favKeys = Object.keys(pending);
+      var sent = dirty.slice(0, 15);
+      var sentFavs = favKeys.slice(0, 15).map(function (k) { return pending[k]; });
+      var res = await post('/api/tizen/sync', {
+        now: Date.now(),
+        progress: sent.map(forWire),
+        favorites: sentFavs.map(forWire)
+      });
+      if (!res || !Array.isArray(res.progress)) break;
+      applied += Number(res.applied) || 0;
+
+      // Anything changed here meanwhile stays to be sent.
+      sent.forEach(function (x) { x.dirty = false; });
+      saveProgressList(loadProgressMap());
+      var left = loadPendingFavs();
+      sentFavs.forEach(function (f) {
+        var k = f.kind + ':' + f.id;
+        if (left[k] && left[k].at === f.at && left[k].favorite === f.favorite) delete left[k];
+      });
+      savePendingFavs(left);
+
+      if (rev === historyRev && dirty.length <= sent.length && favKeys.length <= sentFavs.length) {
+        applySnapshot(res);
+        break;
+      }
+    }
+    return { applied: applied };
+  }
+
+  function resetHistory() {
+    saveProgressList([]);
+    saveFavs({ movie: [], series: [], live: [] });
+    savePendingFavs({});
+    playRefs = {};
+    historyRev++;
   }
 
   async function handleMediaLink(cfg, body) {
@@ -1106,8 +1277,8 @@
     }
     if (method === 'GET' && basePath === '/api/resume') {
       var items = loadProgressMap().filter(function (x) {
-        return x.kind === 'live' || !isWatched(x);
-      });
+        return x.kind === 'live' || (x.positionSecs > 0 && !isWatched(x));
+      }).slice(0, RESUME_SHOWN);
       return { items: items };
     }
     if (method === 'GET' && basePath === '/api/favorites') {
@@ -1190,6 +1361,9 @@
       var hadBefore = Boolean(prev);
       var changed = !prev || prev.baseUrl !== normUrl || prev.username !== normUser || prev.password !== normPass;
       if (changed) {
+        // Another provider altogether: the ids kept here would point at other titles.
+        // (A new address or a renewed login keeps the same catalogue.)
+        if (prev && prev.baseUrl !== normUrl && prev.username !== normUser) resetHistory();
         await saveConfig(normUrl, normUser, normPass);
       }
       return { ok: true, changed: changed, hadBefore: hadBefore };
@@ -1208,6 +1382,10 @@
     clearCache: clearCache,
     testAndSave: testAndSave,
     handleApi: handleApi,
+    mirrorProgress: mirrorProgress,
+    keepProgress: keepProgress,
+    mirrorFavorite: mirrorFavorite,
+    syncHistory: syncHistory,
     languageTagsFor: languageTagsFor
   };
 })();

@@ -272,7 +272,8 @@ const api: RendererApi = {
     remove: (kind, itemId, sourceId) =>
       invoke(InvokeChannels.FAVORITES_REMOVE, { kind, itemId, sourceId }) as Promise<
         Result<IpcResponse<typeof InvokeChannels.FAVORITES_REMOVE>>
-      >
+      >,
+    onChanged: (cb) => subscribe(EventChannels.FAVORITES_CHANGED, () => cb())
   },
 
   reco: {

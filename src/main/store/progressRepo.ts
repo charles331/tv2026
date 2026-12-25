@@ -41,8 +41,8 @@ function mapRow(r: ProgressRow): WatchProgress {
   }
 }
 
-/** Insert or replace the progress of one item (stamped now). */
-export function saveProgress(p: Omit<WatchProgress, 'updatedAt'>): void {
+/** Insert or replace the progress of one item (stamped now unless it happened earlier, on the TV). */
+export function saveProgress(p: Omit<WatchProgress, 'updatedAt'> & { updatedAt?: number }): void {
   const db = getDb()
   const sourceId = p.sourceId ?? DEFAULT_SOURCE_ID
   db.prepare(
@@ -66,7 +66,7 @@ export function saveProgress(p: Omit<WatchProgress, 'updatedAt'>): void {
     p.positionSecs,
     p.durationSecs,
     p.watched ? 1 : 0,
-    Date.now(),
+    p.updatedAt ?? Date.now(),
     p.name,
     p.image,
     p.containerExtension,
