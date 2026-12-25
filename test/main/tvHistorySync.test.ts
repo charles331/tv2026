@@ -72,6 +72,11 @@ class Tv {
     this.store.set('tv2026_tizen_conn_v1', JSON.stringify({ serverUrl: 'http://pc:8765', sessionToken: 't' }))
   }
 
+  xtream!: {
+    saveConfig(url: string, user: string, pass: string): Promise<unknown>
+    clearConfig(): void
+  }
+
   async start(): Promise<this> {
     const win: Record<string, unknown> = { dispatchEvent() {} }
     vm.runInNewContext(`${XTREAM}\n${API}`, {
@@ -98,7 +103,8 @@ class Tv {
       setTimeout, clearTimeout, Date, TextEncoder, TextDecoder, Uint8Array, btoa, atob
     })
     this.api = win.TV2026Api as Tv['api']
-    await (win.TV2026Xtream as { saveConfig(a: string, b: string, c: string): Promise<unknown> }).saveConfig('http://iptv', 'u', 'pw')
+    this.xtream = win.TV2026Xtream as Tv['xtream']
+    await this.xtream.saveConfig('http://iptv', 'u', 'pw')
     return this
   }
   async standalone(): Promise<void> {
@@ -233,6 +239,47 @@ describe('TV history sync (PC mode <-> standalone mode)', () => {
     await tv.standalone()
     expect((await tv.stars()).sort()).toEqual([3, 4])
     expect(pc.favorites.map((f) => f.itemId).sort()).toEqual([3, 4])
+  })
+
+  it('keeps the recent channels of standalone mode, which the PC does not hold', async () => {
+    const pc = new Pc()
+    pc.film(1, 1200, { updatedAt: Date.now() - 60_000 })
+    const tv = await new Tv(pc).start()
+    await tv.standalone()
+    await tv.api.post('/api/progress', { type: 'live', id: 50, title: 'Chaîne', positionSecs: 0 })
+    await tick()
+    pc.film(2, 900)
+    await tv.api.syncHistory()
+    await tv.api.syncHistory()
+    expect(await tv.resume()).toEqual([[2, 900], [50, 0], [1, 1200]])
+    expect(pc.progress.map((p) => p.itemId).sort()).toEqual([1, 2])
+  })
+
+  it('drops the local history when another provider is typed on the TV, not when the login is renewed', async () => {
+    for (const cleared of [false, true]) {
+      const tv = await new Tv(new Pc()).start()
+      await tv.standalone()
+      await tv.watch(1, 500)
+      await tv.star(7, true)
+      if (cleared) tv.xtream.clearConfig()
+      await tv.xtream.saveConfig('http://iptv', 'u', 'new-password')
+      await tv.xtream.saveConfig('http://new-address', 'u', 'new-password')
+      expect(await tv.resume()).toEqual([[1, 500]])
+      expect(await tv.stars()).toEqual([7])
+      if (cleared) tv.xtream.clearConfig()
+      await tv.xtream.saveConfig('http://elsewhere', 'someone', 'pw')
+      expect(await tv.resume()).toEqual([])
+      expect(await tv.stars()).toEqual([])
+    }
+  })
+
+  it('never answers a negative time to a TV whose clock is back in 1970', () => {
+    const pc = new Pc()
+    pc.film(1, 1200)
+    pc.film(2, 900, { updatedAt: pc.now() - 3600_000 })
+    const res = pc.sync({ now: 5000 }) as { progress: Array<{ id: number; updatedAt: number }> }
+    expect(res.progress.map((p) => p.id)).toEqual([1, 2])
+    expect(res.progress[1]?.updatedAt).toBe(1)
   })
 
   it('ignores malformed entries', () => {

@@ -14,6 +14,7 @@
   var PROGRESS_KEPT = 500;
   var RESUME_SHOWN = 40;
   var memoryConfig = null;
+  var clearedConfig = null; // account just erased in the settings: the history kept here is still its own
   var progressList = null; // parsed once: a series page looks up every episode
   var playRefs = {};       // 'type:id' as played -> its progress row on the PC
   var historyRev = 0;      // bumped by every local change, to notice one made during a sync
@@ -190,6 +191,11 @@
       username: String(username || '').trim(),
       password: String(password || '').trim()
     };
+    // Another provider altogether: the ids kept here would point at other titles.
+    // (A new address or a renewed login keeps the same catalogue.)
+    var prev = memoryConfig || clearedConfig;
+    if (prev && prev.baseUrl !== clean.baseUrl && prev.username !== clean.username) resetHistory();
+    clearedConfig = null;
     memoryConfig = clean;
     try {
       localStorage.removeItem(LEGACY_DIRECT_KEY);
@@ -214,6 +220,7 @@
   function clearConfig() {
     clearCache();
     void diskClear();
+    if (memoryConfig) clearedConfig = { baseUrl: memoryConfig.baseUrl, username: memoryConfig.username };
     memoryConfig = null;
     try {
       localStorage.removeItem(LEGACY_DIRECT_KEY);
@@ -1132,7 +1139,14 @@
   }
 
   function applySnapshot(res) {
-    saveProgressList(res.progress);
+    // The PC keeps no recent channels: those of the TV stay, at their place by date.
+    var live = loadProgressMap().filter(function (x) { return x.kind === 'live'; });
+    var merged = [];
+    res.progress.forEach(function (p) {
+      while (live.length && live[0].updatedAt > p.updatedAt) merged.push(live.shift());
+      merged.push(p);
+    });
+    saveProgressList(merged.concat(live));
     var before = loadFavs();
     var next = {};
     ['movie', 'series', 'live'].forEach(function (kind) {
@@ -1360,12 +1374,7 @@
       var prev = loadConfig();
       var hadBefore = Boolean(prev);
       var changed = !prev || prev.baseUrl !== normUrl || prev.username !== normUser || prev.password !== normPass;
-      if (changed) {
-        // Another provider altogether: the ids kept here would point at other titles.
-        // (A new address or a renewed login keeps the same catalogue.)
-        if (prev && prev.baseUrl !== normUrl && prev.username !== normUser) resetHistory();
-        await saveConfig(normUrl, normUser, normPass);
-      }
+      if (changed) await saveConfig(normUrl, normUser, normPass);
       return { ok: true, changed: changed, hadBefore: hadBefore };
     } catch (_e) {
       return { ok: false, changed: false, hadBefore: false };

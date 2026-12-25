@@ -389,9 +389,13 @@
     }
   }
 
-  // Follows what is watched or starred on the PC while the TV stays on.
+  // Follows what is watched or starred on the PC while the TV stays on. Not during a
+  // playback: decrypting and rewriting the whole list could make a 4K film stutter.
   setInterval(function () {
-    if (!document.hidden && !window.TV2026Api.isDirectMode() && window.TV2026Api.loadConfig()) void syncWithPc();
+    if (
+      !document.hidden && !window.TV2026Player.isActive() &&
+      !window.TV2026Api.isDirectMode() && window.TV2026Api.loadConfig()
+    ) void syncWithPc();
   }, 5 * 60 * 1000);
 
   function showAppShell(initialSection) {

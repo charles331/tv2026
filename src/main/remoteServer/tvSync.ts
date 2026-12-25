@@ -184,8 +184,8 @@ export function syncTvHistory(
       .listProgress()
       .filter((p) => sameSource(p.sourceId))
       .slice(0, MAX_PROGRESS_ROWS)
-      // Back to the TV's clock, which orders its own later entries.
-      .map((p) => ({ ...toTvProgress(p, image), updatedAt: p.updatedAt - offset })),
+      // Back to the TV's clock, which orders its own later entries. It may be in 1970.
+      .map((p) => ({ ...toTvProgress(p, image), updatedAt: Math.max(1, p.updatedAt - offset) })),
     favorites: {
       movie: favoritesOf('movie'),
       series: favoritesOf('series'),
