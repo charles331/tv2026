@@ -1,5 +1,7 @@
 package io.tv2026.android.ui.downloads
 
+import io.tv2026.android.ui.theme.ZappColors
+import io.tv2026.android.ui.common.ZappProgress
 import io.tv2026.android.ui.common.tvFocus
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -60,6 +62,7 @@ import io.tv2026.android.ui.common.appContainer
 import io.tv2026.android.ui.player.PlayerActivity
 import kotlinx.coroutines.launch
 
+/** The "Téléchargés" part of "Mes titres". */
 @Composable
 fun DownloadsScreen() {
     val c = appContainer()
@@ -73,11 +76,6 @@ fun DownloadsScreen() {
     val done = rows.filter { it.status == DownloadStatus.COMPLETED }.sortedByDescending { it.updatedAt }
 
     Column(Modifier.fillMaxSize()) {
-    Text(
-        "Téléchargements",
-        style = MaterialTheme.typography.headlineSmall,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp),
-    )
     if (rows.isEmpty()) {
         CenteredMessage("Aucun téléchargement.\nUtilisez « Télécharger » sur la fiche d'un film ou d'un épisode.")
     } else {
@@ -87,7 +85,7 @@ fun DownloadsScreen() {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         banner(status, wifiOnly, active.isNotEmpty())?.let { msg ->
-            item { Text(msg, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.tertiary) }
+            item { Text(msg, style = MaterialTheme.typography.bodyMedium, color = ZappColors.Butter) }
         }
         item { StorageLine(rows) }
         if (active.isNotEmpty()) {
@@ -194,7 +192,7 @@ private fun DownloadRow(
                 )
                 if (row.status != DownloadStatus.COMPLETED) {
                     val p = row.progress
-                    if (p != null) LinearProgressIndicator(progress = { p }, Modifier.fillMaxWidth())
+                    if (p != null) ZappProgress(p, Modifier.fillMaxWidth().padding(top = 4.dp))
                     else if (row.status == DownloadStatus.DOWNLOADING) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }

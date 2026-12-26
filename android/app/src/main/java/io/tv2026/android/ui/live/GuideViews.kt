@@ -1,5 +1,6 @@
 package io.tv2026.android.ui.live
 
+import io.tv2026.android.ui.common.ZappProgress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
@@ -35,7 +36,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -438,7 +438,7 @@ fun ProgrammeSheet(
                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
                 )
                 if (p != null && time == GuideLayout.Phase.NOW) {
-                    LinearProgressIndicator(progress = { GuideCursor.progress(p, now) }, modifier = Modifier.fillMaxWidth())
+                    ZappProgress(GuideCursor.progress(p, now), Modifier.fillMaxWidth())
                 }
                 if (time == GuideLayout.Phase.NOW) io.tv2026.android.ui.common.OnTvButton { livePlayRequest(ch) }
                 // An ended programme the channel keeps: its replay on the TV.
@@ -551,7 +551,7 @@ private fun DayListContent(programmes: List<EpgProgrammeEntity>, now: Long, remi
                     val time = GuideLayout.phase(p.start, p.stop, now)
                     Row(
                         Modifier.fillMaxWidth().then(if (i == current) Modifier.focusRequester(focus) else Modifier)
-                            .tvFocus(zoom = 1f).clickable { onPick(p) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                            .tvFocus(zoom = 1f, inside = true).clickable { onPick(p) }.padding(horizontal = 16.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Text(
@@ -565,7 +565,7 @@ private fun DayListContent(programmes: List<EpgProgrammeEntity>, now: Long, remi
                                 color = if (time == GuideLayout.Phase.PAST) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                             )
                             if (time == GuideLayout.Phase.NOW) {
-                                LinearProgressIndicator(progress = { GuideCursor.progress(p, now) }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                                ZappProgress(GuideCursor.progress(p, now), Modifier.fillMaxWidth().padding(top = 4.dp))
                             }
                         }
                     }
@@ -588,7 +588,7 @@ fun ProgrammeRow(ch: LiveStreamEntity, p: EpgProgrammeEntity, now: Long, reminde
         else -> "Revoir"
     }
     Row(
-        Modifier.fillMaxWidth().tvFocus(zoom = 1f).clickable(onClick = onOpen).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().tvFocus(zoom = 1f, inside = true).clickable(onClick = onOpen).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
@@ -601,7 +601,7 @@ fun ProgrammeRow(ch: LiveStreamEntity, p: EpgProgrammeEntity, now: Long, reminde
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
             )
             if (phase == GuideLayout.Phase.NOW) {
-                LinearProgressIndicator(progress = { GuideCursor.progress(p, now) }, modifier = Modifier.fillMaxWidth(0.6f).padding(top = 3.dp))
+                ZappProgress(GuideCursor.progress(p, now), Modifier.fillMaxWidth(0.6f).padding(top = 3.dp))
             }
         }
         if (reminded) Icon(Icons.Default.Notifications, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)

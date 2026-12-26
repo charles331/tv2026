@@ -76,6 +76,9 @@ data class EngineSnapshot(
     val audioTracks: List<Track> = emptyList(),
     val audioTrack: Int = -1,
     val subtitleTracks: List<Track> = emptyList(),
+    /** Tracks in the file that this player can't decode here, left out of the lists above. */
+    val unreadableAudio: Int = 0,
+    val unreadableSubtitles: Int = 0,
     val subtitleTrack: Int = -1,
     val scale: VideoScale = VideoScale.FIT,
 )

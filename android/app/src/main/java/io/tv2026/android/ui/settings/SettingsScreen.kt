@@ -194,7 +194,7 @@ fun SettingsScreen() {
         }
 
         Text(
-            "TV2026 est un client générique : il ne fournit aucun contenu ni abonnement. " +
+            "Zapp est un client générique : il ne fournit aucun contenu ni abonnement. " +
                 "Vous êtes responsable de disposer des droits sur les contenus auxquels vous accédez.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -407,7 +407,7 @@ private fun DisplaySettingsCard() {
                 }
             }
             Text(
-                "Automatique : menu latéral et grandes affiches sur Android TV, onglets en bas sur téléphone.",
+                "Automatique : menu latéral et grandes affiches sur Android TV, rubriques en haut sur téléphone.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             val tonight by settings.homeTonight.collectAsStateWithLifecycle()

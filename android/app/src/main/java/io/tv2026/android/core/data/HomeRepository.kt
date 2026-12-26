@@ -57,6 +57,12 @@ data class ContinueItem(
     )
 }
 
+/** At most [max] films and [max] series, the most recent first whatever their kind. */
+internal fun List<ContinueItem>.capPerKind(max: Int): List<ContinueItem> {
+    val kept = HashMap<MediaKind, Int>()
+    return filter { kept.merge(it.kind, 1, Int::plus)!! <= max }
+}
+
 /**
  * The Accueil screen: what the user is watching, and (with a TMDB key) the
  * week's trending titles that the provider has.
@@ -88,11 +94,7 @@ class HomeRepository(
                         if (seenSeries.add(s?.groupKey?.takeIf { it.isNotEmpty() } ?: "id:$id")) episodeItem(r, s) else null
                     }
                 }
-            }.let { all ->
-                // Up to MAX_CONTINUE of each kind (films / series are shown in separate rows).
-                all.filter { it.kind == MediaKind.MOVIE }.take(MAX_CONTINUE) +
-                    all.filter { it.kind == MediaKind.EPISODE }.take(MAX_CONTINUE)
-            }
+            }.capPerKind(MAX_CONTINUE)
         }
 
     private fun movieItem(r: ProgressEntity, v: VodStreamEntity?): ContinueItem? {

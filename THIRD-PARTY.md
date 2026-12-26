@@ -87,7 +87,7 @@ La liste complète et exacte est dans `package.json` / `pnpm-lock.yaml`.
 
 ## Polices — SIL Open Font License 1.1
 
-**Bricolage Grotesque** (titres) et **Inter** (texte), embarquées dans l'application de bureau (`src/renderer/src/assets/fonts/`, licences à côté des fichiers) et, en sous-ensemble latin, dans l'application TV Samsung / LG (`tizen-app/css/app.css`).
+**Bricolage Grotesque** (titres) et **Inter** (texte), embarquées dans l'application de bureau (`src/renderer/src/assets/fonts/`, licences à côté des fichiers) et, en sous-ensemble latin, dans l'application TV Samsung / LG (`tizen-app/css/app.css`) et dans l'application Android (`android/app/src/main/res/font/`, licences dans `assets/licenses/`).
 
 ---
 

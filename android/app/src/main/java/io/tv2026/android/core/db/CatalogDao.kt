@@ -108,6 +108,13 @@ abstract class CatalogDao(private val db: RoomDatabase) {
     @Query("DELETE FROM vod_streams WHERE stream_id BETWEEN :from AND :to")
     abstract suspend fun deleteVodRange(from: Long, to: Long)
 
+    /** The first rows of a list, once (Accueil on TV). */
+    @androidx.room.RawQuery
+    abstract suspend fun vodList(query: androidx.sqlite.db.SupportSQLiteQuery): List<VodStreamEntity>
+
+    @androidx.room.RawQuery
+    abstract suspend fun seriesList(query: androidx.sqlite.db.SupportSQLiteQuery): List<SeriesEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun insertVod(rows: List<VodStreamEntity>)
 

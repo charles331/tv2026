@@ -394,7 +394,7 @@ class SyncManager(
         } catch (e: SyncException) {
             throw e
         } catch (e: Exception) {
-            throw SyncException("« ${tv.name} » ne répond pas. Ouvrez TV2026 sur la TV (même Wi-Fi).")
+            throw SyncException("« ${tv.name} » ne répond pas. Ouvrez Zapp sur la TV (même Wi-Fi).")
         }
     }
 

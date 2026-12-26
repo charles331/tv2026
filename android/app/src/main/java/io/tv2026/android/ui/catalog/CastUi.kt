@@ -1,5 +1,6 @@
 package io.tv2026.android.ui.catalog
 
+import io.tv2026.android.ui.common.ZappChip
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -225,11 +225,10 @@ fun ActorScreen(ref: ActorRef, onBack: () -> Unit, onOpenMovie: (Long) -> Unit, 
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         listOf(false to "Films (${movies.size})", true to "Séries (${shows.size})").forEach { (isSeries, label) ->
-                            FilterChip(
+                            ZappChip(
                                 selected = series == isSeries,
                                 onClick = { if (series != isSeries) { autoFocus = false; seriesTab = isSeries } },
-                                label = { Text(label) },
-                                modifier = Modifier.tvFocus(RoundedCornerShape(8.dp), 1.05f),
+                                label = label,
                             )
                         }
                     }

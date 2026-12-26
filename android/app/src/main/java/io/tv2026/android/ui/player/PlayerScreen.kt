@@ -1,5 +1,8 @@
 package io.tv2026.android.ui.player
 
+import io.tv2026.android.core.player.TrackNotes
+import io.tv2026.android.ui.common.ZappProgress
+import io.tv2026.android.ui.theme.ZappColors
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
@@ -67,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -138,8 +142,26 @@ fun PlayerScreen(
         runCatching { if (controlsVisible) playFocus.requestFocus() else rootFocus.requestFocus() }
     }
 
+    // TV: a button that goes away with the focus ("Recommencer", "Réessayer"…) left the remote
+    // with nothing selected: the arrows did nothing and OK pressed the first button, "Fermer".
+    val tv = io.tv2026.android.ui.common.LocalTvMode.current
+    // The focus then falls back on the background (or nowhere), which is only right with the
+    // controls hidden.
+    var onBackground by remember { mutableStateOf(false) }
+    var hasFocus by remember { mutableStateOf(true) }
+    val astray = !hasFocus || (onBackground && controlsVisible)
+    LaunchedEffect(astray, controlsVisible, dialog, inPip) {
+        if (!tv || !astray || dialog != null || inPip) return@LaunchedEffect
+        // Until it holds: the controls may be appearing or going at the same moment.
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { if (controlsVisible) playFocus.requestFocus() else rootFocus.requestFocus() }
+        }
+    }
+
     Box(
         Modifier.fillMaxSize().background(Color.Black)
+            .onFocusChanged { hasFocus = it.hasFocus; onBackground = it.isFocused }
             .focusRequester(rootFocus).focusable()
             .onPreviewKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -164,6 +186,11 @@ fun PlayerScreen(
                         }
                         else -> { poke(); true }
                     }
+                } else if (tv && (e.key == Key.Back || e.key == Key.Escape)) {
+                    // Handled here: Compose uses Back to move the focus from the button to the
+                    // background, which gives it back to a button at once (see [astray]).
+                    onClose()
+                    true
                 } else {
                     interaction++
                     false
@@ -236,13 +263,14 @@ fun PlayerScreen(
             )
         }
 
-        ResumeChip(ui, controller)
+        // The button goes away: hand its focus over first.
+        ResumeChip(ui, controller) { poke(); runCatching { playFocus.requestFocus() } }
     }
 
     when (dialog) {
-        TrackDialog.AUDIO -> TrackPicker("Piste audio", ui.engine.audioTracks, ui.engine.audioTrack, allowOff = false,
+        TrackDialog.AUDIO -> TrackPicker("Piste audio", ui.engine.audioTracks, ui.engine.audioTrack, allowOff = false, note = TrackNotes.audio(ui.engine),
             onPick = { controller.chooseAudio(it); dialog = null }, onDismiss = { dialog = null })
-        TrackDialog.SUBTITLES -> TrackPicker("Sous-titres", ui.engine.subtitleTracks, ui.engine.subtitleTrack, allowOff = true,
+        TrackDialog.SUBTITLES -> TrackPicker("Sous-titres", ui.engine.subtitleTracks, ui.engine.subtitleTrack, allowOff = ui.engine.subtitleTracks.isNotEmpty(), note = TrackNotes.subtitles(ui.engine),
             onPick = { controller.chooseSubtitle(it); dialog = null }, onDismiss = { dialog = null })
         TrackDialog.FORMAT -> TrackPicker("Format de l'image", VideoScale.entries.map { Track(it.ordinal, it.label) },
             ui.engine.scale.ordinal, allowOff = false,
@@ -301,7 +329,7 @@ private fun StatusLayer(ui: PlaybackUi, controller: PlaybackController, onClose:
                 // End of an episode: "Épisode suivant" first, focused, so OK goes on.
                 val nextFocus = remember { FocusRequester() }
                 next?.let { n ->
-                    Text(n.subtitle ?: "", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodyMedium)
+                    Text(n.subtitle ?: "", color = ZappColors.Soft, style = MaterialTheme.typography.bodyMedium)
                     LaunchedEffect(n) { runCatching { nextFocus.requestFocus() } }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -361,12 +389,12 @@ private fun Controls(
                 Text(req?.title ?: "", color = Color.White, style = MaterialTheme.typography.titleMedium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 req?.subtitle?.let {
-                    Text(it, color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                    Text(it, color = ZappColors.Soft, style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 }
             }
             if (live) {
-                Text("EN DIRECT", color = Color.White, style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.background(Color(0xFFDC2626), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+                Text("EN DIRECT", color = ZappColors.OnNeon, style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.background(ZappColors.Neon, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
             }
         }
 
@@ -412,7 +440,8 @@ private fun Controls(
             if (canSeek) SeekBar(e.positionMs, e.durationMs, onSeek = { controller.seekTo(it); onInteract() }, onDrag = onInteract)
             // Scrolls when the screen is too narrow (portrait).
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                // Room for the focus outline of the first and last buttons.
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -422,8 +451,8 @@ private fun Controls(
                     if (zap.favorite) Icons.Default.Star else Icons.Default.StarBorder,
                     if (zap.favorite) "Retirer des favoris" else "Favori",
                 ) { zap.toggleFavorite(); onInteract() }
-                TextIconButton(Icons.Default.Audiotrack, "Audio", enabled = e.audioTracks.size > 1) { onTracks(TrackDialog.AUDIO) }
-                TextIconButton(Icons.Default.Subtitles, "Sous-titres", enabled = e.subtitleTracks.isNotEmpty()) { onTracks(TrackDialog.SUBTITLES) }
+                TextIconButton(Icons.Default.Audiotrack, "Audio") { onTracks(TrackDialog.AUDIO) }
+                TextIconButton(Icons.Default.Subtitles, "Sous-titres") { onTracks(TrackDialog.SUBTITLES) }
                 TextIconButton(Icons.Default.GraphicEq, if (avOffsetMs == 0L) "Synchro" else "Synchro ${if (avOffsetMs > 0) "+" else ""}$avOffsetMs ms") { onTracks(TrackDialog.SYNC) }
                 TextIconButton(Icons.Default.AspectRatio, e.scale.label) { onTracks(TrackDialog.FORMAT) }
                 TextIconButton(Icons.Default.SmartDisplay, engineKind.label) { onTracks(TrackDialog.ENGINE) }
@@ -491,17 +520,17 @@ private fun TextIconButton(icon: androidx.compose.ui.graphics.vector.ImageVector
 }
 
 @Composable
-private fun ResumeChip(ui: PlaybackUi, controller: PlaybackController) {
+private fun ResumeChip(ui: PlaybackUi, controller: PlaybackController, onRestart: () -> Unit) {
     var visible by remember(ui.resumedFromMs) { mutableStateOf(ui.resumedFromMs > 0) }
     LaunchedEffect(ui.resumedFromMs) { if (ui.resumedFromMs > 0) { delay(8_000); visible = false } }
     if (!visible) return
     Box(Modifier.fillMaxSize().safeDrawingPadding().padding(bottom = 96.dp, start = 16.dp), contentAlignment = Alignment.BottomStart) {
         Row(
-            Modifier.background(Color(0xE6111827), RoundedCornerShape(8.dp)).padding(start = 12.dp),
+            Modifier.background(ZappColors.Raised.copy(alpha = 0.9f), RoundedCornerShape(8.dp)).padding(start = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Reprise à ${formatTime(ui.resumedFromMs)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { controller.restart(); visible = false }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Recommencer") }
+            TextButton(onClick = { onRestart(); controller.restart(); visible = false }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f)) { Text("Recommencer") }
         }
     }
 }
@@ -512,6 +541,8 @@ private fun TrackPicker(
     tracks: List<Track>,
     selected: Int,
     allowOff: Boolean,
+    /** Why there is nothing (more) to choose. */
+    note: String? = null,
     onPick: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -529,16 +560,19 @@ private fun TrackPicker(
             val start = options.indexOfFirst { it.id == selected }.coerceAtLeast(1) - 1
             // Only on opening: scrolled away and back, the current line must not take the focus again.
             var arriving by remember { mutableStateOf(true) }
-            androidx.compose.foundation.lazy.LazyColumn(state = androidx.compose.foundation.lazy.rememberLazyListState(start)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (options.isNotEmpty()) androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f, fill = false), state = androidx.compose.foundation.lazy.rememberLazyListState(start)) {
                 items(options.size) { i -> val t = options[i]
                     Row(
-                        Modifier.fillMaxWidth().tvInitialFocus(t.id == selected && arriving) { arriving = false }.tvFocus(zoom = 1f).selectable(t.id == selected) { onPick(t.id) }.padding(vertical = 4.dp),
+                        Modifier.fillMaxWidth().tvInitialFocus(t.id == selected && arriving) { arriving = false }.tvFocus(zoom = 1f, inside = true).selectable(t.id == selected) { onPick(t.id) }.padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(t.id == selected, onClick = null) // the row handles the click: one focus stop per line
-                        Text(t.name)
+                        Text(t.name, Modifier.padding(start = 8.dp))
                     }
                 }
+            }
+            note?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
             }
         },
     )
@@ -576,24 +610,24 @@ private fun ChannelBanner(
     val (now, next) = guide
     Row(
         Modifier.safeDrawingPadding().padding(24.dp)
-            .background(Color(0xE60F172A), RoundedCornerShape(12.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
+            .background(ZappColors.Ink.copy(alpha = 0.9f), RoundedCornerShape(12.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (ch.icon != null) coil.compose.AsyncImage(ch.icon, null, Modifier.size(56.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
         Column {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ch.number?.let { Text("$it", color = Color(0xFFFBBF24), style = MaterialTheme.typography.titleLarge) }
+                ch.number?.let { Text("$it", color = ZappColors.Butter, style = MaterialTheme.typography.titleLarge) }
                 Text(ch.name, color = Color.White, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            (now?.title ?: onNow)?.let { Text("Maintenant : $it", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            if (now != null) androidx.compose.material3.LinearProgressIndicator(
-                progress = { io.tv2026.android.core.epg.GuideCursor.progress(now, System.currentTimeMillis() / 1000) },
-                modifier = Modifier.width(220.dp).padding(vertical = 4.dp),
+            (now?.title ?: onNow)?.let { Text("Maintenant : $it", color = ZappColors.Soft, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            if (now != null) ZappProgress(
+                io.tv2026.android.core.epg.GuideCursor.progress(now, System.currentTimeMillis() / 1000),
+                Modifier.width(220.dp).padding(vertical = 4.dp),
             )
             next?.let {
                 Text(
                     "Ensuite ${io.tv2026.android.ui.live.hhmm(it.start)} : ${it.title}",
-                    color = Color(0xFF94A3B8), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = ZappColors.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }

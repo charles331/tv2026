@@ -25,7 +25,7 @@ fun FilterSearchField(query: String, onQuery: (String) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(
             query, onQuery, Modifier.weight(1f).tvTextField(field), readOnly = field.readOnly,
-            singleLine = true, keyboardOptions = tvKeyboard(), placeholder = { Text("Rechercher") },
+            singleLine = true, shape = Pill, colors = searchFieldColors(), keyboardOptions = tvKeyboard(), placeholder = { Text("Rechercher") },
             leadingIcon = { Icon(Icons.Default.Search, null) },
             // On TV the buttons sit next to the field, where the remote can reach them.
             trailingIcon = if (tv) null else ({ Row { clear(); VoiceSearchButton("Quelle catégorie ?", onQuery) } }),

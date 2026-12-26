@@ -1,5 +1,8 @@
 package io.tv2026.android.ui.catalog
 
+import io.tv2026.android.ui.theme.ZappColors
+import io.tv2026.android.ui.common.ZappProgress
+import io.tv2026.android.ui.common.ZappChip
 import androidx.compose.ui.focus.focusProperties
 import io.tv2026.android.ui.common.tvSelectedChip
 import io.tv2026.android.ui.common.tvChipRow
@@ -39,7 +42,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -129,8 +131,15 @@ internal fun DetailScaffold(title: String, onBack: () -> Unit, content: @Composa
 private fun detailPadding(tv: Boolean) =
     androidx.compose.foundation.layout.PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = if (tv) 64.dp else 32.dp)
 
+private fun playLabel(resumeMs: Long?, seen: Boolean) =
+    if (resumeMs != null) "Reprendre à ${formatTime(resumeMs)}" else if (seen) "Revoir" else "Lire"
+
+/** Phone held upright: the main button stays at the bottom ([PlayDock]) instead of in the page. */
 @Composable
-private fun PlayButtons(resumeMs: Long?, onPlay: () -> Unit, seen: Boolean = false, arrival: androidx.compose.runtime.MutableState<Boolean>, download: @Composable () -> Unit) {
+private fun playInDock() = !io.tv2026.android.ui.common.LocalTvMode.current && !io.tv2026.android.ui.common.compactHeight()
+
+@Composable
+private fun PlayButtons(resumeMs: Long?, onPlay: () -> Unit, seen: Boolean = false, arrival: androidx.compose.runtime.MutableState<Boolean>, showPlay: Boolean, download: @Composable () -> Unit) {
     // On TV the remote starts on "Lire": OK right away plays the film.
     val tv = io.tv2026.android.ui.common.LocalTvMode.current
     val playFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -142,9 +151,9 @@ private fun PlayButtons(resumeMs: Long?, onPlay: () -> Unit, seen: Boolean = fal
         horizontalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Button(onClick = onPlay, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f).focusRequester(playFocus)) {
+        if (showPlay) Button(onClick = onPlay, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f).focusRequester(playFocus)) {
             Icon(Icons.Default.PlayArrow, null)
-            Text(if (resumeMs != null) "Reprendre à ${formatTime(resumeMs)}" else if (seen) "Revoir" else "Lire")
+            Text(playLabel(resumeMs, seen))
         }
         download()
     }
@@ -234,9 +243,9 @@ fun VersionPicker(options: List<VersionOption>, selected: Long, onSelect: (Long)
                     itemsIndexed(options, key = { _, o -> o.id }) { i, o ->
                         val isCurrent = o.id == selected
                         Row(
-                            Modifier.fillMaxWidth().tvInitialFocus(isCurrent && arriving) { arriving = false }.tvFocus(zoom = 1f)
+                            Modifier.fillMaxWidth().tvInitialFocus(isCurrent && arriving) { arriving = false }.tvFocus(zoom = 1f, inside = true)
                                 .clickable { open = false; onSelect(o.id) }
-                                .padding(vertical = 10.dp),
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -267,20 +276,24 @@ private fun MovieBody(info: VodInfo, modifier: Modifier, onOpenActor: (ActorRef)
     // "Lire" takes the focus once per visit of the page (kept across a title opened from here).
     val arrival = rememberSaveable(info.streamId) { mutableStateOf(false) }
     val related = rememberRelated(io.tv2026.android.core.db.CatalogKind.VOD, info.streamId, info.tmdbId)
+    val dock = playInDock()
+    val resumeMs = resume?.takeIf { it.resumable }?.positionMs
+    val play = { PlayerActivity.start(context, PlayRequest(PlayKind.MOVIE, info.streamId, info.containerExtension, info.name, image = info.posterUrl)) }
     // TV: scrolls only enough to show the focused element whole (the default puts it at a third
     // of the height: the posters of the last row were cut at the bottom).
+    Column(modifier) {
     io.tv2026.android.ui.common.TvKeepFocusedVisible {
-    LazyColumn(modifier.fillMaxSize(), contentPadding = detailPadding(tv),
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = detailPadding(tv),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // TV: the buttons sit beside the poster. Below it, focusing "Lire" made the list
         // scroll (TV pivot scrolling) and pushed the poster off the top of the screen.
         val playRow: @Composable () -> Unit = {
             val dl = rememberDownload(DownloadKind.MOVIE, info.streamId)
             PlayButtons(
-                resume?.takeIf { it.resumable }?.positionMs,
-                onPlay = { PlayerActivity.start(context, PlayRequest(PlayKind.MOVIE, info.streamId, info.containerExtension, info.name, image = info.posterUrl)) },
+                resumeMs,
+                onPlay = play,
                 seen = resume?.finished == true,
-                arrival = arrival,
+                arrival = arrival, showPlay = !dock,
             ) {
                 DownloadButton(dl) {
                     DownloadRequest(DownloadKind.MOVIE, info.streamId, info.name, info.containerExtension, image = info.posterUrl)
@@ -297,7 +310,7 @@ private fun MovieBody(info: VodInfo, modifier: Modifier, onOpenActor: (ActorRef)
                     Text(info.name, style = MaterialTheme.typography.titleLarge)
                     info.title?.takeIf { it != info.name }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                     Meta(listOfNotNull(info.year?.toString(), formatDuration(info.durationSecs), info.genre))
-                    info.rating?.takeIf { it > 0 }?.let { Text("★ %.1f".format(it)) }
+                    info.rating?.takeIf { it > 0 }?.let { Text("★ %.1f".format(it), color = ZappColors.Butter, style = MaterialTheme.typography.labelLarge) }
                     info.director?.let { Meta(listOf("Réalisation : $it")) }
                     if (tv) {
                         androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
@@ -320,6 +333,8 @@ private fun MovieBody(info: VodInfo, modifier: Modifier, onOpenActor: (ActorRef)
         // Last: the page is about this film first.
         item(key = "related") { RelatedRow(io.tv2026.android.core.db.CatalogKind.VOD, info.streamId, related, onOpenTitle) }
     }
+    }
+    if (dock) io.tv2026.android.ui.common.PlayDock(playLabel(resumeMs, resume?.finished == true), play)
     }
 }
 
@@ -406,27 +421,29 @@ private fun SeriesBody(
     }
     val arrival = rememberSaveable(info.seriesId) { mutableStateOf(false) }
     val related = rememberRelated(io.tv2026.android.core.db.CatalogKind.SERIES, info.seriesId, null)
+    val dock = playInDock()
+    fun targetLabel(ep: io.tv2026.android.core.model.Episode): String {
+        val label = "S${ep.season} É${ep.episodeNum}"
+        val pos = resumeById[ep.episodeId]?.positionMs
+        return when {
+            pos != null -> "Reprendre $label à ${formatTime(pos)}"
+            watched.isNotEmpty() -> "Épisode suivant : $label"
+            else -> "Lire $label"
+        }
+    }
     val resumeRow: @Composable () -> Unit = {
         target?.let { ep ->
             val left = ordered.size - ordered.indexOf(ep)
-            val pos = resumeById[ep.episodeId]?.positionMs
-            val label = "S${ep.season} É${ep.episodeNum}"
             val focus = remember { androidx.compose.ui.focus.FocusRequester() }
             // Once per visit (see PlayButtons).
             if (tv) androidx.compose.runtime.LaunchedEffect(Unit) { if (!arrival.value) { arrival.value = true; runCatching { focus.requestFocus() } } }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Button(
+                if (!dock) Button(
                     onClick = { PlayerActivity.start(context, info.playRequest(ep)) },
                     modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.05f).focusRequester(focus),
                 ) {
                     Icon(Icons.Default.PlayArrow, null)
-                    Text(
-                        when {
-                            pos != null -> "Reprendre $label à ${formatTime(pos)}"
-                            watched.isNotEmpty() -> "Épisode suivant : $label"
-                            else -> "Lire $label"
-                        },
-                    )
+                    Text(targetLabel(ep))
                 }
                 Meta(listOf(ep.title, if (left > 1) "$left épisodes restants" else "Dernier épisode"))
                 io.tv2026.android.ui.common.OnTvButton { info.playRequest(ep) }
@@ -435,8 +452,9 @@ private fun SeriesBody(
     }
     // TV: scrolls only enough to show the focused element whole (the default puts it at a third
     // of the height: the posters of the last row were cut at the bottom).
+    Column(modifier) {
     io.tv2026.android.ui.common.TvKeepFocusedVisible {
-    LazyColumn(modifier.fillMaxSize(), contentPadding = detailPadding(tv),
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = detailPadding(tv),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -444,7 +462,7 @@ private fun SeriesBody(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(info.name, style = MaterialTheme.typography.titleLarge)
                     Meta(listOfNotNull(info.year?.toString(), info.genre, "${info.seasons.size} saison(s)"))
-                    info.rating?.takeIf { it > 0 }?.let { Text("★ %.1f".format(it)) }
+                    info.rating?.takeIf { it > 0 }?.let { Text("★ %.1f".format(it), color = ZappColors.Butter, style = MaterialTheme.typography.labelLarge) }
                     // TV: beside the poster (as for films), so focusing it doesn't scroll the page.
                     if (tv) { androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp)); resumeRow() }
                     MyListButton(io.tv2026.android.core.db.CatalogKind.SERIES, info.seriesId, info.name, info.cover)
@@ -468,7 +486,7 @@ private fun SeriesBody(
                 ) {
                     items(info.seasons.size) { i ->
                         val hasNew = info.seasons[i].episodes.any(::isNew)
-                        FilterChip(i == seasonIndex, { seasonIndex = i }, { Text("Saison ${info.seasons[i].seasonNumber}" + if (hasNew) " · nouveau" else "") }, modifier = Modifier.tvSelectedChip(seasonChips, i == seasonIndex).tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(8.dp), 1.05f))
+                        ZappChip(i == seasonIndex, { seasonIndex = i }, "Saison ${info.seasons[i].seasonNumber}" + if (hasNew) " · nouveau" else "", modifier = Modifier.tvSelectedChip(seasonChips, i == seasonIndex))
                     }
                 }
             }
@@ -497,7 +515,7 @@ private fun SeriesBody(
                     val seen = ep.episodeId in watchedIds && ep.episodeId !in resumeById
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // ✓ = watched to the end; ▶ otherwise.
-                        if (seen) Icon(Icons.Default.CheckCircle, "Vu", tint = MaterialTheme.colorScheme.primary)
+                        if (seen) Icon(Icons.Default.CheckCircle, "Vu", tint = MaterialTheme.colorScheme.tertiary)
                         else Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
                         // Title (and "Nouveau" right after it) take the width: the download button stays in line.
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -524,12 +542,7 @@ private fun SeriesBody(
                     ))
                     // How far into the episode: a short bar under "reprise à …".
                     resumeById[ep.episodeId]?.takeIf { it.durationMs > 0 }?.let { p ->
-                        androidx.compose.material3.LinearProgressIndicator(
-                            progress = { (p.positionMs.toFloat() / p.durationMs).coerceIn(0f, 1f) },
-                            modifier = Modifier.padding(top = 2.dp).width(220.dp).height(4.dp),
-                            drawStopIndicator = {},
-                            gapSize = 0.dp,
-                        )
+                        ZappProgress((p.positionMs.toFloat() / p.durationMs).coerceIn(0f, 1f), Modifier.padding(top = 2.dp).width(220.dp))
                     }
                     (ep.plot?.takeIf { it.isNotBlank() } ?: tmdbPlots[ep.episodeNum])
                         ?.let { Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis) }
@@ -540,6 +553,8 @@ private fun SeriesBody(
         // After the episodes: the page is about this series first.
         item(key = "related") { RelatedRow(io.tv2026.android.core.db.CatalogKind.SERIES, info.seriesId, related, onOpenTitle) }
     }
+    }
+    if (dock) target?.let { ep -> io.tv2026.android.ui.common.PlayDock(targetLabel(ep)) { PlayerActivity.start(context, info.playRequest(ep)) } }
     }
 }
 

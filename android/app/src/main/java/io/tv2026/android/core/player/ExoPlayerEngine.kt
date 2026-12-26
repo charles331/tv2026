@@ -276,9 +276,14 @@ class ExoPlayerEngine(context: Context) : PlayerEngine {
         val text = mutableListOf<Pair<Tracks.Group, Int>>()
         var audioSel = -1
         var textSel = -1
+        var badAudio = 0
+        var badText = 0
         for (g in tracks.groups) {
             for (i in 0 until g.length) {
-                if (!g.isTrackSupported(i)) continue
+                if (!g.isTrackSupported(i)) {
+                    when (g.type) { C.TRACK_TYPE_AUDIO -> badAudio++; C.TRACK_TYPE_TEXT -> badText++ }
+                    continue
+                }
                 when (g.type) {
                     C.TRACK_TYPE_AUDIO -> { if (g.isTrackSelected(i)) audioSel = audio.size; audio += g to i }
                     C.TRACK_TYPE_TEXT -> { if (g.isTrackSelected(i)) textSel = text.size; text += g to i }
@@ -293,6 +298,8 @@ class ExoPlayerEngine(context: Context) : PlayerEngine {
                 audioTrack = audioSel,
                 subtitleTracks = text.mapIndexed { n, (g, i) -> g.getTrackFormat(i).let { f -> Track(n, describe(f, n, audio = false), f.language) } },
                 subtitleTrack = textSel,
+                unreadableAudio = badAudio,
+                unreadableSubtitles = badText,
             )
         }
     }

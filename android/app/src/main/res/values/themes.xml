@@ -1,7 +1,7 @@
 <resources>
     <style name="Theme.Tv2026" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#FF0B0F17</item>
-        <item name="android:statusBarColor">#FF0B0F17</item>
-        <item name="android:navigationBarColor">#FF0B0F17</item>
+        <item name="android:windowBackground">#FF100D18</item>
+        <item name="android:statusBarColor">#FF100D18</item>
+        <item name="android:navigationBarColor">#FF100D18</item>
     </style>
 </resources>

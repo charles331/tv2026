@@ -1,5 +1,9 @@
 package io.tv2026.android.ui.catalog
 
+import io.tv2026.android.ui.common.TvTitle
+import io.tv2026.android.ui.common.Pill
+import io.tv2026.android.ui.common.searchFieldColors
+import io.tv2026.android.ui.theme.ZappColors
 import io.tv2026.android.ui.common.rememberTvGridFocus
 import io.tv2026.android.ui.common.tvGridItem
 import androidx.compose.ui.focus.focusRequester
@@ -181,9 +185,12 @@ fun CatalogScreen(kind: CatalogKind, onOpenActor: (ActorRef) -> Unit, onOpen: (L
     val tvMode = LocalTvMode.current
     val searchFocus = remember { FocusRequester() }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Phone held upright: the search field and its buttons at the bottom, under the thumb.
+        val atBottom = !LocalTvMode.current && !io.tv2026.android.ui.common.compactHeight()
+        val searchRow: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
             val searchField = rememberTvField()
             val tv = LocalTvMode.current
+            if (tv) TvTitle(if (kind == CatalogKind.VOD) "Films" else "Séries")
             val searchActions: @Composable () -> Unit = {
                 if (search.isNotEmpty()) IconButton(onClick = { vm.search.value = "" }, modifier = Modifier.tvFocus(androidx.compose.foundation.shape.RoundedCornerShape(50), 1.1f)) { Icon(Icons.Default.Clear, "Effacer") }
                 VoiceSearchButton(if (kind == CatalogKind.VOD) "Quel film ?" else "Quelle série ?") { vm.search.value = it }
@@ -192,7 +199,7 @@ fun CatalogScreen(kind: CatalogKind, onOpenActor: (ActorRef) -> Unit, onOpen: (L
                 value = search,
                 onValueChange = { vm.search.value = it },
                 modifier = Modifier.weight(1f).focusRequester(searchFocus).tvTextField(searchField), readOnly = searchField.readOnly,
-                singleLine = true, keyboardOptions = tvKeyboard(),
+                singleLine = true, shape = Pill, colors = searchFieldColors(), keyboardOptions = tvKeyboard(),
                 placeholder = { Text(if (kind == CatalogKind.VOD) "Rechercher un film" else "Rechercher une série") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
                 // On TV the buttons sit next to the field, where the remote can reach them.
@@ -206,6 +213,8 @@ fun CatalogScreen(kind: CatalogKind, onOpenActor: (ActorRef) -> Unit, onOpen: (L
             )
             SortMenu(sort) { vm.sort.value = it }
         }
+        if (!atBottom) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, content = searchRow)
+        Column(Modifier.weight(1f)) {
         listOfNotNull(filterLabel(filter, genres, categories, providerNames), "en français".takeIf { frenchOnly })
             .takeIf { it.isNotEmpty() }?.joinToString(" · ")?.let {
             Text(
@@ -264,6 +273,8 @@ fun CatalogScreen(kind: CatalogKind, onOpenActor: (ActorRef) -> Unit, onOpen: (L
                 }
             } }
         }
+        }
+        if (atBottom) io.tv2026.android.ui.common.Dock(searchRow)
     }
 }
 
@@ -376,7 +387,7 @@ private fun FilterButton(
                 if (!searching) item {
                     // A switch, not a choice: it stays on whatever else is picked, and the list stays open.
                     Row(
-                        Modifier.fillMaxWidth().tvFocus(zoom = 1f).clickable { onFrenchOnly(!frenchOnly) }.padding(vertical = 6.dp),
+                        Modifier.fillMaxWidth().tvFocus(zoom = 1f, inside = true).clickable { onFrenchOnly(!frenchOnly) }.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -402,9 +413,9 @@ private fun FilterButton(
                         is FilterLine.Choice -> {
                             val isCurrent = line.filter == current
                             Row(
-                                Modifier.fillMaxWidth().tvInitialFocus(isCurrent && arriving) { arriving = false }.tvFocus(zoom = 1f)
+                                Modifier.fillMaxWidth().tvInitialFocus(isCurrent && arriving) { arriving = false }.tvFocus(zoom = 1f, inside = true)
                                     .clickable { open = false; onSelect(line.filter) }
-                                    .padding(vertical = 10.dp),
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
@@ -457,7 +468,7 @@ fun PosterCard(item: PosterItem, focusKey: Any = item.id, newCount: Int = 0, onC
                     "★ %.1f".format(it),
                     Modifier.align(Alignment.TopEnd).padding(4.dp).clip(RoundedCornerShape(4.dp))
                         .background(Color(0xCC000000)).padding(horizontal = 4.dp, vertical = 1.dp),
-                    style = MaterialTheme.typography.labelSmall, color = Color(0xFFFACC15),
+                    style = MaterialTheme.typography.labelSmall, color = ZappColors.Butter,
                 )
             }
             if (newCount > 0) NewEpisodesBadge(newCount, Modifier.align(Alignment.TopStart).padding(4.dp))

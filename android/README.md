@@ -1,6 +1,6 @@
-# TV2026 — Android
+# Zapp — Android
 
-Native Android client (Kotlin + Jetpack Compose) of TV2026, for phones and
+Native Android client (Kotlin + Jetpack Compose) of TV2026, shown to the user as **Zapp** like the Samsung / LG app, for phones and
 Android TV boxes. It talks to the Xtream Codes providers directly; no PC is
 needed. The interface is in French, like the desktop app.
 
@@ -17,11 +17,13 @@ needed. The interface is in French, like the desktop app.
 | Replay | "Revoir" an ended programme and "Depuis le début" for the one on now, on channels with replay (start time sent in the provider's time zone); resume per programme |
 | Reminders | "Me rappeler" on an upcoming programme: a notification 2 minutes before (up to 12 if exact alarms aren't allowed), a banner instead when the TV app is open; "Mes rappels" in Direct; synced between the household's devices |
 | Phone in landscape | Tabs on the side; Direct's chips beside the search field |
-| Accueil | "Ma liste", "Ce soir à la TV" (favourite and recent channels; can be hidden in Réglages › Affichage), "Films en cours", "Séries en cours" (new episodes flagged, in the language of the copy watched last), TMDB trends limited to the catalogue |
+| Phone | Zapp's sections at the top (Accueil, Films, Séries, Direct, Mes titres), Réglages behind the gear; the search at the bottom, under the thumb: in Films, Séries and Direct their own field, elsewhere a page searching films, series and channels at once; main button of a detail page fixed at the bottom |
+| Mes titres | Phone: "En cours", "Ma liste" and "Téléchargés" in one place |
+| Accueil | Phone: the last title started, in one tap; TV: that title (else one of the best rated) over its artwork, then "Reprendre", "Chaînes récentes", "Ajoutés récemment", "Les mieux notés", "Séries"; both: "Ce soir à la TV" (favourite and recent channels; can be hidden in Réglages › Affichage), titles in progress (new episodes flagged, in the language of the copy watched last), TMDB trends limited to the catalogue |
 | Player | libVLC (default on phones) or ExoPlayer (default on TV boxes), switchable during playback: French audio first, named tracks, outlined subtitles, Synchro, next episode, resume |
 | Downloads | Block engine with resume, queue, Wi-Fi only by default, offline playback |
 | Household | "Appareils de la maison": devices paired with a 6-digit code share providers, progress, "Vu", "Ma liste", favourite channels, reminders and settings over the home Wi-Fi; "Sur la TV" plays a title, a channel or a replay on the TV from the phone; a version that syncs something new asks the others for everything again |
-| Android TV | Side menu, banner, remote navigation tuned for grids and rows, the app's own voice search (microphone permission asked on first use) |
+| Android TV | Same layout as the Samsung / LG app (`tizen-app`): a menu of icons that opens with the names (Accueil, Films, Séries, Direct, Guide TV, Bibliothèque for the downloads, Ma liste, Recherche, Réglages); banner, remote navigation tuned for grids and rows, the app's own voice search (microphone permission asked on first use) |
 
 Not done yet: recording, signed release APKs with an update check.
 
@@ -39,7 +41,8 @@ app/src/main/java/io/tv2026/android/
 ├── core/data         catalogue, versions, progress, new episodes, Ma liste, cast, genres
 ├── core/download     block downloader, queue, foreground service
 ├── core/sync         household sync: pairing, records, encrypted sessions, DNS-SD
-└── ui/               Compose screens (home, catalog, details, live, player, downloads, settings)
+└── ui/               Compose screens (home, catalog, details, live, search, mine, player, downloads, settings);
+                       ui/theme: Zapp's colours and fonts, the same as tailwind.config.cjs
 ```
 
 Hard rules carried over from the desktop app (see `../ARCHITECTURE.md`):

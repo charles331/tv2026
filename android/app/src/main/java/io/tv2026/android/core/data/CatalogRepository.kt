@@ -340,6 +340,16 @@ class CatalogRepository(
                 genre = genreId?.let { CatalogKind.SERIES to it }, frenchOnly = frenchOnly))
         }.flow
 
+    /** The first [n] films of the whole list, one per title. */
+    suspend fun firstFilms(sort: SortOrder, frenchOnly: Boolean, n: Int = 20): List<VodStreamEntity> =
+        dao.vodList(first(CatalogQuery.build("vod_streams", null, "", sort, "added_at", groupIdColumn = "stream_id", frenchOnly = frenchOnly), n))
+
+    suspend fun firstSeries(sort: SortOrder, frenchOnly: Boolean, n: Int = 20): List<SeriesEntity> =
+        dao.seriesList(first(CatalogQuery.build("series", null, "", sort, "last_modified", groupIdColumn = "series_id", frenchOnly = frenchOnly), n))
+
+    /** Unfiltered lists only: their query has no argument to carry over. */
+    private fun first(q: androidx.sqlite.db.SimpleSQLiteQuery, n: Int) = androidx.sqlite.db.SimpleSQLiteQuery("${q.sql} LIMIT $n")
+
     /** Channels of [provider] (null: all providers). */
     fun livePager(list: LiveList): Flow<PagingData<LiveStreamEntity>> =
         Pager(PAGING) { dao.livePaging(io.tv2026.android.core.db.LiveQuery.build(list)) }.flow

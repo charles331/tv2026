@@ -122,7 +122,7 @@ fun RemindersDialog(onDismiss: () -> Unit) {
         title = { Text("Mes rappels") },
         text = {
             if (list.isEmpty()) Text("Aucun rappel. Ouvrez une émission à venir dans le guide et choisissez « Me rappeler ».")
-            else LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            else LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(list, key = { Reminders.key(it.streamId, it.start) }) { r ->
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {

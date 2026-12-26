@@ -1,0 +1,9 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- docs/brand/zapp-logo.svg, scaled so that the dot stays inside every launcher's mask. -->
+    <group android:scaleX="0.125" android:scaleY="0.125" android:translateX="22" android:translateY="22">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M120,112 L392,112 L392,170 L286,248 L352,248 L226,346 L392,346 L392,400 L120,400 L120,342 L226,264 L160,264 L286,166 L120,166 Z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M400,88 a28,28 0 1,0 56,0 a28,28 0 1,0 -56,0 Z" />
+    </group>
+</vector>

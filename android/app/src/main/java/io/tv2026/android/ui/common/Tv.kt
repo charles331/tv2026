@@ -1,5 +1,7 @@
 package io.tv2026.android.ui.common
 
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.focusProperties
 import android.app.UiModeManager
@@ -37,7 +39,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
@@ -174,6 +175,22 @@ private fun Modifier.pageFocusElement(): Modifier {
     return this.focusRequester(me).onFocusChanged { if (it.isFocused || it.hasFocus) page.focused(me) }
 }
 
+/**
+ * Provides [LocalTvMode]. On TV, buttons take the size they are drawn at: Material reserves
+ * 48 dp for a finger around each, and the focus outline followed that box, not the button.
+ */
+@Composable
+fun ProvideTvMode(tv: Boolean, content: @Composable () -> Unit) {
+    val target = androidx.compose.material3.LocalMinimumInteractiveComponentSize
+    androidx.compose.runtime.CompositionLocalProvider(LocalTvMode provides tv, target provides if (tv) 0.dp else target.current, content = content)
+}
+
+/** Focus outline, as in the Samsung / LG app: a gap, then the ring. */
+private val RING_GAP = 2.5.dp
+private val RING = 2.dp
+/** Most a focused element grows on each side: with the ring, less than the 8 dp between two buttons. */
+private val MAX_GROWTH = 3.dp
+
 fun Modifier.tvFocus(
     shape: Shape = RoundedCornerShape(8.dp),
     zoom: Float = 1.05f,
@@ -189,17 +206,22 @@ fun Modifier.tvFocus(
         .onFocusChanged { focused = if (selfOnly) it.isFocused else it.hasFocus }
         .then(
             if (!focused) Modifier
-            else Modifier.scale(zoom).drawWithContent {
+            else Modifier.graphicsLayer {
+                val s = if (size.width > 0f) minOf(zoom, 1f + 2 * MAX_GROWTH.toPx() / size.width) else zoom
+                scaleX = s; scaleY = s
+            }.drawWithContent {
                 drawContent()
                 // Drawn just outside the element so it never hides its edges (text…).
-                val stroke = 3.dp.toPx()
-                val grow = if (inside) -stroke / 2 else 3.dp.toPx() + stroke / 2
+                val stroke = RING.toPx()
+                val grow = if (inside) -stroke / 2 else RING_GAP.toPx() + stroke / 2
                 val outline = shape.createOutline(
                     Size(size.width + 2 * grow, size.height + 2 * grow), layoutDirection, this,
                 )
                 translate(-grow, -grow) { drawOutline(outline, color, style = Stroke(stroke)) }
             },
         )
+        // The highlight behind the element follows the outline's corners.
+        .then(if (inside && LocalTvMode.current) Modifier.clip(shape) else Modifier)
 }
 
 /** On TV the keyboard must not pop up just because the focus passes over a field. */
@@ -408,16 +430,21 @@ fun Modifier.tvSelectedChip(row: TvChipRow, selected: Boolean): Modifier {
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun TvKeepFocusedVisible(content: @Composable () -> Unit) {
+fun TvKeepFocusedVisible(
+    /** More room before the element: the title of its row. */
+    before: androidx.compose.ui.unit.Dp = 12.dp,
+    content: @Composable () -> Unit,
+) {
     if (!LocalTvMode.current) return content()
     val margin = with(androidx.compose.ui.platform.LocalDensity.current) { 12.dp.toPx() }
-    val spec = remember(margin) {
+    val marginBefore = with(androidx.compose.ui.platform.LocalDensity.current) { before.toPx() }
+    val spec = remember(margin, marginBefore) {
         object : androidx.compose.foundation.gestures.BringIntoViewSpec {
             override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
                 // The focused element is drawn 5 % larger (tvFocus zoom, from its centre) than
                 // the size given here.
                 val grow = size * 0.05f
-                val start = offset - margin - grow / 2
+                val start = offset - marginBefore - grow / 2
                 val end = offset + size + grow / 2 + margin - containerSize
                 return when {
                     // Can't fit (poster about as tall as the screen): always keep its bottom (the
