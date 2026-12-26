@@ -1468,6 +1468,8 @@ export const handlers: IpcHandlers = {
         return err('NOT_FOUND', 'Fichier introuvable : il a peut-être été déplacé ou supprimé.')
       }
       playReq.filePath = filePath
+      // Its progress is saved under the source the file comes from.
+      if (entry!.sourceId) playReq.sourceId = entry!.sourceId
       return ok(await playerController.play(playReq))
     }
     if (kind === 'local') {

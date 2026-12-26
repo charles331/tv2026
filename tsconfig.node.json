@@ -2,6 +2,7 @@
   "extends": "./tsconfig.base.json",
   "include": [
     "electron.vite.config.ts",
+    "vite.phone.config.ts",
     "src/main/**/*",
     "src/preload/**/*",
     "src/shared/**/*"

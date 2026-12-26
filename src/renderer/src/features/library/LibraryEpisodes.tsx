@@ -45,13 +45,10 @@ export function LibraryEpisodes({
       ),
     [episodes]
   )
-  const watchOf = (it: LibraryItem): EpisodeWatch =>
-    episodeWatch(it.streamId == null ? undefined : progress.get('series', it.streamId))
+  const watchOf = (it: LibraryItem): EpisodeWatch => episodeWatch(progress.ofFile('series', it))
   const firstKey = useMemo(() => {
     const next = sorted.find(
-      (it) =>
-        episodeWatch(it.streamId == null ? undefined : progress.get('series', it.streamId))
-          .state !== 'watched'
+      (it) => episodeWatch(progress.ofFile('series', it)).state !== 'watched'
     )
     return next ?? sorted[0]
   }, [sorted, progress])

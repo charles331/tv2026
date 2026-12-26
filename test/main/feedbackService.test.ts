@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  buildGithubIssueFallbackUrl,
   sanitizeFeedbackLogs,
   submitFeedback
 } from '../../src/main/feedback/feedbackService'
@@ -14,6 +15,18 @@ describe('feedbackService', () => {
       const s = servers.pop()!
       await new Promise<void>((r) => s.close(() => r()))
     }
+  })
+
+  it('tutoie dans la note d’un rapport coupé', () => {
+    const url = buildGithubIssueFallbackUrl({
+      category: 'bug',
+      source: 'iphone-remote',
+      title: 'Titre',
+      markdown: 'a'.repeat(4000)
+    })
+    expect(new URL(url).searchParams.get('body')).toContain(
+      '_(extrait tronqué — copie le rapport complet si besoin)_'
+    )
   })
 
   it('redacts credentials, Bearer tokens and raw HTTP(S) URLs from attached logs', () => {

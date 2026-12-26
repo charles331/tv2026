@@ -109,6 +109,10 @@ function makeHarness(overrides: Partial<RemoteServerDeps> = {}) {
 
   const deps: RemoteServerDeps = {
     platform: 'win32',
+    phoneBundle: {
+      indexHtml: Buffer.from('<!doctype html><title>Zapp</title>'),
+      assets: new Map()
+    },
     emit: ((channel: keyof EventContract, payload: EventContract[keyof EventContract]) => {
       events.push({ channel, payload })
     }) as RemoteServerDeps['emit'],
@@ -389,7 +393,7 @@ afterEach(async () => {
 })
 
 describe('RemoteServer HTTP + SSE + QR auth', () => {
-  it('enforces QR pairing, serves 3x2 mobile UI, sanitizes catalog, and revokes on token rotation', async () => {
+  it('enforces QR pairing, serves the phone page, sanitizes catalog, and revokes on token rotation', async () => {
     const h = makeHarness()
     const srv = new RemoteServer(null, '127.0.0.1')
     servers.push(srv)
@@ -405,7 +409,7 @@ describe('RemoteServer HTTP + SSE + QR auth', () => {
     // Unauthenticated: / shows pairing prompt, /api/* returns 401
     const unauthRoot = await fetch(`${base}/`)
     expect(unauthRoot.status).toBe(200)
-    expect(await unauthRoot.text()).toContain('Appairage TV2026')
+    expect(await unauthRoot.text()).toContain('Relie ce téléphone')
     expect((await fetch(`${base}/api/state`)).status).toBe(401)
     expect((await fetch(`${base}/pair?t=wrong-token`, { redirect: 'manual' })).status).toBe(403)
 
@@ -418,11 +422,9 @@ describe('RemoteServer HTTP + SSE + QR auth', () => {
     expect(setCookie).toContain('SameSite=Strict')
     const cookie = setCookie.split(';')[0]!
 
-    // Authenticated root serves mobile web-app with all 6 sections visible
+    // Authenticated root serves the phone page (its sections: `npm run test:phone`)
     const appHtml = await (await fetch(`${base}/`, { headers: { Cookie: cookie } })).text()
-    for (const label of ['Bibliothèque', 'Films', 'Séries', 'Direct', 'Reprendre', 'Favoris']) {
-      expect(appHtml).toContain(label)
-    }
+    expect(appHtml).toBe('<!doctype html><title>Zapp</title>')
 
     // Browse strips FR prefix, hides 0 rating, and strips credential-bearing image URLs
     const browse = (await (

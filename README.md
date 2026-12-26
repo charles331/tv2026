@@ -41,7 +41,7 @@ consultez un professionnel du droit.*
 - 📺 **Séries** : saisons et épisodes, lecture et téléchargement par épisode ou par saison.
 - 📡 **Direct (TV) & Guide TV (EPG)** : chaînes par catégories, programme en cours / à suivre et **recherche plein texte dans le guide TV**.
 - ⬇️ **Téléchargement hors-ligne** : file d’attente séquentielle, reprise après coupure, gestion de la bibliothèque locale.
-- 📱 **Télécommande & lecteur mobile (PWA iPhone / Android)** : appairage par QR code ou code PIN à 6 chiffres, lecteur Safari HLS intégré (avec repli VLC), recherche dans le Guide TV, lancement et pilotage direct sur la **TV Samsung**, le **PC** ou le **téléphone**.
+- 📱 **Zapp sur téléphone (page web iPhone / Android, télécommande et lecteur)** : catalogue, recherche et « Mes titres » avec le même style que l’app, appairage par QR code ou code PIN à 6 chiffres, lecteur Safari HLS intégré (avec repli VLC), recherche dans le Guide TV, lancement et pilotage direct sur la **TV**, le **PC** ou le **téléphone**.
 - 📺 **Client TV Samsung (Tizen 5.0+)** : lecture 4K HDR native (`webapis.avplay`), conversion audio DTS/TrueHD automatique via le PC, mode hybride (PC + mode autonome PC éteint auto-configuré), mises à jour automatiques OTA depuis le PC. *(Installation par sideload développeur — voir [`docs/samsung-tizen-install.md`](docs/samsung-tizen-install.md).)*
 - 🤖 **Client Android / Android TV** (natif, autonome, sans PC) : catalogue hors-ligne, plusieurs fournisseurs, versions regroupées, lecteurs VLC et ExoPlayer, téléchargements, « Ma liste », nouveaux épisodes, recherche vocale, et **synchronisation entre les appareils de la maison** (téléphone ↔ box, sur le Wi-Fi local) avec lancement « Sur la TV » depuis le téléphone. *(Voir [`android/README.md`](android/README.md).)*
 - ▶️ **Lecture PC via mpv** et remux HLS / audio via **FFmpeg** (embarqués sous Windows, voir [`THIRD-PARTY.md`](THIRD-PARTY.md)).
@@ -175,7 +175,17 @@ pnpm install
 DISPLAY=:0 pnpm run dev   # lance l'app en mode dev (GUI via WSLg)
 pnpm run typecheck  # vérification TypeScript
 pnpm run lint       # ESLint
+pnpm run build:phone  # page Zapp du téléphone (src/phone → out/phone)
+pnpm run test:phone   # la construit, puis l'essaie dans un navigateur masqué
 ```
+
+> La page du téléphone est lue une fois, au démarrage : après `build:phone`,
+> relancez TV2026. Sans elle, l'app répond 503 au téléphone et le dit.
+>
+> Il lui faut au moins **iOS / Safari 15.0** ou **Chrome 100**. Ce plancher est fixé
+> dans `vite.phone.config.ts` et vérifié sur les fichiers construits par
+> `test/phone/browserFloor.test.ts`. En dessous, ou si la page ne démarre pas,
+> `src/phone/boot.js` le dit au lieu de laisser un écran vide.
 
 > Quirk WSL2 : les scripts neutralisent `ELECTRON_RUN_AS_NODE` (`env -u`) pour
 > qu'Electron démarre correctement. Si la fenêtre ne s'ouvre pas (« Missing X

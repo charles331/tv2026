@@ -4,6 +4,7 @@
     "src/renderer/src/**/*",
     "src/renderer/src/**/*.tsx",
     "src/preload/index.d.ts",
+    "src/phone/**/*",
     "src/shared/**/*"
   ],
   "compilerOptions": {
@@ -13,6 +14,7 @@
     "types": ["react", "react-dom"],
     "paths": {
       "@shared/*": ["./src/shared/*"],
+      "@phone/*": ["./src/phone/*"],
       "@renderer/*": ["./src/renderer/src/*"]
     }
   }

@@ -25,7 +25,8 @@ directories:
 # Built JS from electron-vite lives in out/. Include package.json + node_modules
 # (native better-sqlite3) — asarUnpack keeps the .node loadable.
 files:
-  - out/**/*
+  # Seulement ce que l'app charge : les essais laissent aussi des captures dans out/.
+  - out/{main,preload,renderer,phone}/**
   - package.json
 
 asar: true

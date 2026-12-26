@@ -26,19 +26,24 @@ import {
   libraryRepo,
   liveRepo,
   progressRepo,
+  recoRepo,
   seriesRepo,
   settingsRepo
 } from '../store'
 import { getVodInfo, refreshCatalog } from '../xtream/catalogService'
-import { refreshGuide, refreshLive, searchGuide } from '../xtream/liveService'
+import { getShortEpg, refreshGuide, refreshLive, searchGuide } from '../xtream/liveService'
 import { getSeriesInfo, refreshSeries } from '../xtream/seriesService'
+import { loadPhoneBundle } from './phoneBundle'
 import { remoteServer } from './RemoteServer'
 
 export function wireRemoteServer(emit: EventEmitterFn): void {
+  const phoneBundle = loadPhoneBundle()
+  if (!phoneBundle) appLog.warn('remote', 'Page Zapp du téléphone absente (out/phone).')
   remoteServer.setUserDataDir(app.getPath('userData'))
   remoteServer.attach({
     platform: process.platform,
     emit,
+    phoneBundle,
     getForbiddenUrlTokens: () => connectionsStore.getAllForbiddenTokens(),
     log: (level, message) => appLog[level]('remote', message),
 
@@ -55,6 +60,7 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
     getDefaultSourceScope: () => settingsRepo.getSettings().defaultSourceScope,
 
     listLibrary: libraryRepo.listLibraryItems,
+    getLibraryDirs: () => settingsRepo.getSettings(),
     getLibraryItem: libraryRepo.getLibraryItem,
     findLibraryByStream: libraryRepo.findLibraryItemByStream,
     resolveLibraryFile,
@@ -90,6 +96,8 @@ export function wireRemoteServer(emit: EventEmitterFn): void {
     refreshLive: (sourceId) => refreshLive(true, sourceId),
     searchGuide: (query, limit, sourceIds) => searchGuide(query, limit, sourceIds),
     refreshGuide: (sourceId) => refreshGuide(sourceId),
+    forYou: (req, sourceIds) => recoRepo.forYou(req, sourceIds, Date.now()),
+    getShortEpg,
 
     listFavorites: favoritesRepo.listFavorites,
     addFavorite: favoritesRepo.addFavorite,

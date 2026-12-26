@@ -7,7 +7,9 @@
 import path from 'path'
 import type { LibraryItem, LibraryKind, LibrarySource, MediaTracks } from '@shared/index'
 import { languageTagsFor, languagesFromTracks } from '@shared/languages'
+import { pathKey } from '../library/libraryLogic'
 import { getDb } from './db'
+import { listCompletedSources } from './downloadsRepo'
 
 interface LibraryRow {
   id: number
@@ -121,18 +123,27 @@ export function upsertLibraryItem(item: NewLibraryItem): LibraryItem {
   return getLibraryItem(Number(info.lastInsertRowid))!
 }
 
+/** Adds to each entry the source its file was downloaded from, when recorded. */
+function withSources(items: LibraryItem[], paths?: string[]): LibraryItem[] {
+  const sources = new Map(listCompletedSources(paths).map((r) => [pathKey(r.path), r.sourceId]))
+  return items.map((item) => {
+    const sourceId = sources.get(pathKey(item.filePath))
+    return sourceId ? { ...item, sourceId } : item
+  })
+}
+
 /** Most recently added first. */
 export function listLibraryItems(): LibraryItem[] {
   const rows = getDb()
     .prepare('SELECT * FROM library_items ORDER BY added_at DESC, id DESC')
     .all() as LibraryRow[]
-  return rows.map(mapRow)
+  return withSources(rows.map(mapRow))
 }
 
 export function getLibraryItem(id: number): LibraryItem | null {
   const row = getDb().prepare('SELECT * FROM library_items WHERE id = ?').get(id) as
     LibraryRow | undefined
-  return row ? mapRow(row) : null
+  return row ? withSources([mapRow(row)], [row.file_path])[0]! : null
 }
 
 /** Most recent entry of a catalogue movie or episode (by its stream id). */

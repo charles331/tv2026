@@ -134,7 +134,7 @@ export function buildGithubIssueFallbackUrl(opts: {
   const labels = cat.label === 'feedback' ? 'feedback' : `feedback,${cat.label}`
   const body =
     opts.markdown.length > 3200
-      ? `${opts.markdown.slice(0, 3150)}\n\n_(extrait tronqué — copiez le rapport complet si besoin)_`
+      ? `${opts.markdown.slice(0, 3150)}\n\n_(extrait tronqué — copie le rapport complet si besoin)_`
       : opts.markdown
   const params = new URLSearchParams({
     title: issueTitle,
@@ -152,7 +152,7 @@ export async function submitFeedback(
   const source: FeedbackSource = isFeedbackSource(req.source) ? req.source : 'app-pc'
   const message = scrubSecrets(String(req.message ?? '')).replace(/\0/g, '').trim().slice(0, MAX_MESSAGE_LEN)
   if (message.length < 5) {
-    throw new Error('Veuillez décrire brièvement votre retour (5 caractères minimum).')
+    throw new Error('Décris brièvement ton retour (5 caractères minimum).')
   }
   const rawTitle = scrubSecrets(String(req.title ?? '')).replace(/\0/g, '').trim().slice(0, MAX_TITLE_LEN)
   const effectiveTitle = rawTitle || message.split('\n')[0]!.slice(0, 72)
@@ -191,7 +191,7 @@ export async function submitFeedback(
       mode: 'fallback',
       fallbackUrl,
       markdown,
-      relayError: 'Relai feedback non encore configuré : utilisez le lien GitHub pré-rempli.'
+      relayError: 'Relai feedback non encore configuré : utilise le lien GitHub pré-rempli.'
     }
   }
 

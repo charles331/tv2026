@@ -44,7 +44,7 @@ export function ContinueView({
               : null
           return (
             <li
-              key={p.itemId}
+              key={`${p.sourceId}:${p.itemId}`}
               className="flex items-center gap-3 rounded-lg border border-white/10 bg-surface-raised p-3"
             >
               <button
@@ -75,7 +75,7 @@ export function ContinueView({
                 variant="ghost"
                 icon={<IconX size={14} />}
                 title="Retirer de la liste (oublie la position)"
-                onClick={() => void progress.clear(p.kind, p.itemId)}
+                onClick={() => void progress.clear(p.kind, p.itemId, p.sourceId)}
               >
                 <span className="sr-only">Retirer</span>
               </Button>

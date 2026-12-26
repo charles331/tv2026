@@ -30,7 +30,7 @@ import { attachLibraryProbe, kickLibraryProbe, stopLibraryProbe } from './librar
 import { reminderScheduler } from './reminders/ReminderScheduler'
 import { remoteServer } from './remoteServer/RemoteServer'
 import { wireRemoteServer } from './remoteServer/wire'
-import { APPLE_TOUCH_ICON_180_PNG } from './remoteServer/iconPng'
+import { DESKTOP_TRAY_ICON_PNG } from './remoteServer/iconPng'
 import { initAutoUpdates } from './updater'
 import { appLog } from './log/logger'
 import { EventChannels } from '@shared/index'
@@ -85,7 +85,7 @@ function syncTray(): void {
   const status = remoteServer.getStatus()
   if (!tray) {
     try {
-      const icon = nativeImage.createFromBuffer(APPLE_TOUCH_ICON_180_PNG).resize({
+      const icon = nativeImage.createFromBuffer(DESKTOP_TRAY_ICON_PNG).resize({
         width: 32,
         height: 32
       })

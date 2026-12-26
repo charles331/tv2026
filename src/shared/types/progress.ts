@@ -29,6 +29,8 @@ export interface WatchProgress {
   containerExtension: string | null
   /** For an episode: its series (to chain episodes and reopen the series page). */
   seriesId: number | null
+  /** A download from this row's source exists for the item (set on read, never stored). */
+  fromFile?: boolean
 }
 
 /** Identify a progress row. */

@@ -12,7 +12,8 @@ export default defineConfig({
     alias: {
       '@shared': resolve('src/shared'),
       '@main': resolve('src/main'),
-      '@renderer': resolve('src/renderer/src')
+      '@renderer': resolve('src/renderer/src'),
+      '@phone': resolve('src/phone')
     }
   },
   test: {

@@ -64,6 +64,13 @@ jobs:
       - name: Build (electron-vite bundle)
         run: pnpm run build
 
+      # Le navigateur sans fenêtre de la version de Playwright du lockfile.
+      - name: Install headless browser (Playwright)
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+
+      - name: Tests de la page du téléphone (navigateur)
+        run: pnpm run test:phone
+
       - name: Vérifier paquet TV Samsung Tizen (.wgt) & script déploiement
         run: |
           pnpm run tizen:package

@@ -112,7 +112,11 @@ export function HomeScreen({
           <Row title="Continuer">
             <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
               {others.map((p) => (
-                <ContinueCard key={`${p.kind}:${p.itemId}`} item={p} onResume={onResume} />
+                <ContinueCard
+                  key={`${p.sourceId}:${p.kind}:${p.itemId}`}
+                  item={p}
+                  onResume={onResume}
+                />
               ))}
             </div>
           </Row>

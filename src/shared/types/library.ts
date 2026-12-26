@@ -19,6 +19,8 @@ export interface LibraryItem {
   title: string
   image: string | null
   filePath: string
+  /** Source the file was downloaded from (absent when no download recorded it). */
+  sourceId?: string
   sizeBytes: number | null
   /** Epoch ms. */
   addedAt: number

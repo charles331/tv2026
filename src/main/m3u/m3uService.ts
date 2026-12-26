@@ -90,7 +90,7 @@ async function readM3uText(sourceId?: string): Promise<string> {
   if (!cfg) {
     throw new XtreamError(
       'NO_CREDENTIALS',
-      'Aucune playlist M3U configurée. Ajoutez une URL ou un fichier dans Réglages → Connexion.'
+      'Aucune playlist M3U configurée. Ajoute une URL ou un fichier dans Réglages → Connexion.'
     )
   }
 
@@ -302,7 +302,7 @@ export function resolveStreamTarget(req: {
     if (!target || !/^https?:\/\//i.test(target.url)) {
       throw new XtreamError(
         'NOT_FOUND',
-        'Flux introuvable dans la playlist M3U — rafraîchissez le catalogue dans Réglages.'
+        'Flux introuvable dans la playlist M3U — rafraîchis le catalogue dans Réglages.'
       )
     }
     return {

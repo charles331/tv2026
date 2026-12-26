@@ -167,7 +167,7 @@ export function LibraryScreen({
     counts.file > 0 ? ['movie', 'series', 'recording', 'file'] : ['movie', 'series', 'recording']
   const watchOf = useCallback(
     (it: LibraryItem): WatchState =>
-      it.streamId == null ? 'new' : episodeWatch(progress.get('series', it.streamId)).state,
+      it.streamId == null ? 'new' : episodeWatch(progress.ofFile('series', it)).state,
     [progress]
   )
   const cards = useMemo(() => buildCards(items, tab, watchOf), [items, tab, watchOf])
@@ -359,7 +359,7 @@ export function LibraryScreen({
                       <Poster src={card.image} alt={card.title} className="h-full w-full" />
                       {card.item?.kind === 'movie' && card.item.streamId != null && (
                         <WatchProgressBar
-                          progress={progress.get('movie', card.item.streamId)}
+                          progress={progress.ofFile('movie', card.item)}
                           className="pointer-events-none absolute inset-x-0 bottom-0 rounded-none bg-black/60"
                         />
                       )}

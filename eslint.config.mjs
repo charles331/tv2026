@@ -80,6 +80,15 @@ export default tseslint.config(
     }
   },
   {
+    // Lu aussi par les navigateurs trop anciens pour la page Zapp : ES5.
+    files: ['src/phone/boot.js'],
+    languageOptions: {
+      ecmaVersion: 5,
+      sourceType: 'script',
+      globals: { ...globals.browser }
+    }
+  },
+  {
     files: ['tizen-app/build-wgt.mjs', 'webos-app/build-ipk.mjs', 'webos-app/webos-assembly.mjs'],
     languageOptions: {
       ecmaVersion: 2022,

@@ -218,6 +218,27 @@ export function isDownloaded(
 }
 
 /**
+ * Which source each downloaded file comes from, oldest record first (the newest
+ * wins). `paths` restricts to these destination paths.
+ */
+export function listCompletedSources(paths?: string[]): { path: string; sourceId: string }[] {
+  const nocase = process.platform === 'win32' ? ' COLLATE NOCASE' : ''
+  const only = paths ? ` AND dest_path${nocase} IN (${paths.map(() => '?').join(',')})` : ''
+  return getDb()
+    .prepare(
+      `SELECT path, source_id AS sourceId FROM (
+         SELECT dest_path AS path, source_id, updated_at AS ts FROM download_queue
+           WHERE status = 'completed'${only}
+         UNION ALL
+         SELECT dest_path, source_id, completed_at FROM download_history
+           WHERE status = 'completed'${only}
+       )
+       ORDER BY ts`
+    )
+    .all(...(paths ?? []), ...(paths ?? [])) as { path: string; sourceId: string }[]
+}
+
+/**
  * Return the recorded destination path of a completed download for this stream,
  * or null if none. Checks both the active queue (status 'completed') and the
  * history table; the most recently completed wins. Does NOT verify the file

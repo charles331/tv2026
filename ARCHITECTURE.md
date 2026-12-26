@@ -17,6 +17,7 @@ manière dont chaque autre agent vient s'y brancher. **Les contrats du dossier
 ```
 tv2026/
 ├── electron.vite.config.ts      # build des 3 process (main/preload/renderer)
+├── vite.phone.config.ts         # build de la page du téléphone (src/phone → out/phone)
 ├── electron-builder.yml         # packaging Windows (NSIS + portable)
 ├── tsconfig*.json               # base (strict) + node + web
 ├── tailwind.config.cjs, postcss.config.cjs, eslint.config.mjs, .prettierrc.json
@@ -33,14 +34,18 @@ tv2026/
     │   ├── ipc/{handlers,register,validate}.ts
     │   ├── store/{db,schema,settingsRepo,catalogRepo,seriesRepo,liveRepo,favoritesRepo,remindersRepo,downloadsRepo,index}.ts
     │   ├── xtream/, downloads/, player/, tmdb/, reminders/  # services par domaine
+    │   ├── remoteServer/        # serveur du réseau local (téléphone, TV)
     │   ├── secrets/credentials.ts   # safeStorage (identifiants chiffrés)
     │   └── lock/ConnectionLock.ts   # verrou 1 connexion
     ├── preload/                 # pont contextBridge
     │   ├── index.ts             # expose window.api (typé)
     │   └── index.d.ts           # déclaration globale Window.api
-    └── renderer/                # UI React + Tailwind
+    ├── renderer/                # UI React + Tailwind
+    │   ├── index.html
+    │   └── src/{main.tsx,App.tsx,components/,features/,lib/,assets/}
+    └── phone/                   # « Zapp », la page servie au téléphone (React)
         ├── index.html
-        └── src/{main.tsx,App.tsx,components/,features/,lib/,assets/}
+        └── {main.tsx,App.tsx,screens/,ui/,lib/}
 ```
 
 Alias TS/Vite : `@shared/*` → `src/shared/*`, `@main/*`, `@renderer/*`.
@@ -283,6 +288,25 @@ const off = connectionLock.onPreemptRequested(async (yield_) => {
 - Navigation externe refusée (`will-navigate` bloqué, `setWindowOpenHandler` → OS).
 - Single-instance lock + arrêt propre (`before-quit` : `connectionLock.reset()`,
   désenregistrement IPC, fermeture DB).
+
+## Zapp sur téléphone (`src/phone`)
+
+- Une seconde app React, **construite à part** (`npm run build:phone`, compris dans
+  `build`) : le code de l'app PC n'est jamais servi sur le réseau. Elle partage le
+  thème Tailwind, les polices et quelques composants purement visuels (`Badge`,
+  `ProgressBar`, `Spinner`, `Poster`, `icons`, `cn`), jamais l'IPC ni `FocusButton`.
+- `phoneBundle.ts` lit `out/phone` une fois au démarrage. `GET /` sert la page aux
+  seuls appareils appairés et renouvelle leur cookie ; `/phone-assets/*` sert les
+  fichiers (publics, noms hachés, cache long). `GET /zapp` renvoie à `/`.
+  Sans `out/phone`, `/` répond 503 ; l'appairage, l'API et la TV marchent toujours.
+- La page a une CSP sans rien en ligne (`PHONE_CSP`). La page d'appairage
+  (`unpairedHtml.ts`) est rendue par le serveur, avec un jeton de CSP à usage unique :
+  elle ne dépend pas des fichiers construits.
+- Les réponses de l'API sont typées dans `src/shared/types/phoneApi.ts`. Un titre est
+  désigné par **source + id**.
+- Essais : `test/phone/` (logique, vitest) et `npm run test:phone`, qui ouvre la page
+  dans un navigateur masqué contre un PC inventé (`test/e2e/phoneFixture.mjs`) et
+  laisse ses captures dans `out/phone-shots/`.
 
 ## Packaging (Windows)
 

@@ -27,6 +27,7 @@ import { scrubSecrets } from '../log/scrub'
 import { constantTimeEqual } from './auth'
 import { resolveFfmpegBinary, resolveFfprobeBinary } from './ffmpegBinary'
 import { serveLocalMediaFile } from './mediaStream'
+import type { PhoneAudioTrack, PhoneVideoMode } from '@shared/index'
 
 const HLS_SEGMENT_SECS = 4
 const HLS_LIVE_SEGMENT_SECS = 2
@@ -36,13 +37,7 @@ const HLS_REAP_INTERVAL_MS = 15_000
 const FFPROBE_TIMEOUT_MS = 6_000
 const MEDIA_CSP = "default-src 'none'; sandbox"
 
-export interface HlsAudioTrack {
-  audioOrder: number
-  language: string | null
-  title: string | null
-  codec: string | null
-  channels: number | null
-}
+export type HlsAudioTrack = PhoneAudioTrack
 
 export interface LocalMediaProbe {
   durationSecs: number | null
@@ -50,7 +45,7 @@ export interface LocalMediaProbe {
   audioTracks: HlsAudioTrack[]
 }
 
-export type HlsVideoMode = 'copy-ts' | 'copy-fmp4' | 'transcode-h264'
+export type HlsVideoMode = PhoneVideoMode
 export type HlsClientTarget = 'safari' | 'tizen'
 
 export interface HlsStartInput {
@@ -365,6 +360,8 @@ export interface HlsManagerOptions {
 
 export class HlsTranscodeManager {
   private active: ActiveHlsSession | null = null
+  /** Whom the current conversion is for: known as soon as it is asked, before it has a session. */
+  private client: HlsClientTarget | null = null
   private generation = 0
   private reaperTimer: ReturnType<typeof setInterval> | null = null
   private readonly resolveFfmpeg: () => string | null
@@ -398,19 +395,26 @@ export class HlsTranscodeManager {
     return this.active?.info ?? null
   }
 
+  /** True while a conversion for a TV is running or being prepared. */
+  isServingTv(): boolean {
+    return this.client === 'tizen'
+  }
+
   /** Start (or restart) an HLS session, cleanly stopping any previous one first. */
   async start(input: HlsStartInput): Promise<HlsSessionInfo> {
     const ffmpegBin = this.resolveFfmpeg()
     if (!ffmpegBin) {
       input.onReleaseLock?.()
       throw new Error(
-        'ffmpeg introuvable sur ce PC. Installez ffmpeg ou utilisez « Ouvrir dans VLC ».'
+        'ffmpeg introuvable sur ce PC. Installe ffmpeg ou utilise « Ouvrir dans VLC ».'
       )
     }
 
     // Stop any previous session and bump generation so superseded starts self-abort.
     this.stopAll()
     const myGen = this.generation
+    const client: HlsClientTarget = input.client === 'tizen' ? 'tizen' : 'safari'
+    this.client = client
 
     let lockReleased = false
     const releaseLockOnce = (): void => {
@@ -428,7 +432,6 @@ export class HlsTranscodeManager {
       throw new Error('Session interrompue.')
     }
 
-    const client: HlsClientTarget = input.client === 'tizen' ? 'tizen' : 'safari'
     const videoMode = chooseHlsVideoMode(
       probe.videoCodec,
       input.local,
@@ -574,6 +577,7 @@ export class HlsTranscodeManager {
       if (this.active === session) {
         this.destroySession(session)
         this.active = null
+        this.client = null
         this.onActiveChange?.(false)
       } else {
         this.destroySession(session)
@@ -605,6 +609,7 @@ export class HlsTranscodeManager {
     }
     const cur = this.active
     this.active = null
+    this.client = null
     if (!cur) return
     cur.stopping = true
     if (!cur.lockReleased) {
@@ -635,6 +640,7 @@ export class HlsTranscodeManager {
     }
     const cur = this.active
     this.active = null
+    this.client = null
     if (cur) {
       this.destroySession(cur)
       this.onActiveChange?.(false)

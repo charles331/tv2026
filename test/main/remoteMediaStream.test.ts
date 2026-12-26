@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import type { AddressInfo } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import vm from 'vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PlayerStatus } from '@shared/index'
 import { ConnectionLock } from '@main/lock/ConnectionLock'
@@ -13,7 +12,6 @@ import {
   safeUrlMediaFilename,
   videoMimeType
 } from '@main/remoteServer/mediaStream'
-import { renderMobileAppHtml } from '@main/remoteServer/mobileAppHtml'
 import { RemoteServer, type RemoteServerDeps } from '@main/remoteServer/RemoteServer'
 
 const IDLE_PLAYER: PlayerStatus = {
@@ -588,18 +586,5 @@ describe('RemoteServer VLC media links & streaming', () => {
     expect(res1.status).toBe(409)
     expect(res2.status).toBe(200)
     expect(await res2.text()).toBe('hello-vlc')
-  })
-
-  it('renders syntactically valid mobile app inline JavaScript with VLC controls', () => {
-    const html = renderMobileAppHtml()
-    const startTag = html.indexOf('<script')
-    const bodyStart = html.indexOf('>', startTag) + 1
-    const bodyEnd = html.indexOf('</script>', bodyStart)
-    expect(startTag).toBeGreaterThan(-1)
-    expect(bodyEnd).toBeGreaterThan(bodyStart)
-    expect(() => new vm.Script(html.slice(bodyStart, bodyEnd))).not.toThrow()
-    expect(html).toContain('id="vlcSheet"')
-    expect(html).toContain('/api/media-link')
-    expect(html).toContain('watchInVlc')
   })
 })

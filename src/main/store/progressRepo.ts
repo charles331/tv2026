@@ -4,7 +4,7 @@
  * channels. A row carries a snapshot (name/image/…), like favorites.
  */
 
-import { DEFAULT_SOURCE_ID } from '@shared/index'
+import { DEFAULT_SOURCE_ID, sameTitle, sourceProgress } from '@shared/index'
 import type { ProgressKind, WatchProgress } from '@shared/index'
 import { getDb } from './db'
 
@@ -20,7 +20,16 @@ interface ProgressRow {
   image: string | null
   container_extension: string | null
   series_id: number | null
+  from_file: number
 }
+
+/** Each row, told whether a download from its own source exists for the item. */
+const SELECT_ROWS = `SELECT p.*, (p.source_id <> '${DEFAULT_SOURCE_ID}' AND (
+    EXISTS (SELECT 1 FROM download_history d WHERE d.source_id = p.source_id
+      AND d.stream_id = p.item_id AND d.kind = p.kind AND d.status = 'completed')
+    OR EXISTS (SELECT 1 FROM download_queue q WHERE q.source_id = p.source_id
+      AND q.stream_id = p.item_id AND q.kind = p.kind AND q.status = 'completed')
+  )) AS from_file FROM watch_progress p`
 
 /** Live channels kept in the "recently watched" list. */
 const RECENT_CHANNELS_KEPT = 30
@@ -37,7 +46,8 @@ function mapRow(r: ProgressRow): WatchProgress {
     name: r.name,
     image: r.image,
     containerExtension: r.container_extension,
-    seriesId: r.series_id
+    seriesId: r.series_id,
+    ...(r.from_file ? { fromFile: true } : {})
   }
 }
 
@@ -85,28 +95,47 @@ export function saveProgress(p: Omit<WatchProgress, 'updatedAt'> & { updatedAt?:
 /** Every progress row, most recent first (a small table: only what was played). */
 export function listProgress(): WatchProgress[] {
   const rows = getDb()
-    .prepare('SELECT * FROM watch_progress ORDER BY updated_at DESC LIMIT 2000')
+    .prepare(`${SELECT_ROWS} ORDER BY p.updated_at DESC LIMIT 2000`)
     .all() as ProgressRow[]
   return rows.map(mapRow)
 }
 
+/** The row of one source, as stored. */
+function storedRow(kind: ProgressKind, itemId: number, sourceId: string): WatchProgress | null {
+  const row = getDb()
+    .prepare(`${SELECT_ROWS} WHERE p.source_id = ? AND p.kind = ? AND p.item_id = ?`)
+    .get(sourceId, kind, itemId) as ProgressRow | undefined
+  return row ? mapRow(row) : null
+}
+
+/** Progress under a source, read by the shared rule (`sourceProgress`). */
 export function getProgress(
   kind: ProgressKind,
   itemId: number,
   sourceId = DEFAULT_SOURCE_ID
 ): WatchProgress | null {
-  const row = getDb()
-    .prepare('SELECT * FROM watch_progress WHERE source_id = ? AND kind = ? AND item_id = ?')
-    .get(sourceId, kind, itemId) as ProgressRow | undefined
-  return row ? mapRow(row) : null
+  const read = (s = DEFAULT_SOURCE_ID): WatchProgress | null => storedRow(kind, itemId, s)
+  return sourceProgress(read, sourceId) ?? null
 }
 
+/**
+ * Forget an item under a source. A title downloaded from it also forgets the
+ * older unsourced row standing for the same file, which would else come back.
+ */
 export function removeProgress(
   kind: ProgressKind,
   itemId: number,
   sourceId = DEFAULT_SOURCE_ID
 ): void {
-  getDb()
-    .prepare('DELETE FROM watch_progress WHERE source_id = ? AND kind = ? AND item_id = ?')
-    .run(sourceId, kind, itemId)
+  const remove = (s: string): void => {
+    getDb()
+      .prepare('DELETE FROM watch_progress WHERE source_id = ? AND kind = ? AND item_id = ?')
+      .run(s, kind, itemId)
+  }
+  const own = storedRow(kind, itemId, sourceId)
+  const twin = own?.fromFile ? storedRow(kind, itemId, DEFAULT_SOURCE_ID) : null
+  getDb().transaction(() => {
+    remove(sourceId)
+    if (own && twin && sameTitle(own, twin)) remove(DEFAULT_SOURCE_ID)
+  })()
 }
