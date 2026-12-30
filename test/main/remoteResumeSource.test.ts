@@ -297,6 +297,82 @@ describe('/api/resume : source des reprises', () => {
   })
 })
 
+describe('/api/favorite : le fournisseur du titre', () => {
+  it('dit à la TV si le favori est du fournisseur principal, le sien', async () => {
+    const removeFavorite = vi.fn()
+    const api = await start({ removeFavorite })
+    const star = (over: object): Promise<unknown> =>
+      api.tvPost('/api/favorite', { kind: 'movie', id: 7, favorite: false, ...over })
+    expect(await star({ sourceId: 'b' })).toEqual({ ok: true, favorite: false, shared: false })
+    expect(await star({ sourceId: 'a' })).toMatchObject({ shared: true })
+    // Une app TV d'avant ne dit pas la source : c'est la principale.
+    expect(await star({})).toMatchObject({ shared: true })
+    expect(removeFavorite.mock.calls.map((c) => c[2])).toEqual(['b', 'a', 'a'])
+  })
+
+  it('le dit aussi quand le favori est ajouté : film, série ou chaîne', async () => {
+    const addFavorite = vi.fn()
+    const title = (sourceId?: string): object => ({ sourceId, streamId: 7, seriesId: 7, name: 'x' })
+    const api = await start({
+      addFavorite,
+      getVodStream: ((_id, s) => title(s)) as RemoteServerDeps['getVodStream'],
+      getSeries: ((_id, s) => title(s)) as RemoteServerDeps['getSeries'],
+      getLiveChannel: ((_id, s) => title(s)) as RemoteServerDeps['getLiveChannel']
+    })
+    for (const kind of ['movie', 'series', 'live']) {
+      const star = (sourceId: string): Promise<unknown> =>
+        api.tvPost('/api/favorite', { kind, id: 7, favorite: true, sourceId })
+      expect(await star('b')).toEqual({ ok: true, favorite: true, shared: false })
+      expect(await star('a')).toEqual({ ok: true, favorite: true, shared: true })
+    }
+    expect(addFavorite.mock.calls.map(([f]) => f.sourceId)).toEqual(['b', 'a', 'b', 'a', 'b', 'a'])
+  })
+})
+
+describe('/api/progress : un fichier de la Bibliothèque', () => {
+  it.each([
+    ['movie', 'movie'],
+    ['episode', 'series']
+  ] as const)(
+    'rend à la TV la ligne du fichier, pas celle du même numéro ailleurs : %s',
+    async (type, kind) => {
+      const rows = new Map<string, WatchProgress>()
+      const key = (k: string, id: number, sourceId = 'default'): string => `${k}/${id}/${sourceId}`
+      // Le titre 7 du fournisseur principal est commencé ; le fichier est le titre 7 du second.
+      rows.set(key(kind, 7), progress({ kind, itemId: 7, sourceId: 'default', positionSecs: 1800 }))
+      const file = (sourceId: string): object => ({
+        id: 1,
+        kind: type,
+        streamId: 7,
+        seriesId: kind === 'series' ? 3 : null,
+        sourceId,
+        title: 'x',
+        image: null,
+        containerExtension: 'mkv'
+      })
+      const api = await start({
+        getMasterConnectionId: () => 'default',
+        getLibraryItem: ((id: number) =>
+          file(id === 1 ? 'b' : 'default')) as RemoteServerDeps['getLibraryItem'],
+        saveProgress: ((p) =>
+          void rows.set(
+            key(p.kind, p.itemId, p.sourceId),
+            progress(p)
+          )) as RemoteServerDeps['saveProgress'],
+        getProgress: ((k, id, s) =>
+          rows.get(key(k, id, s)) ?? null) as RemoteServerDeps['getProgress']
+      })
+      const save = (id: number): Promise<unknown> =>
+        api.tvPost('/api/progress', { type: 'library', id, positionSecs: 60, durationSecs: 6000 })
+      expect(await save(1)).toEqual({ ok: true })
+      expect(rows.get(key(kind, 7, 'b'))?.positionSecs).toBe(60)
+      expect(rows.get(key(kind, 7))?.positionSecs).toBe(1800)
+      // Un fichier du fournisseur principal, celui de la TV : elle garde sa ligne.
+      expect(await save(2)).toMatchObject({ entry: { kind, id: 7, positionSecs: 60 } })
+    }
+  )
+})
+
 describe('/api/resume : épisode dont la série est inconnue', () => {
   const orphan = (over: Partial<WatchProgress> = {}) =>
     progress({ kind: 'series', itemId: 901, seriesId: null, ...over })
