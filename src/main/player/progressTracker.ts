@@ -26,6 +26,11 @@ export interface PlaybackProgressSink {
   ): void
 }
 
+/** Closer than this to where it stood, the player has not been watched (a start lands on a key frame). */
+const SAME_PLACE_SECS = 2
+/** A start lands on the key frame before the resume point: no further back than this. */
+const LANDING_BACK_SECS = 30
+
 export function createProgressSink(emit: EventEmitterFn): PlaybackProgressSink {
   const changed = (): void => emit(EventChannels.PROGRESS_CHANGED, {})
   const snapshot = (
@@ -49,8 +54,23 @@ export function createProgressSink(emit: EventEmitterFn): PlaybackProgressSink {
     seriesId: req.seriesId ?? null
   })
 
+  // Where the film being played stood when it opened, then at its last save. A report that
+  // has not moved from there carries no new viewing: saving it would date the row now, and
+  // a player left paused, closed hours later, would put its old position over what another
+  // device of the household watched since.
+  let stood: { of: string; at: number } | null = null
+  // True until the player's first report: where it landed is not yet known.
+  let landing = false
+  const of = (req: PlayRequest): string =>
+    `${req.sourceId ?? ''}/${req.mediaKind ?? 'movie'}/${req.streamId}`
+
   return {
     started(req) {
+      stood = {
+        of: of(req),
+        at: typeof req.startSecs === 'number' && req.startSecs > 0 ? req.startSecs : 0
+      }
+      landing = true
       if (req.mediaKind !== 'live' || req.streamId == null) return
       progressRepo.saveProgress({
         ...snapshot(req, 'live'),
@@ -65,7 +85,24 @@ export function createProgressSink(emit: EventEmitterFn): PlaybackProgressSink {
       const kind = req.mediaKind ?? 'movie'
       if (req.streamId == null || (kind !== 'movie' && kind !== 'series')) return
       const update = progressUpdate(positionSecs, durationSecs, ended)
-      if (update) {
+      // A film opened at its resume point starts on the key frame before it: the first
+      // report a little before that point is where the player landed, not something
+      // watched. Only a little before: a report from much further back is not a landing
+      // (a player that says 0 before its start seek has landed, or a jump back by the
+      // person), and the landing is still to come.
+      if (landing && stood?.of === of(req)) {
+        const back = stood.at - positionSecs
+        if (back >= 0 && back <= LANDING_BACK_SECS) stood = { of: stood.of, at: positionSecs }
+        if (back <= LANDING_BACK_SECS) landing = false
+      } else {
+        landing = false
+      }
+      const still =
+        !ended && stood?.of === of(req) && Math.abs(positionSecs - stood.at) < SAME_PLACE_SECS
+      if (update && !still) {
+        // Something watched is saved: whatever comes next is no longer the landing.
+        landing = false
+        stood = { of: of(req), at: positionSecs }
         progressRepo.saveProgress({
           ...snapshot(req, kind),
           positionSecs: update.positionSecs,

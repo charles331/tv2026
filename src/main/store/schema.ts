@@ -624,6 +624,78 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE library_items ADD COLUMN probe_attempts INTEGER NOT NULL DEFAULT 0;
       CREATE INDEX IF NOT EXISTS idx_library_probed ON library_items(probed_at);
     `
+  },
+  {
+    version: 16,
+    description:
+      "« Appareils de la maison »: the household's records held by this PC (never the ones carrying secrets)",
+    up: /* sql */ `
+      -- One row per synced fact (a resume point, a « Vu », a favourite…), as on Android.
+      -- value NULL = removed. seq = order of arrival here: a device asks for what came
+      -- after the last one it saw. pending = could not be applied here yet.
+      -- Providers and settings (passwords, TMDB key) are NOT kept here: they live sealed
+      -- with safeStorage in household.json (see src/main/household/state.ts).
+      CREATE TABLE IF NOT EXISTS sync_records (
+        type       TEXT NOT NULL,
+        key        TEXT NOT NULL,
+        value      TEXT,
+        updated_at INTEGER NOT NULL,   -- epoch ms of the change
+        origin     TEXT NOT NULL,      -- device the change was made on
+        seq        INTEGER NOT NULL,
+        pending    INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (type, key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_sync_records_seq ON sync_records(seq);
+    `
+  },
+  {
+    version: 17,
+    description:
+      '« Appareils de la maison »: each resume point and « Vu » remembers the household record it stands for',
+    up: /* sql */ `
+      -- The Android app keeps a resume point and a « Vu » mark apart, with fields this
+      -- table has no column for. Each row keeps the text of the record the household has
+      -- for it (see src/main/household/media.ts):
+      --   hh_progress     the resume point, as received or sent;
+      --   hh_progress_fp  "position|duration" of the row when that text was taken: while
+      --                   the row still stands there, the text is given back unchanged;
+      --   hh_watched      the « Vu » mark; it outlives the row being watched again.
+      -- All NULL for a PC that never joined a household.
+      ALTER TABLE watch_progress ADD COLUMN hh_progress TEXT;
+      ALTER TABLE watch_progress ADD COLUMN hh_progress_fp TEXT;
+      ALTER TABLE watch_progress ADD COLUMN hh_watched TEXT;
+    `
+  },
+  {
+    version: 18,
+    description:
+      '« Appareils de la maison »: each film and episode remembers the provider account it was watched on',
+    up: /* sql */ `
+      -- A row belongs to a connection, and a connection can be given another provider: what
+      -- was watched on the old one must not be told to the household under the new one.
+      -- hh_identity is the household identity of the account the row was watched on, written
+      -- when the player or a screen saves it (in a household or not). NULL for what was
+      -- watched before this column existed: such a row takes the account its connection has
+      -- the first time the household sync looks at it.
+      ALTER TABLE watch_progress ADD COLUMN hh_identity TEXT;
+    `
+  },
+  {
+    version: 19,
+    description:
+      '« Appareils de la maison »: each favourite channel remembers the household record it stands for',
+    up: /* sql */ `
+      -- The Android app keeps its favourite channels in an order the person chose, which
+      -- this table has no column for. A favourite channel keeps the text of the record the
+      -- household has for it (see src/main/household/liveFavourites.ts), given back
+      -- unchanged. NULL for films and series, and for a PC that never joined a household.
+      ALTER TABLE favorites ADD COLUMN hh TEXT;
+      -- The provider account a favourite channel was starred on, as the household knows it
+      -- (as watch_progress.hh_identity): a connection given another provider must not tell
+      -- the old one's channels as the new one's. NULL for what was starred before; the app
+      -- notes it when it starts.
+      ALTER TABLE favorites ADD COLUMN hh_identity TEXT;
+    `
   }
 ]
 

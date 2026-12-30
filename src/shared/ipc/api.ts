@@ -13,6 +13,7 @@ import type { Result } from '../types/common'
 import type { LibraryListing, LibraryRefreshResult } from '../types/library'
 import type { SendFeedbackRequest, SendFeedbackResponse } from '../types/feedback'
 import type { RemoteNavEvent, RemoteSearchEvent, RemoteServerStatus } from '../types/remoteServer'
+import type { HouseholdNotice, HouseholdStatus } from '../types/household'
 import type { Page } from '../types/common'
 import type {
   AppInfo,
@@ -127,6 +128,8 @@ export interface ConnectionApi {
   save(input: SaveConnectionInput): Promise<Result<IptvConnectionProfile>>
   remove(id: string): Promise<Result<IptvConnectionProfile[]>>
   setMaster(id: string): Promise<Result<IptvConnectionProfile[]>>
+  /** Another device of the household changed the connections or the TMDB key. */
+  onChanged(cb: () => void): Unsubscribe
   testById(id: string): Promise<Result<ConnectionTestResult>>
   /** Stored-credentials / source status (never exposes passwords or raw M3U URLs). */
   getCredentialsStatus(): Promise<Result<CredentialsStatus>>
@@ -374,6 +377,23 @@ export interface RemoteServerApi {
   onCatalogRefreshed(cb: () => void): Unsubscribe
 }
 
+/** « Appareils de la maison » : this PC kept in step with the Android apps of the home. */
+export interface HouseholdApi {
+  status(): Promise<Result<HouseholdStatus>>
+  /** Shows a code for 5 minutes: a device typing it joins this PC's household. */
+  startPairing(): Promise<Result<HouseholdStatus>>
+  cancelPairing(): Promise<Result<HouseholdStatus>>
+  /** Joins the household of the device showing `code`. */
+  join(code: string): Promise<Result<HouseholdStatus>>
+  /** Leaves the household: this PC keeps its data, the others forget nothing. */
+  leave(): Promise<Result<HouseholdStatus>>
+  /** Takes a device off the list (it comes back if it answers again). */
+  forget(peerId: string): Promise<Result<HouseholdStatus>>
+  syncNow(): Promise<Result<HouseholdStatus>>
+  onStatus(cb: (status: HouseholdStatus) => void): Unsubscribe
+  onNotice(cb: (notice: HouseholdNotice) => void): Unsubscribe
+}
+
 /** The complete API exposed at `window.api`. */
 export interface RendererApi {
   app: AppApi
@@ -393,4 +413,5 @@ export interface RendererApi {
   player: PlayerApi
   connectionLock: ConnectionLockApi
   remoteServer: RemoteServerApi
+  household: HouseholdApi
 }
