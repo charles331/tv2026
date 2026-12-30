@@ -30,6 +30,7 @@ vi.mock('../../src/main/xtream', () => ({
     buildLiveUrl: (id: number) => `http://panel/live/u/p/${id}.ts`,
     buildMovieUrl: (id: number) => `http://panel/movie/u/p/${id}.mkv`,
     buildEpisodeUrl: (id: number) => `http://panel/series/u/p/${id}.mkv`,
+    buildTimeshiftUrl: () => 'http://panel/timeshift/1.ts',
     close: async () => undefined
   })
 }))
@@ -92,6 +93,7 @@ describe('PlayerController — watch progress', () => {
   const playing = (ipc: FakeIpcT, pos: number, dur = 6000): void => {
     ipc.emit('property-change', { name: 'pause', data: false })
     ipc.emit('property-change', { name: 'duration', data: dur })
+    ipc.emit('property-change', { name: 'time-pos', data: pos - 1 })
     ipc.emit('property-change', { name: 'time-pos', data: pos })
   }
 
@@ -157,9 +159,10 @@ describe('PlayerController — watch progress', () => {
     await player.play(MOVIE)
     playing(h.ipcs[0], 2592)
     await player.play(OTHER) // stops A (reported), starts B
+    expect(player.getStatus().positionSecs).toBe(0)
     reports.length = 0
     await player.stop() // B stopped before mpv reported any position
-    expect(reports).toEqual([{ id: 8, pos: 0, dur: null, ended: false, final: true }])
+    expect(reports).toEqual([])
   })
 
   it('starts mpv at the resume position', async () => {
@@ -180,5 +183,305 @@ describe('PlayerController — watch progress', () => {
   it('announces every playback request (recent channels)', async () => {
     await player.play(MOVIE)
     expect(started).toEqual([7])
+  })
+
+  // What mpv really reports when the provider serves the start of the file and nothing at
+  // the resume point (recorded): the asked position, then, with no picture to keep on
+  // screen, a jump to the end of the film.
+  const nothingAt = (ipc: FakeIpcT, at: number, dur = 6000): void => {
+    ipc.emit('property-change', { name: 'pause', data: false })
+    ipc.emit('event', { event: 'file-loaded' })
+    ipc.emit('property-change', { name: 'time-pos', data: at })
+    ipc.emit('property-change', { name: 'duration', data: dur })
+    ipc.emit('property-change', { name: 'eof-reached', data: false })
+    ipc.emit('event', { event: 'playback-restart' })
+    ipc.emit('property-change', { name: 'time-pos', data: dur })
+    ipc.emit('property-change', { name: 'pause', data: true })
+    ipc.emit('event', { event: 'playback-restart' })
+    ipc.emit('property-change', { name: 'eof-reached', data: true })
+  }
+  /** Nothing comes, nor when the player tries once more by itself. */
+  const nothingTwice = async (ipc: FakeIpcT, at: number): Promise<void> => {
+    nothingAt(ipc, at)
+    expect(player.getStatus().state).toBe('reconnecting')
+    await vi.advanceTimersByTimeAsync(5000)
+    nothingAt(ipc, at - 2)
+  }
+  const tick = (ipc: FakeIpcT, ...at: number[]): void =>
+    at.forEach((pos) => ipc.emit('property-change', { name: 'time-pos', data: pos }))
+  /** mpv's order: it pauses by itself, then says the file is over. */
+  const eof = (ipc: FakeIpcT): void => {
+    ipc.emit('property-change', { name: 'pause', data: true })
+    ipc.emit('property-change', { name: 'eof-reached', data: true })
+  }
+  const LOCAL: PlayRequest = { ...MOVIE, kind: 'local', filePath: '/dl/a.mkv' }
+  const EPISODE: PlayRequest = { ...MOVIE, mediaKind: 'series', streamId: 9, seriesId: 3 }
+
+  it.each([
+    ['a film', MOVIE],
+    ['an episode', EPISODE]
+  ])('reports nothing for %s resumed when nothing comes', async (_what, req) => {
+    await player.play({ ...req, startSecs: 3000 })
+    await nothingTwice(h.ipcs[0], 3000)
+    expect(player.getStatus().state).toBe('error')
+    await player.stop()
+    expect(reports).toEqual([])
+  })
+
+  it('does the same for a downloaded file, and does not blame the provider', async () => {
+    await player.play({ ...LOCAL, startSecs: 3000 })
+    nothingAt(h.ipcs[0], 3000)
+    expect(player.getStatus()).toMatchObject({ state: 'error', error: expect.stringMatching(/fichier/) })
+    await player.stop()
+    expect(reports).toEqual([])
+  })
+
+  it('does not take a few seconds, then nothing, for the end of the film', async () => {
+    await player.play({ ...EPISODE, startSecs: 3000 })
+    const ipc = h.ipcs[0]
+    ipc.emit('property-change', { name: 'pause', data: false })
+    ipc.emit('property-change', { name: 'duration', data: 6000 })
+    tick(ipc, 3000, 3001, 3002, 3003)
+    eof(ipc)
+    expect(player.getStatus().state).toBe('reconnecting')
+    await vi.advanceTimersByTimeAsync(5000)
+    ipc.emit('event', { event: 'playback-restart' })
+    tick(ipc, 3001, 3002, 3003, 3004)
+    eof(ipc)
+    expect(player.getStatus().state).toBe('error')
+    expect(reports.some((r) => r.ended)).toBe(false)
+    expect(reports.at(-1)).toMatchObject({ pos: 3004 })
+  })
+
+  it('counts what was played for each title, not since the player opened', async () => {
+    await player.play(EPISODE)
+    playing(h.ipcs[0], 100)
+    for (let p = 101; p <= 200; p++) tick(h.ipcs[0], p)
+    await player.play({ ...EPISODE, streamId: 10, startSecs: 3000 })
+    const ipc = h.ipcs.at(-1)!
+    ipc.emit('property-change', { name: 'pause', data: false })
+    ipc.emit('property-change', { name: 'duration', data: 6000 })
+    tick(ipc, 3000, 3001, 3002, 3003)
+    eof(ipc)
+    await vi.advanceTimersByTimeAsync(5000)
+    ipc.emit('event', { event: 'playback-restart' })
+    tick(ipc, 3001, 3002, 3003)
+    eof(ipc)
+    expect(player.getStatus().state).toBe('error')
+  })
+
+  it('plays a cut channel again: the pause was mpv’s, not the person’s', async () => {
+    await player.play({ ...MOVIE, mediaKind: 'live' })
+    const ipc = h.ipcs[0]
+    ipc.emit('property-change', { name: 'pause', data: false })
+    eof(ipc)
+    expect(player.getStatus().state).toBe('reconnecting')
+    await vi.advanceTimersByTimeAsync(5000)
+    ipc.commands.length = 0
+    ipc.emit('event', { event: 'file-loaded' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ipc.commands).toContainEqual(['set_property', 'pause', false])
+  })
+
+  it('gives the connection back when nothing came', async () => {
+    await player.play({ ...MOVIE, startSecs: 3000 })
+    expect(connectionLock.isBusy()).toBe(true)
+    await nothingTwice(h.ipcs[0], 3000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(connectionLock.isBusy()).toBe(false)
+  })
+
+  it('is not fooled by a jump landing just short of the end', async () => {
+    await player.play({ ...LOCAL, startSecs: 3000 })
+    const ipc = h.ipcs[0]
+    ipc.emit('property-change', { name: 'duration', data: 6000 })
+    tick(ipc, 3000, 5999.9)
+    expect(player.getStatus().positionSecs).toBe(3000)
+  })
+
+  it('does not end an episode opened in its credits when nothing comes', async () => {
+    await player.play({ ...EPISODE, startSecs: 5600 })
+    nothingAt(h.ipcs[0], 5600)
+    expect(player.getStatus().state).toBe('error')
+    expect(reports).toEqual([])
+  })
+
+  it('does not end a cut film whose reload gives one position and no length', async () => {
+    await player.play(MOVIE)
+    const ipc = h.ipcs[0]
+    playing(ipc, 2900)
+    for (let p = 2901; p <= 3000; p++) tick(ipc, p)
+    eof(ipc)
+    await vi.advanceTimersByTimeAsync(5000)
+    ipc.emit('property-change', { name: 'duration', data: null })
+    tick(ipc, 2998)
+    eof(ipc)
+    expect(player.getStatus().state).toBe('error')
+    expect(reports.some((r) => r.ended)).toBe(false)
+  })
+
+  it('does not resume by itself a film the person had paused', async () => {
+    await player.play(MOVIE)
+    const ipc = h.ipcs[0]
+    playing(ipc, 1200)
+    ipc.emit('property-change', { name: 'pause', data: true })
+    await vi.advanceTimersByTimeAsync(60_000)
+    ipc.emit('property-change', { name: 'eof-reached', data: true })
+    expect(player.getStatus().state).not.toBe('reconnecting')
+  })
+
+  it('does not count the skips of a keyboard as something played', async () => {
+    await player.play({ ...MOVIE, startSecs: 3000 })
+    tick(h.ipcs[0], 3000, 3005, 3015)
+    await player.stop()
+    expect(reports).toEqual([])
+  })
+
+  it('ends a film the person takes to its last seconds in several jumps', async () => {
+    await player.play(MOVIE)
+    const ipc = h.ipcs[0]
+    playing(ipc, 1200)
+    tick(ipc, 3000, 5998.6, 5998.7, 5998.8, 5999.9)
+    eof(ipc)
+    expect(player.getStatus().state).toBe('ended')
+    expect(reports.at(-1)).toMatchObject({ ended: true })
+  })
+
+  it('keeps where the person jumped, near the end too, and in a file that stops there', async () => {
+    await player.play(MOVIE)
+    playing(h.ipcs[0], 1200)
+    tick(h.ipcs[0], 3000, 5950)
+    await player.stop()
+    expect(reports.at(-1)).toMatchObject({ pos: 5950 })
+
+    await player.play(LOCAL)
+    const ipc = h.ipcs.at(-1)!
+    playing(ipc, 1200)
+    nothingAt(ipc, 4000)
+    expect(player.getStatus().state).toBe('error')
+    expect(reports.at(-1)).toMatchObject({ pos: 4000, ended: false })
+  })
+
+  it('leaves the end of a catch-up as it was', async () => {
+    await player.play({
+      ...MOVIE,
+      mediaKind: 'archive',
+      archive: { start: '2026-01-01 20:00:00', durationMin: 60 }
+    })
+    const ipc = h.ipcs[0]
+    ipc.emit('property-change', { name: 'pause', data: false })
+    ipc.emit('property-change', { name: 'duration', data: 3600 })
+    tick(ipc, 1, 2, 3)
+    eof(ipc)
+    expect(player.getStatus().state).toBe('ended')
+  })
+
+  it('reports nothing for an end with no position at all', async () => {
+    await player.play({ ...MOVIE, startSecs: 3000 })
+    const ipc = h.ipcs[0]
+    ipc.emit('property-change', { name: 'pause', data: false })
+    ipc.emit('property-change', { name: 'eof-reached', data: true })
+    expect(player.getStatus().state).toBe('error')
+    await player.stop()
+    expect(reports).toEqual([])
+  })
+
+  it('reports nothing when closed before the first picture', async () => {
+    await player.play({ ...MOVIE, startSecs: 3000 })
+    const ipc = h.ipcs[0]
+    ipc.emit('property-change', { name: 'pause', data: false })
+    ipc.emit('property-change', { name: 'duration', data: 6000 })
+    ipc.emit('property-change', { name: 'time-pos', data: 3000 })
+    await player.stop()
+    expect(reports).toEqual([])
+  })
+
+  it('never says "ended" for it: the next episode must not start', async () => {
+    const states: unknown[] = []
+    player.attach(((_c: unknown, e: { state?: string }) => states.push(e.state)) as never)
+    await player.play({ ...EPISODE, startSecs: 3000 })
+    await nothingTwice(h.ipcs[0], 3000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(states).not.toContain('ended')
+    expect(player.getStatus().error).toMatch(/fournisseur/)
+  })
+
+  it('keeps the place of a film cut half-way when the reload brings nothing', async () => {
+    await player.play(MOVIE)
+    const ipc = h.ipcs[0]
+    playing(ipc, 2900)
+    for (let p = 2901; p <= 3000; p++) tick(ipc, p)
+    ipc.emit('property-change', { name: 'eof-reached', data: true })
+    expect(player.getStatus().state).toBe('reconnecting')
+    await vi.advanceTimersByTimeAsync(60_000)
+    nothingAt(ipc, 2998)
+    expect(player.getStatus().state).toBe('error')
+    await player.stop()
+    expect(reports.some((r) => r.ended || r.pos > 3001)).toBe(false)
+    expect(reports.at(-1)!.pos).toBeGreaterThanOrEqual(2998)
+  })
+
+  it('keeps it too when the reload ends without a single position', async () => {
+    await player.play(MOVIE)
+    const ipc = h.ipcs[0]
+    playing(ipc, 2900)
+    for (let p = 2901; p <= 3000; p++) tick(ipc, p)
+    ipc.emit('property-change', { name: 'eof-reached', data: true })
+    await vi.advanceTimersByTimeAsync(60_000)
+    ipc.emit('property-change', { name: 'eof-reached', data: true })
+    expect(player.getStatus().state).toBe('error')
+    expect(reports.at(-1)).toMatchObject({ pos: 3000, ended: false })
+  })
+
+  it('keeps the place when nothing comes where the person jumped to', async () => {
+    await player.play(MOVIE)
+    const ipc = h.ipcs[0]
+    playing(ipc, 1200)
+    await nothingTwice(ipc, 2000)
+    expect(player.getStatus().state).toBe('error')
+    await player.stop()
+    expect(reports.some((r) => r.ended || r.pos > 2000)).toBe(false)
+  })
+
+  it('still ends a film resumed and watched to its end', async () => {
+    await player.play({ ...MOVIE, startSecs: 5300 })
+    const ipc = h.ipcs[0]
+    playing(ipc, 5300)
+    for (let p = 5301; p <= 6000; p++) ipc.emit('property-change', { name: 'time-pos', data: p })
+    ipc.emit('property-change', { name: 'pause', data: true })
+    ipc.emit('property-change', { name: 'eof-reached', data: true })
+    expect(player.getStatus().state).toBe('ended')
+    expect(reports.at(-1)).toMatchObject({ ended: true, pos: 6000 })
+  })
+
+  it('still ends a film whose person jumps to the last seconds', async () => {
+    await player.play(MOVIE)
+    const ipc = h.ipcs[0]
+    playing(ipc, 1200)
+    ipc.emit('property-change', { name: 'time-pos', data: 6000 })
+    ipc.emit('property-change', { name: 'eof-reached', data: true })
+    expect(reports.at(-1)).toMatchObject({ ended: true })
+  })
+
+  it('still ends a film of unknown length; one shorter than announced ends and keeps its place', async () => {
+    await player.play(MOVIE)
+    playing(h.ipcs[0], 3000, 0)
+    h.ipcs[0].emit('property-change', { name: 'time-pos', data: 3002 })
+    h.ipcs[0].emit('property-change', { name: 'eof-reached', data: true })
+    expect(reports.at(-1)).toMatchObject({ ended: true })
+
+    await player.play(OTHER)
+    const ipc = h.ipcs.at(-1)!
+    playing(ipc, 4700)
+    for (let p = 4701; p <= 4800; p++) tick(ipc, p)
+    ipc.emit('property-change', { name: 'eof-reached', data: true })
+    await vi.advanceTimersByTimeAsync(60_000)
+    playing(ipc, 4798) // reloaded a little before: it plays, and ends at the same place
+    ipc.emit('property-change', { name: 'time-pos', data: 4800 })
+    ipc.emit('property-change', { name: 'eof-reached', data: true })
+    // It is over (the next episode may start), but a provider cutting twice looks the same:
+    // the place is kept.
+    expect(player.getStatus().state).toBe('ended')
+    expect(reports.at(-1)).toMatchObject({ id: 8, pos: 4800, ended: false })
   })
 })
